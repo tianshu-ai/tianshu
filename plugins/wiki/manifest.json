@@ -242,6 +242,11 @@
         "handler": "kbScan"
       },
       {
+        "method": "POST",
+        "path": "/kb/scan/abort",
+        "handler": "kbScanAbort"
+      },
+      {
         "method": "GET",
         "path": "/semantic-search",
         "handler": "semantic-search"

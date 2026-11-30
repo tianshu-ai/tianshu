@@ -42,6 +42,7 @@ import MossLiveSettingsPage from "./MossLiveSettingsPage";
 import UsagePage from "./UsagePage";
 import McpServersPage from "./McpServersPage";
 import ModelsPage from "./ModelsPage";
+import TenantModelsPage from "./TenantModelsPage";
 import {
   AuthSettingsPage,
   AuthProvidersPage,
@@ -186,6 +187,19 @@ const CORE_PAGES: FlatAdminPage[] = [
     coreComponent: TtsSettingsPage as unknown as React.ComponentType<AdminPageProps>,
     group: "Platform",
     order: 8,
+    clientEntry: null,
+  },
+  {
+    pluginId: "core",
+    pluginDisplayName: "Tianshu",
+    pageId: "tenant-models",
+    displayName: "模型",
+    icon: "Boxes",
+    kind: "core",
+    component: "TenantModelsPage",
+    coreComponent: TenantModelsPage as unknown as React.ComponentType<AdminPageProps>,
+    group: "Tenant",
+    order: 3,
     clientEntry: null,
   },
   {
@@ -409,6 +423,8 @@ function localizeCorePageLabel(
       return t("admin.nav.authTenants");
     case "models":
       return t("admin.nav.models");
+    case "tenant-models":
+      return t("admin.nav.tenantModels");
     case "mcp":
       return t("admin.nav.mcp");
     case "asr":

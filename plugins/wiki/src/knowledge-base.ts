@@ -422,9 +422,40 @@ export function writeKnowledgePage(
 
 export const KB_WORKER_ROLE = "wiki-kb";
 
-/** Build a simple prompt for indexing ONE file. */
-export function buildKbScanPrompt(file: KbFileEntry): string {
+/**
+ * Language instruction for generated wiki pages. Mirrors `wikiLangLine`
+ * in server.ts — kept local so this module stays free of server imports.
+ * Both must agree; the shared vocabulary is the tenants' Settings →
+ * Output language values.
+ */
+function langInstruction(lang: string | undefined): string {
+  switch (lang) {
+    case "en":
+      return "Write ALL wiki pages in English, regardless of the language of the source material.";
+    case "zh":
+      return "\u7528\u4e2d\u6587\u5199\u6240\u6709 wiki \u9875\u9762\uff0c\u65e0\u8bba\u6e90\u6750\u6599\u662f\u4ec0\u4e48\u8bed\u8a00\u3002(Write all wiki pages in Chinese regardless of the source language.)";
+    case "de":
+      return "Schreibe ALLE Wiki-Seiten auf Deutsch, unabhängig von der Sprache des Ausgangsmaterials.";
+    case "ja":
+      return "素材の言語に関係なく、すべての wiki ページを日本語で書いてください。";
+    case "ko":
+      return "원본 자료의 언어와 관계없이 모든 wiki 페이지를 한국어로 작성하세요.";
+    default:
+      return "Write each wiki page in the dominant language of the source material it summarises.";
+  }
+}
+
+/** Build a simple prompt for indexing ONE file.
+ *
+ * `lang` is the tenant's configured output language. Without it the
+ * generated page's language is whatever the model infers from the file,
+ * which is how knowledge-base indexing ended up ignoring the setting
+ * that day-record and audit already honoured.
+ */
+export function buildKbScanPrompt(file: KbFileEntry, lang?: string): string {
   return [
+    langInstruction(lang),
+    ``,
     `Index this file into the wiki knowledge base:`,
     ``,
     `Path: ${file.absPath}`,

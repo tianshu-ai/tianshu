@@ -6,7 +6,12 @@
 // scopes to the calling user when appropriate. Side-effect-free \u2014
 // no DB writes, no plugin state mutation.
 
-import express, { type Express, type Request, type Response } from "express";
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from "express";
 import { DEV_TENANT_ID, DEV_USER_ID, SETUP_TENANT_ID } from "../core/dev-mode.js";
 import { listModels, getDefaultModel } from "../core/llm.js";
 import type { PluginRegistry } from "../core/plugins/registry.js";
@@ -20,8 +25,13 @@ import { getTianshuHome } from "../core/paths.js";
 import { getPackageVersion } from "../setup/repo-root.js";
 import { isSuperAdmin, resolveTenantRole, tenantsForUser } from "../core/auth/identity.js";
 import { getUserStore } from "../core/auth/user-store.js";
-import { isTenantDisabled } from "../core/config.js";
-import { requireAdmin, requireSuperAdmin } from "./routes-auth.js";
+import {
+  isTenantDisabled,
+  loadTenantConfig,
+  mergeModelsCatalog,
+  writeTenantConfig,
+} from "../core/config.js";
+import { isAdminRequest, requireAdmin, requireSuperAdmin } from "./routes-auth.js";
 
 // Sentinel the client echoes back for an apiKey field it did NOT
 // change. Lets the UI edit other fields (or reorder models) without
@@ -477,6 +487,185 @@ export function mountCoreRoutes(
     },
   );
 
+  // ── Per-tenant model overrides ──────────────────────────────────
+  //
+  // The global catalog above defines what the SERVER offers. A tenant
+  // may replace that catalog wholesale (`models` in its config.json —
+  // see mergeConfigs: tenant.models replaces global.models, no deep
+  // merge, because a tenant usually points at a different gateway with
+  // a different key).
+  //
+  // `inherited: true` means the tenant sets no `models` block and
+  // resolves to the global catalog. Writing `inherited: true` back
+  // DELETES the tenant's models block so future global changes flow
+  // through again — that is the "reset to global" action.
+  //
+  // Keys are masked exactly like the global endpoint, and echo-back of
+  // the mask sentinel preserves stored secrets. `prev` for that merge
+  // is the tenant's own catalog, falling back to global so a tenant
+  // that starts from "inherit" can keep global keys it did not retype.
+
+  app.get(
+    "/api/admin/tenants/:id/models",
+    requireTenantConfigAccess,
+    (req: Request, res: Response) => {
+      const id = String(req.params.id);
+      try {
+        const home = getTianshuHome();
+        const tenantCfg = loadTenantConfig(id, home);
+        const globalCfg = loadGlobalConfig(home);
+        const own = tenantCfg.models;
+        const effective = mergeModelsCatalog(globalCfg.models, own);
+        // The UI needs to tell platform providers from tenant ones: it
+        // offers "disable" only for the former (a tenant cannot delete
+        // what the platform owns) and "delete" only for its own.
+        const platformIds = Object.keys(globalCfg.models?.providers ?? {});
+        const tenantOverrides: Record<string, ProviderEntry> = {};
+        for (const [pid, tp] of Object.entries(own?.providers ?? {})) {
+          tenantOverrides[pid] = { ...tp, apiKey: tp.apiKey ? API_KEY_MASK : "" };
+        }
+        res.json({
+          tenantId: id,
+          inherited: own === undefined,
+          providers: maskProviders(effective?.providers ?? {}),
+          platformProviderIds: platformIds,
+          tenantOverrides,
+          defaultModelId: effective?.defaultModelId ?? null,
+          imageGenModelId: effective?.imageGenModelId ?? null,
+          decisionModelId: effective?.decisionModelId ?? null,
+          compactionModelId: effective?.compaction?.model ?? null,
+          outputLanguage: tenantCfg.outputLanguage ?? globalCfg.outputLanguage ?? "auto",
+          // Effective values inherited from the platform, so the UI can
+          // show "inherited" placeholders without a second request.
+          serverDefaults: {
+            defaultModelId: globalCfg.models?.defaultModelId ?? null,
+            imageGenModelId: globalCfg.models?.imageGenModelId ?? null,
+            decisionModelId: globalCfg.models?.decisionModelId ?? null,
+          },
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: "config_read_failed",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+  );
+
+  app.put(
+    "/api/admin/tenants/:id/models",
+    requireTenantConfigAccess,
+    express.json({ limit: "1mb" }),
+    (req: Request, res: Response) => {
+      const id = String(req.params.id);
+      try {
+        const home = getTianshuHome();
+        const tenantCfg = loadTenantConfig(id, home);
+        const globalCfg = loadGlobalConfig(home);
+        const body = req.body as {
+          inherited?: unknown;
+          providers?: unknown;
+          defaultModelId?: unknown;
+          /** Deprecated spelling, accepted for client compatibility. */
+          defaultModel?: unknown;
+          imageGenModelId?: unknown;
+          decisionModelId?: unknown;
+          compactionModelId?: unknown;
+          outputLanguage?: unknown;
+        };
+
+        const next: typeof tenantCfg = { ...tenantCfg };
+
+        // Language is tenant-configurable both when inheriting models
+        // and when owning them, so handle it before the inherit branch.
+        const lang = body.outputLanguage;
+        if (lang === "en" || lang === "zh" || lang === "de" || lang === "ja" || lang === "ko") {
+          next.outputLanguage = lang;
+        } else if (lang === "auto" || lang === "" || lang === null) {
+          delete next.outputLanguage;
+        }
+
+        if (body.inherited === true) {
+          // Reset to global: drop the tenant's catalog entirely.
+          delete next.models;
+          delete next.defaultModel;
+        } else {
+          // The client sends the tenant's OWN overrides, not the merged
+          // view: platform providers it did not touch must not be copied
+          // into the tenant config, or a later platform change would stop
+          // reaching this tenant.
+          const prev = tenantCfg.models?.providers ?? {};
+          const parsed = parseProvidersInput(body.providers, prev, {
+            allowDisabled: true,
+            platformProviderIds: Object.keys(globalCfg.models?.providers ?? {}),
+          });
+          if ("error" in parsed) {
+            res.status(400).json(parsed);
+            return;
+          }
+          const nextModels = {
+            ...(tenantCfg.models ?? {}),
+            providers: parsed.value,
+          };
+
+          const str = (v: unknown): string | undefined =>
+            typeof v === "string" && v.length > 0 ? v : undefined;
+
+          const incomingDefault =
+            str(body.defaultModelId) ??
+            (typeof body.defaultModel === "string" ? str(body.defaultModel) : undefined);
+          if (incomingDefault) nextModels.defaultModelId = incomingDefault;
+          else delete nextModels.defaultModelId;
+
+          const imageGen = str(body.imageGenModelId);
+          if (imageGen) nextModels.imageGenModelId = imageGen;
+          else delete nextModels.imageGenModelId;
+
+          const decision = str(body.decisionModelId);
+          if (decision) nextModels.decisionModelId = decision;
+          else delete nextModels.decisionModelId;
+
+          // Compaction lives under models.compaction.{model,...}; only
+          // touch the model key so other compaction settings survive.
+          const compaction = str(body.compactionModelId);
+          const compactionCfg = { ...(nextModels.compaction ?? {}) };
+          if (compaction) compactionCfg.model = compaction;
+          else delete compactionCfg.model;
+          if (Object.keys(compactionCfg).length > 0) {
+            nextModels.compaction = compactionCfg;
+          } else {
+            delete nextModels.compaction;
+          }
+
+          next.models = nextModels;
+          // New writes never populate the deprecated top-level key.
+          delete next.defaultModel;
+        }
+
+        writeTenantConfig(id, next, home);
+        const saved = loadTenantConfig(id, home);
+        const effective = mergeModelsCatalog(globalCfg.models, saved.models);
+        res.json({
+          ok: true,
+          tenantId: id,
+          inherited: saved.models === undefined,
+          providers: maskProviders(effective?.providers ?? {}),
+          platformProviderIds: Object.keys(globalCfg.models?.providers ?? {}),
+          defaultModelId: effective?.defaultModelId ?? null,
+          imageGenModelId: effective?.imageGenModelId ?? null,
+          decisionModelId: effective?.decisionModelId ?? null,
+          compactionModelId: effective?.compaction?.model ?? null,
+          outputLanguage: saved.outputLanguage ?? globalCfg.outputLanguage ?? "auto",
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: "config_write_failed",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+  );
+
   // ── User preferences (key-value, persisted in tenant DB) ────────
 
   // ── Change own password (any logged-in user) ─────────────
@@ -703,6 +892,62 @@ export function mountCoreRoutes(
 
 }
 
+// ── Tenant-scoped model config authorization ────────────────────────
+//
+// A tenant admin may manage their OWN tenant's model config — that is
+// the point of putting this surface in the tenant section rather than
+// under platform settings. Super-admins keep access to every tenant;
+// anything else is a 403.
+//
+// The scope check matters: being an admin of tenant A must not grant
+// write access to tenant B's catalog, so the route's :id is compared
+// against the caller's resolved tenant rather than trusting the path.
+
+/**
+ * Super-admin (any tenant), or a tenant admin for exactly the tenant
+ * named in the route.
+ */
+function requireTenantConfigAccess(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.ctx) {
+    res.status(500).json({ error: "no_ctx" });
+    return;
+  }
+  const target = String(req.params.id ?? "");
+  const callerTenant = req.ctx.tenant.tenantId;
+
+  const cfg = loadGlobalConfig();
+  if (!cfg.auth?.enabled) {
+    // Dev mode: no login wall, the implicit user is de-facto admin of
+    // whatever tenant the request resolved to.
+    if (target === callerTenant) {
+      next();
+      return;
+    }
+    res.status(403).json({ error: "tenant_scope_mismatch" });
+    return;
+  }
+
+  const meta = req.ctx.identityMeta ?? {};
+  if (
+    isSuperAdmin(cfg.auth, {
+      email: meta.email,
+      username: meta.provider === "local" ? meta.name : undefined,
+    })
+  ) {
+    next();
+    return;
+  }
+  if (target === callerTenant && isAdminRequest(req)) {
+    next();
+    return;
+  }
+  res.status(403).json({ error: "tenant_config_forbidden", tenantId: target });
+}
+
 // ── models-admin helpers ────────────────────────────────────────────
 
 /** Return providers with every apiKey replaced by the mask sentinel
@@ -733,6 +978,7 @@ type ParsedProviders =
 function parseProvidersInput(
   input: unknown,
   prev: Record<string, ProviderEntry>,
+  opts: { allowDisabled?: boolean; platformProviderIds?: string[] } = {},
 ): ParsedProviders {
   if (input === null || typeof input !== "object" || Array.isArray(input)) {
     return {
@@ -753,6 +999,29 @@ function parseProvidersInput(
     }
     const r = raw as Record<string, unknown>;
     const entry: ProviderEntry = {};
+
+    // Tenant-layer rules (opts.allowDisabled marks the per-tenant
+    // route). Platform providers are read-only for a tenant: the only
+    // accepted entry for an id the platform owns is `{disabled:true}`.
+    // Anything else is rejected rather than silently dropped, so the
+    // operator learns the model instead of wondering why an edit did
+    // nothing.
+    if (opts.allowDisabled) {
+      if (r.disabled === true) {
+        entry.disabled = true;
+        out[id] = entry;
+        continue;
+      }
+      if (opts.platformProviderIds?.includes(id)) {
+        return {
+          error: "platform_provider_read_only",
+          message:
+            `provider "${id}" is provided by the platform and cannot be ` +
+            `edited here. Disable it for this tenant, or add a provider ` +
+            `with a different id.`,
+        };
+      }
+    }
 
     if (r.baseUrl !== undefined && r.baseUrl !== "") {
       if (typeof r.baseUrl !== "string") {

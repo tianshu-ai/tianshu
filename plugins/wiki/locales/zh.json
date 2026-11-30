@@ -139,5 +139,11 @@
   "exp.noEvents": "暂无事件，先运行整理。",
   "exp.noInsights": "暂无洞察，整理后运行分析。",
   "filter.indexing": "索引",
-  "exp.nothingNew": "没有新内容需要处理"
+  "exp.nothingNew": "没有新内容需要处理",
+  "indexing.stop": "中断",
+  "indexing.stopping": "正在中断…",
+  "indexing.aborting": "正在中断…",
+  "indexing.nothingToStop": "当前没有运行中的索引任务",
+  "indexing.stopFailed": "中断失败，请重试",
+  "panel.refreshTitle": "刷新页面列表"
 }

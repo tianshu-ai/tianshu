@@ -6,7 +6,7 @@
 // GET /api/p/wiki/{list,read,search}. Refreshes on workspace changes.
 
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, Sparkles, Clock, Calendar, Lightbulb, Loader2 } from "lucide-react";
+import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square } from "lucide-react";
 
 // react-force-graph-2d pulls in the whole d3-force / canvas stack, so
 // load it lazily — it only ships in a separate chunk fetched when the
@@ -105,6 +105,10 @@ function WikiPanel(_props: PanelProps) {
   const [tab, setTab] = useState<"browse" | "indexing">("browse");
   const [sourceFilter, setSourceFilter] = useState<"all" | "kb" | "session">("all");
   const [pages, setPages] = useState<WikiPage[]>([]);
+  // Distinguishes a manual refresh (spinner in the button) from the
+  // background refetch that fires on every wiki WS event — the latter
+  // must stay invisible or the list flickers during indexing.
+  const [refreshing, setRefreshing] = useState(false);
   // Date range for session view
   type RangePreset = "7d" | "1m" | "3m" | "all" | "custom";
   const [rangePreset, setRangePreset] = useState<RangePreset>("1m");
@@ -192,12 +196,16 @@ function WikiPanel(_props: PanelProps) {
       .finally(() => setSearching(false));
   }, []);
 
-  const fetchList = useCallback(() => {
+  const fetchList = useCallback((opts?: { manual?: boolean }) => {
+    if (opts?.manual) setRefreshing(true);
     fetch(`${API_BASE}/list`, { credentials: "include" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((res: { pages: WikiPage[] }) => setPages(res.pages ?? []))
       .catch(() => setPages([]))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        setLoading(false);
+        setRefreshing(false);
+      });
   }, []);
   fetchListRef.current = fetchList;
 
@@ -385,6 +393,14 @@ function WikiPanel(_props: PanelProps) {
         <span className="ml-auto text-xs text-fg-fainter">
           {pages.length} {pages.length === 1 ? "page" : "pages"}
         </span>
+        <button
+          onClick={() => fetchList({ manual: true })}
+          disabled={refreshing}
+          title={t("panel.refreshTitle")}
+          className="ml-1 rounded p-1 text-fg-fainter transition-colors hover:bg-bg-hover hover:text-fg-default disabled:opacity-50"
+        >
+          <RefreshCw size={11} className={refreshing ? "animate-spin" : ""} />
+        </button>
         <button
           onClick={() => setConfirmReset(true)}
           title={t("panel.resetTitle")}
@@ -740,6 +756,8 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
   const [reindexing, setReindexing] = useState(false);
   const [reindexMsg, setReindexMsg] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [abortMsg, setAbortMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [auditing, setAuditing] = useState(false);
   const [auditLog, setAuditLog] = useState<string[]>([]);
@@ -784,6 +802,45 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
         else setTimeout(fetchStatus, 2000);
       })
       .catch(() => setAuditing(false));
+  };
+
+  /** Cancel whatever wiki background job is running for this user —
+   *  record, audit or knowledge-base scan. The server aborts all three
+   *  and reports which ones were live, so the UI can tell "stopping"
+   *  from "there was nothing to stop" instead of going quiet. */
+  const abortRun = async () => {
+    setStopping(true);
+    setAbortMsg(null);
+    try {
+      const r = await fetch(`${API_BASE}/kb/scan/abort`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!r.ok) {
+        setAbortMsg(t("indexing.stopFailed"));
+        return;
+      }
+      const body = (await r.json()) as { ok?: boolean; aborted?: string[] };
+      if (!body.ok) {
+        // Nothing was registered as running: the status poll was showing
+        // a job that had already finished. Say so rather than leave the
+        // button looking inert.
+        setAbortMsg(t("indexing.nothingToStop"));
+        fetchStatus();
+        return;
+      }
+      setAbortMsg(t("indexing.aborting"));
+      // The worker honours the signal asynchronously; give the status
+      // poll a moment to observe the cleared flag.
+      setTimeout(() => {
+        fetchStatus();
+        setAbortMsg(null);
+      }, 800);
+    } catch {
+      setAbortMsg(t("indexing.stopFailed"));
+    } finally {
+      setStopping(false);
+    }
   };
 
   const triggerUpdate = () => {
@@ -852,7 +909,7 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
           {running ? (
             <span className="flex items-center gap-1.5">
               <RefreshCw size={13} className="animate-spin" />
-              {t("indexing.updatingBtn")}
+              {stopping ? t("indexing.stopping") : t("indexing.updatingBtn")}
             </span>
           ) : (
             <span className="flex items-center gap-1.5">
@@ -861,6 +918,23 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
             </span>
           )}
         </button>
+
+        {/* Cancel sits beside the status button rather than replacing
+            it: the scan covers both session records and the knowledge
+            base, and the user may want to stop without losing sight of
+            the progress readout. */}
+        {running && (
+          <button
+            onClick={() => void abortRun()}
+            disabled={stopping}
+            className="shrink-0 rounded-lg border border-rose-700/50 px-3 py-1.5 text-xs font-medium text-rose-300 transition-all hover:bg-rose-950/40 disabled:opacity-50"
+          >
+            <span className="flex items-center gap-1.5">
+              <Square size={11} />
+              {stopping ? t("indexing.stopping") : t("indexing.stop")}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* ── Cards ── */}
