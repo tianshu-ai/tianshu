@@ -140,26 +140,44 @@ const AUDIT_WIKI_STEPS = [
   "- When done, give a summary: pages read / kept / rewritten / deleted / created.",
 ];
 
-function auditWikiPrompt(lang: "auto" | "en" | "zh" | undefined): string {
-  const langLine =
-    lang === "en"
-      ? "Write all wiki pages in English."
-      : lang === "zh"
-        ? "Write all wiki pages in Chinese (中文)."
-        : "";
-  return [langLine, ...AUDIT_WIKI_STEPS].filter(Boolean).join("\n");
+/**
+ * One source of truth for the "which language should the generated wiki
+ * pages be in?" instruction.
+ *
+ * Every worker prompt that produces user-visible prose — day records,
+ * audits, knowledge-base indexing — prefixes this line, so a tenant that
+ * sets Output language gets that language everywhere instead of only in
+ * whichever path happened to implement it.
+ *
+ * `auto` (and anything unrecognised) falls back to "follow the source
+ * material", which is the only sensible default: the wiki mirrors what
+ * the user actually wrote.
+ */
+function wikiLangLine(lang: string | undefined): string {
+  switch (lang) {
+    case "en":
+      return "Write ALL wiki pages in English, regardless of the language of the source material.";
+    case "zh":
+      return "\u7528\u4e2d\u6587\u5199\u6240\u6709 wiki \u9875\u9762\uff0c\u65e0\u8bba\u6e90\u6750\u6599\u662f\u4ec0\u4e48\u8bed\u8a00\u3002(Write all wiki pages in Chinese regardless of the source language.)";
+    case "de":
+      return "Schreibe ALLE Wiki-Seiten auf Deutsch, unabhängig von der Sprache des Ausgangsmaterials.";
+    case "ja":
+      return "素材の言語に関係なく、すべての wiki ページを日本語で書いてください。";
+    case "ko":
+      return "원본 자료의 언어와 관계없이 모든 wiki 페이지를 한국어로 작성하세요.";
+    default:
+      return "Write each wiki page in the dominant language of the source material it summarises.";
+  }
+}
+
+function auditWikiPrompt(lang: string | undefined): string {
+  return [wikiLangLine(lang), ...AUDIT_WIKI_STEPS].filter(Boolean).join("\n");
 }
 
 /** Build the record prompt, prefixing the configured output language
  *  so wiki pages are written in it (not just the session's language). */
-function recordWikiPrompt(lang: "auto" | "en" | "zh" | undefined): string {
-  const langLine =
-    lang === "en"
-      ? "Write ALL wiki pages in English, regardless of the language used in the conversations you're reading."
-      : lang === "zh"
-        ? "\u7528\u4e2d\u6587\u5199\u6240\u6709 wiki \u9875\u9762\uff0c\u65e0\u8bba\u4f60\u9605\u8bfb\u7684\u5bf9\u8bdd\u662f\u4ec0\u4e48\u8bed\u8a00\u3002(Write all wiki pages in Chinese regardless of the conversation language.)"
-        : "Write each wiki page in the dominant language of the conversation it summarises.";
-  return [langLine, "", ...RECORD_WIKI_STEPS].join("\n");
+function recordWikiPrompt(lang: string | undefined): string {
+  return [wikiLangLine(lang), "", ...RECORD_WIKI_STEPS].join("\n");
 }
 
 // Wiki tools the worker is allowed to use (nothing else — it's a
@@ -196,6 +214,21 @@ const KB_WORKER_TOOLS = [
 // Per-user run lock: only one wiki-worker in flight at a time so two
 // clicks (or two channels) don't double-process the same sessions.
 const running = new Set<string>();
+
+/**
+ * Abort controllers for every in-flight wiki background job, keyed the
+ * same way as `running`:
+ *
+ *   `<tenant>:<user>`          record (conversation → wiki pages)
+ *   `<tenant>:<user>:audit`    audit
+ *   `<tenant>:<user>:kb`       knowledge-base scan
+ *
+ * The UI's Stop button aborts whichever is running. Aborting propagates
+ * into the worker run through the runner's `signal` (which the agent
+ * loop wires to its inner abort controller), and the KB loop also checks
+ * between files so the remaining queue is dropped rather than drained.
+ */
+const wikiRunAborts = new Map<string, AbortController>();
 
 /** Per-user audit progress log (last N lines). Cleared when audit starts. */
 const auditLogs = new Map<string, string[]>();
@@ -909,7 +942,10 @@ function buildKbScanTool(ctx: PluginContext): AgentTool {
         let processed = 0;
         try {
           for (const file of scan.pending) {
-            const prompt = buildKbScanPrompt(file);
+            const prompt = buildKbScanPrompt(
+              file,
+              (ctx.tenantConfig as { outputLanguage?: string })?.outputLanguage,
+            );
             await runner.run({
               userId: toolCtx.userId,
               workerRole: KB_WORKER_ROLE,
@@ -1224,6 +1260,8 @@ function buildRoutes(
         : null;
 
     running.add(key);
+    const ac = new AbortController();
+    wikiRunAborts.set(key, ac);
     void (async () => {
       let summary = "";
       let status: string = "error";
@@ -1231,7 +1269,7 @@ function buildRoutes(
         const result = await runner.run({
           userId,
           initialUserMessage: recordWikiPrompt(
-            (ctx.tenantConfig as { outputLanguage?: "auto" | "en" | "zh" })?.outputLanguage,
+            (ctx.tenantConfig as { outputLanguage?: string })?.outputLanguage,
           ),
           workerRole: WIKI_WORKER_ROLE,
           workerSlug: WIKI_WORKER_ROLE,
@@ -1239,6 +1277,7 @@ function buildRoutes(
           toolsAllow: WIKI_WORKER_TOOLS,
           parentSessionId,
           timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 120 * 60_000 },
+          signal: ac.signal,
         });
         summary = result.summary;
         status = result.status;
@@ -1247,6 +1286,7 @@ function buildRoutes(
         status = "error";
       } finally {
         running.delete(key);
+        wikiRunAborts.delete(key);
       }
       // Notify the requesting session (best-effort).
       if (parentSessionId) {
@@ -1291,6 +1331,8 @@ function buildRoutes(
     auditLogs.delete(key); // clear previous audit log
     pushAuditLog(key, "🔍 Audit started — Phase 1: reading primary pages…");
     running.add(auditKey);
+    const ac = new AbortController();
+    wikiRunAborts.set(auditKey, ac);
     void (async () => {
       let summary = "";
       let status: string = "error";
@@ -1298,7 +1340,7 @@ function buildRoutes(
         const result = await runner.run({
           userId,
           initialUserMessage: auditWikiPrompt(
-            (ctx.tenantConfig as { outputLanguage?: "auto" | "en" | "zh" })?.outputLanguage,
+            (ctx.tenantConfig as { outputLanguage?: string })?.outputLanguage,
           ),
           workerRole: WIKI_WORKER_ROLE,
           workerSlug: WIKI_WORKER_ROLE,
@@ -1306,6 +1348,7 @@ function buildRoutes(
           toolsAllow: AUDIT_WORKER_TOOLS,
           parentSessionId,
           timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 180 * 60_000 },
+          signal: ac.signal,
         });
         summary = result.summary;
         status = result.status;
@@ -1314,6 +1357,7 @@ function buildRoutes(
         status = "error";
       } finally {
         running.delete(auditKey);
+        wikiRunAborts.delete(auditKey);
       }
       if (parentSessionId) {
         try {
@@ -1423,16 +1467,29 @@ function buildRoutes(
     }
 
     running.add(key + ":kb");
+    const ac = new AbortController();
+    wikiRunAborts.set(key + ":kb", ac);
     log.info(`starting scan: ${scan.pending.length} files, userId=${userId}`);
 
     void (async () => {
       let processed = 0;
       let failed = 0;
+      let cancelled = false;
       try {
         for (const file of scan.pending) {
+          // Checked between files: a cancel during file N must stop the
+          // queue rather than let the remaining N+1.. run.
+          if (ac.signal.aborted) {
+            cancelled = true;
+            log.info(`scan cancelled before ${file.relPath}`);
+            break;
+          }
           try {
             log.info(`processing: ${file.relPath} (${file.category})`);
-            const prompt = buildKbScanPrompt(file);
+            const prompt = buildKbScanPrompt(
+              file,
+              (ctx.tenantConfig as { outputLanguage?: string })?.outputLanguage,
+            );
             const result = await runner.run({
               userId,
               workerRole: KB_WORKER_ROLE,
@@ -1441,6 +1498,7 @@ function buildRoutes(
               initialUserMessage: prompt,
               toolsAllow: KB_WORKER_TOOLS,
               timeouts: { firstResponseMs: 60_000, idleMs: 60_000, maxRunMs: 5 * 60_000 },
+              signal: ac.signal,
             });
             if (result.status === "done") {
               processed++;
@@ -1458,12 +1516,50 @@ function buildRoutes(
         log.info(`scan complete: ${processed} processed, ${failed} failed out of ${scan.pending.length}`);
       } finally {
         running.delete(key + ":kb");
+        wikiRunAborts.delete(key + ":kb");
         // Notify connected clients so the browse panel refreshes
-        ctx.broadcast("plugin_event", { event: "wiki:kb_scan_done", processed, failed });
+        ctx.broadcast("plugin_event", {
+          event: "wiki:kb_scan_done",
+          processed,
+          failed,
+          cancelled,
+        });
       }
     })();
 
     res.json({ ok: true, message: `Scan started: ${scan.pending.length} files to process (one at a time).` });
+  };
+
+  /**
+   * POST /kb/scan/abort — cancel whatever wiki background job is running
+   * for this user.
+   *
+   * The Stop button is not per-surface: when a user says stop, they mean
+   * "stop indexing", and which of the three jobs happens to be in flight
+   * (record / audit / kb scan) is an implementation detail. Aborting all
+   * of them is also safe — each key holds at most one run.
+   */
+  const kbScanAbort: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) {
+      res.status(401).json({ error: "no_user" });
+      return;
+    }
+    const base = runKey(ctx.tenantId ?? "default", userId);
+    const aborted: string[] = [];
+    for (const suffix of ["", ":audit", ":kb"]) {
+      const key = base + suffix;
+      const ac = wikiRunAborts.get(key);
+      if (!ac) continue;
+      ac.abort();
+      aborted.push(suffix || "record");
+    }
+    if (aborted.length === 0) {
+      res.json({ ok: false, message: "Nothing is running." });
+      return;
+    }
+    log.info(`abort requested (${aborted.join(", ")}), userId=${userId}`);
+    res.json({ ok: true, aborted });
   };
 
   // Semantic search endpoint for the browse panel
@@ -1521,7 +1617,7 @@ function buildRoutes(
     });
   };
 
-  return { list, read, search, "semantic-search": semanticSearchRoute, status, record, audit, reset, graph, reindex, "embedding-status": embeddingStatus, kbStatus, kbScan };
+  return { list, read, search, "semantic-search": semanticSearchRoute, status, record, audit, reset, graph, reindex, "embedding-status": embeddingStatus, kbStatus, kbScan, kbScanAbort };
 }
 
 // ─── wiki.ingest capability (host compaction hook calls this) ────

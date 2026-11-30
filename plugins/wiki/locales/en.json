@@ -139,5 +139,11 @@
   "exp.noEvents": "No events yet. Run Organise first.",
   "exp.noInsights": "No insights yet. Run Analyse after organising.",
   "filter.indexing": "Indexing",
-  "exp.nothingNew": "Nothing new to process"
+  "exp.nothingNew": "Nothing new to process",
+  "indexing.stop": "Stop",
+  "indexing.stopping": "Stopping…",
+  "indexing.aborting": "Aborting…",
+  "indexing.nothingToStop": "Nothing is running right now",
+  "indexing.stopFailed": "Could not stop — please retry",
+  "panel.refreshTitle": "Refresh page list"
 }

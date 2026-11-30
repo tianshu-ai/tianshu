@@ -102,5 +102,11 @@
   "filter.period.3m": "3 Monate",
   "filter.period.all": "Alle",
   "panel.noSearchResults": "Keine Ergebnisse",
-  "panel.recentlyUpdated": "Kürzlich aktualisiert"
+  "panel.recentlyUpdated": "Kürzlich aktualisiert",
+  "indexing.stop": "Abbrechen",
+  "indexing.stopping": "Wird abgebrochen…",
+  "indexing.aborting": "Wird abgebrochen…",
+  "indexing.nothingToStop": "Derzeit läuft nichts",
+  "indexing.stopFailed": "Abbrechen fehlgeschlagen — bitte erneut versuchen",
+  "panel.refreshTitle": "Seitenliste aktualisieren"
 }
