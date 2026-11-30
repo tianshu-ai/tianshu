@@ -704,10 +704,17 @@ export function mergeConfigs(global: GlobalConfig, tenant: TenantConfig): Resolv
   const tenantDefault = tenant.models?.defaultModelId ?? tenant.defaultModel;
   const globalDefault = global.models?.defaultModelId ?? global.defaultModel;
   let defaultModel = tenantDefault ?? globalDefault;
-  if (!tenantDefault && tenant.models && models?.providers) {
-    const firstProviderId = Object.keys(models.providers)[0];
+  // Step 3: a tenant that brought its own catalog but named no default
+  // gets the first model of ITS OWN catalog. This must read from
+  // `tenant.models`, not the merged map: since the merge keeps platform
+  // providers, the merged map's first entry may well be a platform
+  // provider the tenant never chose, and silently defaulting to it is
+  // exactly the "unknown provider" surprise this rule exists to avoid.
+  if (!tenantDefault && tenant.models?.providers) {
+    const ownProviders = tenant.models.providers;
+    const firstProviderId = Object.keys(ownProviders)[0];
     const firstProvider = firstProviderId
-      ? models.providers[firstProviderId]
+      ? ownProviders[firstProviderId]
       : undefined;
     const firstModelId = firstProvider?.models?.[0]?.id;
     if (firstProviderId && firstModelId) {

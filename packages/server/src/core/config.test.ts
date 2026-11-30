@@ -119,8 +119,16 @@ describe("config", () => {
         },
       },
     );
+    // The auto-pick reads the TENANT's own catalog, so naming no
+    // default still lands on the tenant's first model rather than the
+    // platform's.
     expect(merged.defaultModel).toBe("qwen/qwen3-max-preview");
-    expect(Object.keys(merged.models!.providers)).toEqual(["qwen"]);
+    // The platform's provider is no longer wiped out by a tenant
+    // catalog — it merges alongside.
+    expect(Object.keys(merged.models!.providers).sort()).toEqual([
+      "anthropic",
+      "qwen",
+    ]);
   });
 
   it("mergeConfigs preserves explicit tenant defaultModel even with tenant catalog", () => {
