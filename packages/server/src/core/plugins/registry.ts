@@ -58,6 +58,7 @@ import path from "node:path";
 import { isCapabilityName, KNOWN_CAPABILITIES } from "@tianshu-ai/plugin-sdk";
 import type { TenantContext } from "../tenant-context.js";
 import { SETUP_TENANT_ID } from "../dev-mode.js";
+import { resolveTenantConfig } from "../config.js";
 import { findEmbeddingModel } from "../llm.js";
 import { discoverPlugins, type DiscoveredPlugin } from "./discovery.js";
 import {
@@ -1311,23 +1312,33 @@ function makePluginContext(args: {
       // declared so plugins can write code that targets v1 already.
     },
   };
+  // Live getter over the CURRENT resolved config. This used to be a
+  // snapshot taken at activate() time, which meant a plugin kept the
+  // settings it saw at boot: changing Output language in Settings did
+  // nothing until the server restarted or the plugin was refreshed.
+  // resolveTenantConfig re-reads config.json (mtime-cached) on every
+  // access, so a settings change reaches plugin code on the next use.
+  const resolvedPluginView = () => {
+    const c = resolveTenantConfig(ctx.tenantId, ctx.home);
+    return {
+      defaultModel: c.defaultModel,
+      branding: c.branding,
+      outputLanguage: c.outputLanguage,
+      agentBluetooth: c.agentBluetooth,
+    };
+  };
+
   return {
     pluginId,
     tenantId: ctx.tenantId,
     db: ctx.db,
-    tenantConfig: {
-      defaultModel: ctx.config.defaultModel,
-      branding: ctx.config.branding,
-      outputLanguage: ctx.config.outputLanguage,
-      agentBluetooth: ctx.config.agentBluetooth,
+    get tenantConfig() {
+      return resolvedPluginView();
     },
     // Deprecated alias kept until the next major SDK bump so v0
     // plugin code that read `ctx.config` still works.
-    config: {
-      defaultModel: ctx.config.defaultModel,
-      branding: ctx.config.branding,
-      outputLanguage: ctx.config.outputLanguage,
-      agentBluetooth: ctx.config.agentBluetooth,
+    get config() {
+      return resolvedPluginView();
     },
     log,
     workspaceDir: ctx.workspaceDir,

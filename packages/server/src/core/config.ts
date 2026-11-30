@@ -334,6 +334,16 @@ export interface ProviderEntry {
   apiKey?: string;     // may contain ${VAR} placeholders
   group?: string;      // "Cloud" | "Local" | … (just a UI hint)
   models?: ModelEntry[];
+  /**
+   * TENANT LAYER ONLY. Hides a platform-provided provider from this
+   * tenant without touching the platform catalog: a tenant may disable
+   * what it inherits, but never delete it, so one tenant's choices can
+   * never affect another. Ignored in the global config.
+   *
+   * Merged catalog = platform providers, with same-id tenant entries
+   * replacing them wholesale, minus any the tenant marked disabled.
+   */
+  disabled?: boolean;
 }
 
 export interface ModelEntry {
@@ -477,6 +487,7 @@ export const DEFAULTS: Required<Pick<GlobalOnlyConfig, "autoCreateDefault">> &
 /** Field names a tenant config is allowed to set. Reject any others. */
 const TENANT_WHITELIST = new Set<keyof OverridableConfig>([
   "defaultModel",
+  "outputLanguage",
   "models",
   "worker",
   "branding",
@@ -617,19 +628,58 @@ export function resolveTenantConfig(tenantId: string, home: string = getTianshuH
 }
 
 /**
+ * Merge the platform catalog with a tenant's own additions.
+ *
+ * Platform providers are READ-ONLY at the tenant layer. A tenant may:
+ *
+ *   - add a provider the platform does not have (its own gateway, its
+ *     own key)
+ *   - switch a platform provider off for itself, via
+ *     `{ disabled: true }`
+ *
+ * It may NOT redefine a platform provider. An entry whose id already
+ * exists on the platform is ignored here — and rejected at the write
+ * path — because "partially update the platform's endpoint" is not a
+ * meaningful operation: the tenant either uses the platform's provider
+ * as-is or does without it. Ignoring also keeps the merge idempotent
+ * against stale tenant configs written by earlier revisions.
+ *
+ * Everything else on the catalog (compaction settings, retry policy,
+ * image/decision model ids) is shallow-merged: tenant wins per key.
+ */
+export function mergeModelsCatalog(
+  global: ModelsCatalog | undefined,
+  tenant: ModelsCatalog | undefined,
+): ModelsCatalog | undefined {
+  if (!tenant) return global;
+  if (!global) return tenant;
+
+  const providers: Record<string, ProviderEntry> = {
+    ...(global.providers ?? {}),
+  };
+  for (const [id, tp] of Object.entries(tenant.providers ?? {})) {
+    if (tp?.disabled) {
+      delete providers[id];
+      continue;
+    }
+    // Platform-owned id: the tenant cannot redefine it. Skip rather
+    // than merge, so the platform definition is always what runs.
+    if (id in providers) continue;
+    providers[id] = tp;
+  }
+  return { ...global, ...tenant, providers };
+}
+
+/**
  * Merge global and tenant configs. Tenant wins on overridable fields.
  *
  * - Scalars and arrays: tenant replaces global wholesale.
  * - Objects (worker, branding, apiKeys): shallow-merge so tenant can override
  *   single keys without restating the whole object.
+ * - models: see mergeModelsCatalog — provider-level merge.
  */
 export function mergeConfigs(global: GlobalConfig, tenant: TenantConfig): ResolvedConfig {
-  // models is wholesale-replace, not deep-merge: tenants typically
-  // bring their own provider catalog (different SAP gateway, qwen
-  // dashscope, etc.) and don't want to inherit global's anthropic /
-  // openai entries that almost certainly use a different key. So
-  // when tenant.models is set, it replaces global.models entirely.
-  const models = tenant.models ?? global.models;
+  const models = mergeModelsCatalog(global.models, tenant.models);
 
   // defaultModel needs to follow models. If the tenant supplies its
   // own catalog and DOESN'T set defaultModel, falling back to

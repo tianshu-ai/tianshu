@@ -537,8 +537,9 @@ function TenantsSection() {
           {tenants.map((tn) => (
             <div
               key={tn.id}
-              className="flex items-center justify-between rounded-lg border border-border-subtle bg-bg-base p-3"
+              className="rounded-lg border border-border-subtle bg-bg-base p-3"
             >
+              <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-sm text-fg-default">{tn.id}</span>
                 {tn.disabled && (
@@ -547,18 +548,21 @@ function TenantsSection() {
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => void toggle(tn.id, !tn.disabled)}
-                className={
-                  "rounded-md border px-2.5 py-1 text-xs " +
-                  (tn.disabled
-                    ? "border-border-default text-fg-muted hover:bg-bg-raised hover:text-fg-default"
-                    : "border-border-default text-fg-muted hover:border-amber-700/60 hover:text-amber-200")
-                }
-              >
-                {tn.disabled ? t("common.enable") : t("common.disable")}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void toggle(tn.id, !tn.disabled)}
+                  className={
+                    "rounded-md border px-2.5 py-1 text-xs " +
+                    (tn.disabled
+                      ? "border-border-default text-fg-muted hover:bg-bg-raised hover:text-fg-default"
+                      : "border-border-default text-fg-muted hover:border-amber-700/60 hover:text-amber-200")
+                  }
+                >
+                  {tn.disabled ? t("common.enable") : t("common.disable")}
+                </button>
+              </div>
+              </div>
             </div>
           ))}
         </div>
