@@ -47,6 +47,7 @@ import {
 import { CodingWorker } from "./worker/coding-worker.js";
 import { createWorkBuddyWorker } from "./worker/workbuddy-worker.js";
 import { createJouleWorker } from "./worker/joule-worker.js";
+import { createOpenCoderWorker } from "./worker/opencode-worker.js";
 import { WORKER_DENY_TOOLS_SET } from "./worker/tool-policy.js";
 import {
   buildListWorkersTool,
@@ -280,14 +281,30 @@ const plugin: PluginServerModule = {
 
         });
       }
-      // Coding-agent workers: drive opencode or claude-code CLI
-      // on the user's bridge machine. The CodingWorker spawns the
-      // CLI via bridge exec, polls NDJSON stdout, and writes
-      // structured events into a worker session in real time.
-      if (a.kind === "opencode" || a.kind === "claude-code") {
+      // OpenCode worker: LLM worker with OpenCode CLI automation skill injected
+      if (a.kind === "opencode") {
+        if (!llmEnabled) return null;
         if (!agentLoopRunner) return null;
-        // Lazy shell proxy: resolved at run time so activation
-        // order with the sandbox provider plugin doesn't matter.
+        const row = agentRowsById.get(a.id);
+        const defaultUserId = row?.ownerUserId ?? fallbackUser ?? "unknown";
+        return createOpenCoderWorker({
+          agentId: a.id,
+          name: a.name,
+          defaultUserId,
+          systemPrompt: row?.systemPrompt ?? null,
+          modelId: row?.modelId ?? null,
+          toolsAllow: row?.toolsAllow ?? null,
+          skillsAllow: row?.skills ?? null,
+          timeouts: llmTimeouts,
+          runner: agentLoopRunner,
+          log: ctx.log,
+          db: ctx.db,
+          taskPool,
+        });
+      }
+      // Claude Code worker: drives claude-code CLI via bridge exec
+      if (a.kind === "claude-code") {
+        if (!agentLoopRunner) return null;
         const lazyShell = new Proxy({} as SandboxRunner, {
           get(_, prop) {
             const real = ctx.capabilities.get<SandboxRunner>("sandbox.shell");
@@ -299,7 +316,7 @@ const plugin: PluginServerModule = {
         return new CodingWorker({
           agentId: a.id,
           name: a.name,
-          cli: a.kind === "claude-code" ? "claude" : "opencode",
+          cli: "claude",
           modelId: row?.modelId ?? null,
           systemPrompt: row?.systemPrompt ?? null,
           shell: lazyShell,
