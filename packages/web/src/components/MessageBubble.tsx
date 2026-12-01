@@ -2933,6 +2933,7 @@ function SendMessageCard({ target, msg, hasVoice, hasFile, audioUrl, fileUrl, fi
   topic?: string;
 }) {
   const { MarkdownBlock } = useUiPrimitives();
+  const t = useT();
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -2964,7 +2965,7 @@ function SendMessageCard({ target, msg, hasVoice, hasFile, audioUrl, fileUrl, fi
             className="min-w-0 max-w-[50%] truncate text-[10px] text-fg-fainter"
             title={topic}
           >
-            主题：{topic}
+            {t("topic.label")}{topic}
           </span>
         )}
         <span className="ml-auto flex items-center gap-1">
