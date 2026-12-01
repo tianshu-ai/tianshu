@@ -18,12 +18,15 @@ import type { AgentTool, AgentToolContext, ToolResult } from "@tianshu-ai/plugin
 import type { MailDb } from "../db.js";
 import { findAccount, readAccounts, type MailAccount } from "../account.js";
 import {
+  createFolder,
+  deleteFolder,
   deleteMessage,
   findFolderByRole,
   listFolders,
   listMessages,
   moveMessage,
   readMessage,
+  renameFolder,
   setSeen,
 } from "../driver/imap.js";
 import { sendMail } from "../driver/smtp.js";
@@ -537,6 +540,207 @@ name, size and type; their contents are not returned.`,
         } as ToolResult;
       } catch (err) {
         return { ok: false, text: `mail_read failed: ${explainError(err)}` };
+      }
+    },
+  };
+}
+
+// ── mail_folders ────────────────────────────────────────────────
+
+export function buildMailFoldersTool(deps: MailToolDeps): AgentTool {
+  return {
+    schema: {
+      name: "mail_folders",
+      description: `List the folders of one of the user's mailboxes.
+
+Returns each folder's server path (use it verbatim as \`folder\` in the
+other mail tools), its display name, and its special role when the
+server declares one (Inbox / Sent / Drafts / Junk / Trash).
+
+Parameters:
+- account: mailbox name (required when the user has several).`,
+      parameters: Type.Object({
+        account: Type.Optional(Type.String({ description: "Mailbox name" })),
+      }),
+    },
+    execute: async (raw, ctx): Promise<ToolResult> => {
+      const p = raw as Record<string, unknown>;
+      const userId = ctx?.userId ?? "";
+      const picked = pickAccount(deps.db, userId, p.account);
+      if ("error" in picked) return { ok: false, text: picked.error };
+      try {
+        const folders = await listFolders(picked.account);
+        if (folders.length === 0) {
+          return { ok: true, text: "No folders reported by the server." };
+        }
+        return {
+          ok: true,
+          text: [
+            `Account: ${picked.account.name} <${picked.account.email}>`,
+            "",
+            ...folders.map((f) => {
+              const role = f.specialUse
+                ? `  (${f.specialUse.replace(/^\\/, "")})`
+                : "";
+              const count = f.messages !== undefined ? `  ${f.messages} msg` : "";
+              return `  ${f.path}${role}${count}`;
+            }),
+          ].join("\n"),
+          data: folders,
+        };
+      } catch (err) {
+        return { ok: false, text: `mail_folders failed: ${explainError(err)}` };
+      }
+    },
+  };
+}
+
+// ── mail_move ───────────────────────────────────────────────────
+
+export function buildMailMoveTool(deps: MailToolDeps): AgentTool {
+  return {
+    schema: {
+      name: "mail_move",
+      description: `Move a message to another folder.
+
+Parameters:
+- account: mailbox name (required when several exist).
+- uid: the uid shown by mail_list.
+- from: folder the message is currently in, default "INBOX".
+- to: destination folder path, exactly as mail_folders reports it.
+
+Unlike mail_delete this does not special-case Trash — it is the general
+archive/file operation.`,
+      parameters: Type.Object({
+        account: Type.Optional(Type.String({ description: "Mailbox name" })),
+        uid: Type.String({ description: "Message uid from mail_list" }),
+        from: Type.Optional(Type.String({ description: 'Source folder, default "INBOX"' })),
+        to: Type.String({ description: "Destination folder path" }),
+      }),
+    },
+    execute: async (raw, ctx): Promise<ToolResult> => {
+      const p = raw as Record<string, unknown>;
+      const userId = ctx?.userId ?? "";
+      const picked = pickAccount(deps.db, userId, p.account);
+      if ("error" in picked) return { ok: false, text: picked.error };
+
+      const to = String(p.to ?? "").trim();
+      if (!to) return { ok: false, text: "missing 'to' — destination folder required" };
+      const from = typeof p.from === "string" && p.from.trim() ? p.from : "INBOX";
+
+      try {
+        const folders = await listFolders(picked.account);
+        if (!folders.some((f) => f.path === to)) {
+          return {
+            ok: false,
+            text: `No folder "${to}". Available: ${folders.map((f) => f.path).join(", ")}`,
+          };
+        }
+        await moveMessage(picked.account, String(p.uid), to, from);
+        return { ok: true, text: `Moved uid ${p.uid} from ${from} to ${to}.` };
+      } catch (err) {
+        return { ok: false, text: `mail_move failed: ${explainError(err)}` };
+      }
+    },
+  };
+}
+
+// ── mail_folder_create / rename / delete ────────────────────────
+
+export function buildMailFolderCreateTool(deps: MailToolDeps): AgentTool {
+  return {
+    schema: {
+      name: "mail_folder_create",
+      description: `Create a folder.
+
+Parameters:
+- account: mailbox name (required when several exist).
+- name: new folder name (a single component, not a path).
+- parent: optional parent folder path; the server's own delimiter is
+  used to join them, so pass components rather than pre-joined paths.`,
+      parameters: Type.Object({
+        account: Type.Optional(Type.String({ description: "Mailbox name" })),
+        name: Type.String({ description: "Folder name" }),
+        parent: Type.Optional(Type.String({ description: "Parent folder path" })),
+      }),
+    },
+    execute: async (raw, ctx): Promise<ToolResult> => {
+      const p = raw as Record<string, unknown>;
+      const picked = pickAccount(deps.db, ctx?.userId ?? "", p.account);
+      if ("error" in picked) return { ok: false, text: picked.error };
+      try {
+        const path = await createFolder(
+          picked.account,
+          String(p.name ?? ""),
+          typeof p.parent === "string" && p.parent.trim() ? p.parent : undefined,
+        );
+        return { ok: true, text: `Created folder ${path}.` };
+      } catch (err) {
+        return { ok: false, text: `mail_folder_create failed: ${explainError(err)}` };
+      }
+    },
+  };
+}
+
+export function buildMailFolderRenameTool(deps: MailToolDeps): AgentTool {
+  return {
+    schema: {
+      name: "mail_folder_rename",
+      description: `Rename a folder. System folders (Inbox / Sent / Drafts /
+Junk / Trash, as declared by the server) cannot be renamed.
+
+Parameters:
+- account: mailbox name (required when several exist).
+- from: current folder path.
+- to: new name (a single component).`,
+      parameters: Type.Object({
+        account: Type.Optional(Type.String({ description: "Mailbox name" })),
+        from: Type.String({ description: "Current folder path" }),
+        to: Type.String({ description: "New folder name" }),
+      }),
+    },
+    execute: async (raw, ctx): Promise<ToolResult> => {
+      const p = raw as Record<string, unknown>;
+      const picked = pickAccount(deps.db, ctx?.userId ?? "", p.account);
+      if ("error" in picked) return { ok: false, text: picked.error };
+      try {
+        await renameFolder(picked.account, String(p.from ?? ""), String(p.to ?? ""));
+        return { ok: true, text: `Renamed ${p.from} → ${p.to}.` };
+      } catch (err) {
+        return { ok: false, text: `mail_folder_rename failed: ${explainError(err)}` };
+      }
+    },
+  };
+}
+
+export function buildMailFolderDeleteTool(deps: MailToolDeps): AgentTool {
+  return {
+    schema: {
+      name: "mail_folder_delete",
+      description: `Delete an empty folder.
+
+Refuses system folders, and refuses a folder that still holds messages
+— move or delete those first. IMAP servers differ on whether they allow
+deleting a non-empty mailbox, so this does not guess: silently emptying
+someone's folder is not a reasonable default for a delete.
+
+Parameters:
+- account: mailbox name (required when several exist).
+- path: folder path to remove.`,
+      parameters: Type.Object({
+        account: Type.Optional(Type.String({ description: "Mailbox name" })),
+        path: Type.String({ description: "Folder path" }),
+      }),
+    },
+    execute: async (raw, ctx): Promise<ToolResult> => {
+      const p = raw as Record<string, unknown>;
+      const picked = pickAccount(deps.db, ctx?.userId ?? "", p.account);
+      if ("error" in picked) return { ok: false, text: picked.error };
+      try {
+        await deleteFolder(picked.account, String(p.path ?? ""));
+        return { ok: true, text: `Deleted folder ${p.path}.` };
+      } catch (err) {
+        return { ok: false, text: `mail_folder_delete failed: ${explainError(err)}` };
       }
     },
   };

@@ -27,18 +27,26 @@ import {
 } from "./account.js";
 import type { MailDb } from "./db.js";
 import {
+  createFolder as imapCreateFolder,
+  deleteFolder as imapDeleteFolder,
   deleteMessage as imapDelete,
   findFolderByRole,
   listFolders as imapFolders,
   listMessages as imapList,
   moveMessage,
   readMessage as imapRead,
+  renameFolder as imapRenameFolder,
   setSeen,
 } from "./driver/imap.js";
 import { sendMail, verifySmtp } from "./driver/smtp.js";
 import {
   buildMailDeleteTool,
+  buildMailFolderCreateTool,
+  buildMailFolderDeleteTool,
+  buildMailFolderRenameTool,
+  buildMailFoldersTool,
   buildMailListTool,
+  buildMailMoveTool,
   buildMailReadTool,
   buildMailSendTool,
 } from "./tools/index.js";
@@ -286,6 +294,90 @@ const plugin: PluginServerModule = {
       }
     };
 
+    // ── folder management ───────────────────────────────────────
+
+    /** POST /folders/create?account=&name=&parent= */
+    const createFolderRoute: PluginRouteHandler = async (req, res) => {
+      const userId = userIdOf(req);
+      if (!userId) { res.status(401).json({ error: "no_user" }); return; }
+      const body = req.body as { account?: string; name?: string; parent?: string };
+      const account = findAccount(db, userId, String(body.account ?? ""));
+      if (!account) { res.status(404).json({ error: "account_not_found" }); return; }
+      try {
+        const path = await imapCreateFolder(account, String(body.name ?? ""), body.parent);
+        ctx.broadcast("mail_changed", {});
+        res.json({ ok: true, path });
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+      }
+    };
+
+    /** POST /folders/rename */
+    const renameFolderRoute: PluginRouteHandler = async (req, res) => {
+      const userId = userIdOf(req);
+      if (!userId) { res.status(401).json({ error: "no_user" }); return; }
+      const body = req.body as { account?: string; from?: string; to?: string };
+      const account = findAccount(db, userId, String(body.account ?? ""));
+      if (!account) { res.status(404).json({ error: "account_not_found" }); return; }
+      try {
+        await imapRenameFolder(account, String(body.from ?? ""), String(body.to ?? ""));
+        ctx.broadcast("mail_changed", {});
+        res.json({ ok: true });
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        // System folders and non-empty deletes are user errors, not
+        // transport failures — 400 so the panel can show the reason.
+        res.status(400).json({ error: "rename_failed", message: raw });
+      }
+    };
+
+    /** POST /folders/delete */
+    const deleteFolderRoute: PluginRouteHandler = async (req, res) => {
+      const userId = userIdOf(req);
+      if (!userId) { res.status(401).json({ error: "no_user" }); return; }
+      const body = req.body as { account?: string; path?: string };
+      const account = findAccount(db, userId, String(body.account ?? ""));
+      if (!account) { res.status(404).json({ error: "account_not_found" }); return; }
+      try {
+        await imapDeleteFolder(account, String(body.path ?? ""));
+        ctx.broadcast("mail_changed", {});
+        res.json({ ok: true });
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        res.status(400).json({ error: "delete_failed", message: raw });
+      }
+    };
+
+    /** POST /messages/:uid/move?account=&from=  body { to } */
+    const moveMessageRoute: PluginRouteHandler = async (req, res) => {
+      const userId = userIdOf(req);
+      if (!userId) { res.status(401).json({ error: "no_user" }); return; }
+      const account = findAccount(db, userId, String(req.query.account ?? ""));
+      if (!account) { res.status(404).json({ error: "account_not_found" }); return; }
+      const body = req.body as { to?: string };
+      const from = typeof req.query.from === "string" ? req.query.from : "INBOX";
+      const to = String(body.to ?? "");
+      if (!to) { res.status(400).json({ error: "missing_to" }); return; }
+      try {
+        const folders = await imapFolders(account);
+        if (!folders.some((f) => f.path === to)) {
+          res.status(400).json({
+            error: "folder_not_found",
+            message: `No folder "${to}"`,
+            folders: folders.map((f) => f.path),
+          });
+          return;
+        }
+        await moveMessage(account, String(req.params.uid ?? ""), to, from);
+        ctx.broadcast("mail_changed", {});
+        res.json({ ok: true, movedTo: to });
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+      }
+    };
+
     // ── sending ─────────────────────────────────────────────────
 
     /** POST /send */
@@ -347,6 +439,10 @@ const plugin: PluginServerModule = {
         readMessage: message,
         markSeen,
         deleteMessage,
+        moveMessage: moveMessageRoute,
+        createFolderRoute,
+        renameFolderRoute,
+        deleteFolderRoute,
         sendMessage: send,
       },
       tools: {
@@ -354,6 +450,11 @@ const plugin: PluginServerModule = {
         MailReadTool: buildMailReadTool({ db }),
         MailSendTool: buildMailSendTool({ db }),
         MailDeleteTool: buildMailDeleteTool({ db }),
+        MailFoldersTool: buildMailFoldersTool({ db }),
+        MailMoveTool: buildMailMoveTool({ db }),
+        MailFolderCreateTool: buildMailFolderCreateTool({ db }),
+        MailFolderRenameTool: buildMailFolderRenameTool({ db }),
+        MailFolderDeleteTool: buildMailFolderDeleteTool({ db }),
       },
     };
   },

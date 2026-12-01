@@ -51,6 +51,41 @@
         "since": "0.1.0",
         "tier": "ondemand",
         "group": "mail"
+      },
+      {
+        "id": "mail_folders",
+        "module": "MailFoldersTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
+      },
+      {
+        "id": "mail_move",
+        "module": "MailMoveTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
+      },
+      {
+        "id": "mail_folder_create",
+        "module": "MailFolderCreateTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
+      },
+      {
+        "id": "mail_folder_rename",
+        "module": "MailFolderRenameTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
+      },
+      {
+        "id": "mail_folder_delete",
+        "module": "MailFolderDeleteTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
       }
     ],
     "topBarButtons": [
@@ -119,6 +154,26 @@
         "method": "POST",
         "path": "/send",
         "handler": "sendMessage"
+      },
+      {
+        "method": "POST",
+        "path": "/folders/create",
+        "handler": "createFolderRoute"
+      },
+      {
+        "method": "POST",
+        "path": "/folders/rename",
+        "handler": "renameFolderRoute"
+      },
+      {
+        "method": "POST",
+        "path": "/folders/delete",
+        "handler": "deleteFolderRoute"
+      },
+      {
+        "method": "POST",
+        "path": "/messages/:uid/move",
+        "handler": "moveMessageRoute"
       }
     ]
   }

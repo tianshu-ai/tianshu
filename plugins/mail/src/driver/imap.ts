@@ -142,11 +142,114 @@ function toSummary(
 export async function listFolders(acct: MailAccount): Promise<FolderInfo[]> {
   return withImap(acct, async (c) => {
     const boxes = await c.list();
+    // `status` needs the mailbox opened; listing counts every folder
+    // would cost one round trip each. Only fetch the count for INBOX,
+    // which is the number a user actually glances at.
+    let inboxCount: number | undefined;
+    try {
+      const lock = await c.getMailboxLock("INBOX");
+      try {
+        if (c.mailbox !== false) inboxCount = c.mailbox.exists;
+      } finally {
+        lock.release();
+      }
+    } catch {
+      /* count is cosmetic */
+    }
     return boxes.map((b) => ({
       path: b.path,
       name: b.name,
       specialUse: b.specialUse ?? undefined,
+      ...(b.path === "INBOX" && inboxCount !== undefined
+        ? { messages: inboxCount }
+        : {}),
     }));
+  });
+}
+
+/**
+ * Create a folder. `parent` is optional; imapflow joins it with the
+ * server's own delimiter, which is why callers pass components rather
+ * than a pre-joined path — Maildir uses '.', most others '/'.
+ */
+export async function createFolder(
+  acct: MailAccount,
+  name: string,
+  parent?: string,
+): Promise<string> {
+  const clean = name.trim();
+  if (!clean) throw new Error("folder name is empty");
+  return withImap(acct, async (c) => {
+    const path = parent
+      ? await c.mailboxCreate([parent, clean])
+      : await c.mailboxCreate(clean);
+    return typeof path === "string" ? path : clean;
+  });
+}
+
+/**
+ * Rename a folder. Refuses the folders the server declared a special
+ * role for (\Inbox, \Sent, \Trash, …): renaming those breaks every
+ * client that looks them up by role, including this one.
+ */
+export async function renameFolder(
+  acct: MailAccount,
+  from: string,
+  to: string,
+): Promise<void> {
+  const folders = await listFolders(acct);
+  const src = folders.find((f) => f.path === from);
+  if (!src) throw new Error(`folder not found: ${from}`);
+  if (src.specialUse) {
+    throw new Error(
+      `${from} is a system folder (${src.specialUse.replace(/^\\/, "")}) and cannot be renamed`,
+    );
+  }
+  const clean = to.trim();
+  if (!clean) throw new Error("new folder name is empty");
+  await withImap(acct, async (c) => {
+    await c.mailboxRename(from, clean);
+  });
+}
+
+/**
+ * Delete a folder.
+ *
+ * IMAP refuses to delete a folder that still holds messages unless the
+ * server supports DELETE on non-empty mailboxes, and servers differ.
+ * Rather than guess, count first and surface the conflict: silently
+ * emptying someone's folder is not a reasonable default for a delete.
+ */
+export async function deleteFolder(
+  acct: MailAccount,
+  path: string,
+): Promise<void> {
+  const folders = await listFolders(acct);
+  const target = folders.find((f) => f.path === path);
+  if (!target) throw new Error(`folder not found: ${path}`);
+  if (target.specialUse) {
+    throw new Error(
+      `${path} is a system folder (${target.specialUse.replace(/^\\/, "")}) and cannot be deleted`,
+    );
+  }
+  await withImap(acct, async (c) => {
+    let count = 0;
+    try {
+      const lock = await c.getMailboxLock(path);
+      try {
+        if (c.mailbox !== false) count = c.mailbox.exists;
+      } finally {
+        lock.release();
+      }
+    } catch {
+      /* if it cannot be opened, let the delete report the real error */
+    }
+    if (count > 0) {
+      throw new Error(
+        `folder ${path} still holds ${count} message(s). Move or delete them first.`,
+      );
+    }
+    await c.mailboxDelete(path);
   });
 }
 

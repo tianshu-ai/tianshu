@@ -3,7 +3,6 @@
   "manifest.description": "通过 IMAP/SMTP 收发邮件。每个用户可配置多个邮箱账号，Agent 可以列出、读取和发送邮件，面板可浏览邮件夹。",
   "manifest.topBarButtons.toggle": "邮箱",
   "manifest.rightPanels.main": "邮箱",
-
   "panel.title": "邮箱",
   "panel.refresh": "刷新",
   "panel.addAccount": "添加账号",
@@ -12,19 +11,16 @@
   "panel.empty.title": "还没有配置邮箱账号",
   "panel.empty.hint": "163 / QQ 等邮箱需要在网页端生成「客户端授权码」，不是登录密码。",
   "panel.empty.add": "添加账号",
-
   "list.unreadOnly": "未读",
   "list.count": "{n} 封",
   "list.loading": "加载中…",
   "list.empty": "这个文件夹没有邮件",
-
   "reader.back": "返回",
   "reader.from": "发件人",
   "reader.to": "收件人",
   "reader.attachments": "附件",
   "reader.noBody": "（没有文本正文）",
   "reader.truncated": "正文已截断（超过 30,000 字符）",
-
   "form.title": "添加邮箱账号",
   "form.provider": "服务商",
   "form.name": "账号名称（如 work / personal）",
@@ -47,11 +43,23 @@
   "form.saving": "保存中…",
   "form.testFailed": "连接测试失败（{stage}）：{error}",
   "form.savedButFailed": "账号已保存，修正后可重新测试。",
-
   "provider.163qiye": "163 企业邮箱",
   "provider.163": "163 邮箱",
   "provider.qq": "QQ 邮箱",
   "provider.gmail": "Gmail",
   "provider.outlook": "Outlook",
-  "provider.custom": "自定义"
+  "provider.custom": "自定义",
+  "folders.manage": "管理文件夹",
+  "folders.title": "文件夹管理",
+  "folders.create": "新建文件夹",
+  "folders.namePlaceholder": "文件夹名称",
+  "folders.rename": "重命名",
+  "folders.delete": "删除",
+  "folders.confirmDelete": "删除文件夹「{path}」？只能删除空文件夹。",
+  "folders.hint": "系统文件夹不可重命名或删除。删除前需先移走其中的邮件。",
+  "reader.moveTo": "移动到…",
+  "reader.moving": "移动中…",
+  "common.save": "保存",
+  "common.cancel": "取消",
+  "common.create": "创建"
 }

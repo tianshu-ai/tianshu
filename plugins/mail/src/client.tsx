@@ -21,8 +21,10 @@ import {
   ChevronLeft,
   Loader2,
   Mail,
+  Pencil,
   Plus,
   RefreshCw,
+  Settings,
   Trash2,
 } from "lucide-react";
 
@@ -62,6 +64,8 @@ interface FolderInfo {
   path: string;
   name: string;
   specialUse?: string;
+  /** Message count, when the server reported one. */
+  messages?: number;
 }
 
 const PRESETS = [
@@ -120,6 +124,7 @@ function MailPanel(_props: PanelProps) {
   const [loadingBody, setLoadingBody] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [showFolders, setShowFolders] = useState(false);
 
   // ── accounts ─────────────────────────────────────────────────
   const loadAccounts = useCallback(async () => {
@@ -374,7 +379,13 @@ function MailPanel(_props: PanelProps) {
       {open ? (
         <Reader
           message={open}
+          folders={folders}
+          account={active}
           onBack={() => setOpen(null)}
+          onMoved={() => {
+            setOpen(null);
+            if (active) void loadMessages(active, folder, unreadOnly);
+          }}
         />
       ) : (
         <>
@@ -403,7 +414,14 @@ function MailPanel(_props: PanelProps) {
                   : "text-fg-muted hover:bg-bg-hover")
               }
             >
-              未读
+              {t("list.unreadOnly")}
+            </button>
+            <button
+              onClick={() => setShowFolders(true)}
+              title={t("folders.manage")}
+              className="rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
+            >
+              <Settings size={11} />
             </button>
             <span className="ml-auto text-xs text-fg-fainter">
               {loadingMessages ? "…" : `${messages.length} 封`}
@@ -463,6 +481,18 @@ function MailPanel(_props: PanelProps) {
         </div>
       )}
 
+      {showFolders && activeAccount && (
+        <FolderManager
+          account={activeAccount.name}
+          folders={folders}
+          onClose={() => setShowFolders(false)}
+          onChanged={() => {
+            void loadFolders(active);
+            if (active) void loadMessages(active, folder, unreadOnly);
+          }}
+        />
+      )}
+
       {showForm && (
         <AccountForm
           onClose={() => setShowForm(false)}
@@ -508,12 +538,45 @@ function Header({
 
 function Reader({
   message,
+  folders,
+  account,
   onBack,
+  onMoved,
 }: {
   message: Body;
+  folders: FolderInfo[];
+  account: string;
   onBack: () => void;
+  onMoved: () => void;
 }) {
   const t = usePluginT("mail");
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
+
+  const moveTo = async (to: string) => {
+    if (!to || to === message.folder) return;
+    setMoving(true);
+    setMoveError(null);
+    try {
+      const qs = new URLSearchParams({ account, from: message.folder });
+      const r = await fetch(
+        `${API}/messages/${encodeURIComponent(message.uid)}/move?${qs.toString()}`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ to }),
+        },
+      );
+      if (!r.ok) throw new Error(await readError(r));
+      onMoved();
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMoving(false);
+    }
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-2 py-1">
@@ -521,9 +584,35 @@ function Reader({
           onClick={onBack}
           className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default"
         >
-          <ChevronLeft size={12} /> 返回
+          <ChevronLeft size={12} /> {t("reader.back")}
         </button>
+        <div className="flex-1" />
+        <select
+          value=""
+          disabled={moving || folders.length === 0}
+          onChange={(e) => {
+            const to = e.target.value;
+            e.currentTarget.value = "";
+            void moveTo(to);
+          }}
+          title={t("reader.moveTo")}
+          className="rounded border border-border-default bg-bg-base px-1.5 py-0.5 text-xs text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
+        >
+          <option value="">{moving ? t("reader.moving") : t("reader.moveTo")}</option>
+          {folders
+            .filter((f) => f.path !== message.folder)
+            .map((f) => (
+              <option key={f.path} value={f.path}>
+                {f.path}
+              </option>
+            ))}
+        </select>
       </div>
+      {moveError && (
+        <div className="border-b border-rose-700/40 bg-rose-950/30 px-3 py-1 text-[11px] text-danger">
+          {moveError}
+        </div>
+      )}
       <div className="flex-shrink-0 border-b border-border-subtle px-3 py-2">
         <div className="text-sm font-medium text-fg-default">
           {message.subject}
@@ -569,6 +658,204 @@ function Reader({
         )}
       </div>
     </div>
+  );
+}
+
+// ── Folder manager ──────────────────────────────────────────────
+
+/**
+ * Folder management dialog.
+ *
+ * Only what the server actually exposes is listed — the webmail's
+ * "unread" / "flagged" entries are saved searches, not mailboxes, and
+ * `LIST` never returns them. Showing invented rows here would imply
+ * they were real folders a user could move mail into.
+ */
+function FolderManager({
+  account,
+  folders,
+  onClose,
+  onChanged,
+}: {
+  account: string;
+  folders: FolderInfo[];
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const t = usePluginT("mail");
+  const { Modal } = useUiPrimitives();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameTo, setRenameTo] = useState("");
+
+  const post = async (path: string, body: Record<string, unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await fetch(`${API}${path}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ account, ...body }),
+      });
+      if (!r.ok) throw new Error(await readError(r));
+      onChanged();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const create = async () => {
+    if (!newName.trim()) return;
+    if (await post("/folders/create", { name: newName.trim() })) {
+      setNewName("");
+      setCreating(false);
+    }
+  };
+
+  const rename = async (from: string) => {
+    if (!renameTo.trim()) return;
+    if (await post("/folders/rename", { from, to: renameTo.trim() })) {
+      setRenaming(null);
+      setRenameTo("");
+    }
+  };
+
+  const remove = async (path: string) => {
+    // Deliberately a confirm(): the server refuses non-empty folders,
+    // but a mis-click on the wrong row should still cost a decision,
+    // not a round trip that happens to succeed.
+    if (!window.confirm(t("folders.confirmDelete", { path }))) return;
+    await post("/folders/delete", { path });
+  };
+
+  return (
+    <Modal isOpen onClose={onClose} title={t("folders.title")} size="md" allowMaximize={false}>
+      <div className="flex flex-col gap-2 p-1">
+        {error && (
+          <div className="flex items-start gap-2 rounded border border-rose-700/50 bg-rose-950/40 px-2.5 py-1.5 text-xs text-danger">
+            <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
+            <span className="min-w-0 break-words">{error}</span>
+          </div>
+        )}
+
+        <div className="divide-y divide-border-subtle/50 rounded border border-border-subtle">
+          {folders.map((f) => {
+            const role = f.specialUse?.replace(/^\\/, "");
+            const locked = !!role;
+            if (renaming === f.path) {
+              return (
+                <div key={f.path} className="flex items-center gap-2 px-3 py-1.5">
+                  <input
+                    value={renameTo}
+                    onChange={(e) => setRenameTo(e.target.value)}
+                    autoFocus
+                    className="flex-1 rounded border border-border-default bg-bg-base px-2 py-0.5 text-xs text-fg-default focus:border-accent focus:outline-none"
+                  />
+                  <button
+                    onClick={() => void rename(f.path)}
+                    disabled={busy || !renameTo.trim()}
+                    className="rounded bg-accent px-2 py-0.5 text-xs text-fg-on-accent disabled:opacity-40"
+                  >
+                    {t("common.save")}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setRenaming(null);
+                      setRenameTo("");
+                    }}
+                    className="rounded px-2 py-0.5 text-xs text-fg-muted hover:bg-bg-hover"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <div key={f.path} className="flex items-center gap-2 px-3 py-1.5 text-xs">
+                <span className="min-w-0 flex-1 truncate text-fg-default">{f.path}</span>
+                {role && (
+                  <span className="rounded-full bg-bg-raised px-1.5 py-0.5 text-[10px] text-fg-fainter">
+                    {role}
+                  </span>
+                )}
+                {f.messages !== undefined && (
+                  <span className="text-fg-fainter">{f.messages}</span>
+                )}
+                {!locked && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setRenaming(f.path);
+                        setRenameTo(f.name);
+                      }}
+                      title={t("folders.rename")}
+                      className="rounded p-0.5 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
+                    >
+                      <Pencil size={11} />
+                    </button>
+                    <button
+                      onClick={() => void remove(f.path)}
+                      title={t("folders.delete")}
+                      className="rounded p-0.5 text-fg-fainter hover:bg-bg-hover hover:text-danger"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {creating ? (
+          <div className="flex items-center gap-2">
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              autoFocus
+              placeholder={t("folders.namePlaceholder")}
+              className="flex-1 rounded border border-border-default bg-bg-base px-2 py-1 text-xs text-fg-default placeholder:text-fg-fainter focus:border-accent focus:outline-none"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void create();
+              }}
+            />
+            <button
+              onClick={() => void create()}
+              disabled={busy || !newName.trim()}
+              className="rounded bg-accent px-2 py-1 text-xs text-fg-on-accent disabled:opacity-40"
+            >
+              {t("common.create")}
+            </button>
+            <button
+              onClick={() => {
+                setCreating(false);
+                setNewName("");
+              }}
+              className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-bg-hover"
+            >
+              {t("common.cancel")}
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => setCreating(true)}
+            className="flex items-center justify-center gap-1.5 rounded border border-dashed border-border-default px-3 py-1.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+          >
+            <Plus size={12} /> {t("folders.create")}
+          </button>
+        )}
+
+        <p className="text-[11px] text-fg-fainter">{t("folders.hint")}</p>
+      </div>
+    </Modal>
   );
 }
 

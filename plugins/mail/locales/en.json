@@ -3,7 +3,6 @@
   "manifest.description": "Read and send email over IMAP/SMTP. Multiple accounts per user; the agent lists, reads and sends, and the panel browses mailboxes.",
   "manifest.topBarButtons.toggle": "Email",
   "manifest.rightPanels.main": "Email",
-
   "panel.title": "Email",
   "panel.refresh": "Refresh",
   "panel.addAccount": "Add account",
@@ -12,19 +11,16 @@
   "panel.empty.title": "No mail account yet",
   "panel.empty.hint": "163 / QQ mailboxes need a client authorization code generated in webmail — not the login password.",
   "panel.empty.add": "Add account",
-
   "list.unreadOnly": "Unread",
   "list.count": "{n} message(s)",
   "list.loading": "Loading…",
   "list.empty": "No messages in this folder",
-
   "reader.back": "Back",
   "reader.from": "From",
   "reader.to": "To",
   "reader.attachments": "Attachments",
   "reader.noBody": "(no text body)",
   "reader.truncated": "Body truncated (over 30,000 characters)",
-
   "form.title": "Add mail account",
   "form.provider": "Provider",
   "form.name": "Account name (e.g. work / personal)",
@@ -47,11 +43,23 @@
   "form.saving": "Saving…",
   "form.testFailed": "Connection test failed ({stage}): {error}",
   "form.savedButFailed": "Account saved. Fix the details and test again.",
-
   "provider.163qiye": "163 enterprise",
   "provider.163": "163 Mail",
   "provider.qq": "QQ Mail",
   "provider.gmail": "Gmail",
   "provider.outlook": "Outlook",
-  "provider.custom": "Custom"
+  "provider.custom": "Custom",
+  "folders.manage": "Manage folders",
+  "folders.title": "Folders",
+  "folders.create": "New folder",
+  "folders.namePlaceholder": "Folder name",
+  "folders.rename": "Rename",
+  "folders.delete": "Delete",
+  "folders.confirmDelete": "Delete folder \"{path}\"? Only empty folders can be deleted.",
+  "folders.hint": "System folders cannot be renamed or deleted. Empty a folder of its messages before removing it.",
+  "reader.moveTo": "Move to…",
+  "reader.moving": "Moving…",
+  "common.save": "Save",
+  "common.cancel": "Cancel",
+  "common.create": "Create"
 }
