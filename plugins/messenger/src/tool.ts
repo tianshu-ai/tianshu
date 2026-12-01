@@ -11,8 +11,17 @@ import { getContactByName, listContacts, logMessage, updateContact } from "./sch
 
 export interface SendAdapter {
   /** Send a text message to the contact. Resolves with a delivery
-   *  receipt or rejects on failure. */
-  send(contact: Contact, text: string): Promise<{ delivered: boolean; error?: string; replyText?: string; handshakeResponse?: Record<string, unknown> }>;
+   *  receipt or rejects on failure.
+   *
+   * `topic` is only meaningful for multi-agent transports (A2A): it
+   * identifies the conversation a message belongs to so a peer can tell
+   * a follow-up within the subject from a genuine change of subject.
+   * Adapters that have no such concept simply ignore it. */
+  send(
+    contact: Contact,
+    text: string,
+    topic?: { id: string; text: string; initiator?: string; closed?: boolean },
+  ): Promise<{ delivered: boolean; error?: string; replyText?: string; handshakeResponse?: Record<string, unknown> }>;
   /** Send a file (image/video/document) to the contact. Optional —
    *  not all adapters support file sending. */
   sendFile?(contact: Contact, filePath: string, text?: string): Promise<{ delivered: boolean; error?: string }>;
@@ -68,6 +77,23 @@ export function buildSendMessageTool(deps: ToolDeps): AgentTool {
         to: Type.Optional(Type.String({ description: "Contact name" })),
         message: Type.Optional(Type.String({ description: "Message text" })),
         purpose: Type.Optional(Type.String({ description: "The goal of this conversation with the contact. Set on first message; when the goal is achieved, the conversation should end. Example: 'Ask about their API pricing and rate limits'" })),
+        topic: Type.Optional(
+          Type.Union(
+            [
+              Type.String(),
+              Type.Object({
+                id: Type.Optional(Type.String({ description: "Topic id from a previous message; omit to start a new thread" })),
+                text: Type.String({ description: "The subject this conversation is about" }),
+                initiator: Type.Optional(Type.String({ description: "Who may change or close the topic, e.g. user:俞禹" })),
+                closed: Type.Optional(Type.Boolean({ description: "Set on the final message of the conversation" })),
+              }),
+            ],
+            {
+              description:
+                "Conversation topic for A2A (multi-agent) calls. The FIRST message of a thread sets it; every later message must repeat the same id and text so the peer knows the subject has not changed. Only the initiator may close it.",
+            },
+          ),
+        ),
         file: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())], { description: "Workspace-relative file path(s) to send as attachment. Single path or array of paths. Use workspace:// URI or relative path like exports/report.csv. When sending multiple files, always pass them as an array in a single call rather than making separate calls — this delivers them as one message." })),
         voice: Type.Optional(Type.String({ description: "Text to convert to speech and send as a voice file. Uses edge-tts for synthesis." })),
       }),
@@ -105,6 +131,26 @@ export function buildSendMessageTool(deps: ToolDeps): AgentTool {
         const fileRaw = p.file;
         const files: string[] = Array.isArray(fileRaw) ? fileRaw.map(String) : (typeof fileRaw === "string" && fileRaw ? [fileRaw] : []);
         const voice = p.voice as string | undefined;
+        // Conversation topic for multi-agent calls. Either supplied by
+        // the caller or minted here on the first message of a thread.
+        const a2aTopic = (() => {
+          const raw = p.topic as
+            | { id?: unknown; text?: unknown; initiator?: unknown; closed?: unknown }
+            | string
+            | undefined;
+          if (typeof raw === "string" && raw.trim()) {
+            return { id: crypto.randomUUID(), text: raw.trim() };
+          }
+          if (raw && typeof raw === "object" && typeof raw.text === "string" && raw.text.trim()) {
+            return {
+              id: typeof raw.id === "string" && raw.id ? raw.id : crypto.randomUUID(),
+              text: raw.text.trim(),
+              ...(typeof raw.initiator === "string" ? { initiator: raw.initiator } : {}),
+              ...(raw.closed === true ? { closed: true } : {}),
+            };
+          }
+          return undefined;
+        })();
         if (!name) return { ok: false, text: "Missing 'to' — specify the contact name." };
         if (!text && files.length === 0 && !voice) return { ok: false, text: "Missing 'message', 'file', or 'voice' — what should I send?" };
 
@@ -214,7 +260,7 @@ export function buildSendMessageTool(deps: ToolDeps): AgentTool {
             for (let attempt = 0; attempt < 2 && !sent; attempt++) {
               try {
                 if (attempt > 0) await new Promise(r => setTimeout(r, 3000));
-                const result = await adapter.send(contact, text);
+                const result = await adapter.send(contact, text, a2aTopic);
                 if (!result.delivered) throw new Error(result.error ?? "delivery failed");
                 logMessage(deps.db, { contactId: contact.id, text, status: "sent" });
                 sentParts.push("message");

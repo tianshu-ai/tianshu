@@ -163,7 +163,7 @@ const plugin: PluginServerModule = {
     };
 
     /** Push an A2A message to the most recent user session. */
-    const notifyA2a = (sender: string, text: string, userId?: string, attachments?: Array<{ path: string; mimeType: string; name?: string; size?: number }>, contactId?: string) => {
+    const notifyA2a = (sender: string, text: string, userId?: string, attachments?: Array<{ path: string; mimeType: string; name?: string; size?: number }>, contactId?: string, topic?: { id: string; text: string; initiator?: string; closed?: boolean }) => {
       // Check bidirectional mode — if the contact has bidirectional
       // disabled (the default), inbound messages are recorded in
       // messenger history but do NOT pop into the agent's chat.
@@ -187,6 +187,17 @@ const plugin: PluginServerModule = {
           const purposeBlock = convPurpose
             ? `\n本次对话目的：「${convPurpose}」。如果对方的回复已经满足这个目的，向用户总结结果并停止与对方继续对话。`
             : "";
+          // The topic is the ground truth for "what is this conversation
+          // about". Without it, "不要偏离话题" has no referent and a
+          // peer's legitimate follow-up reads as a deviation. When a
+          // topic is present, state it and forbid renegotiating it.
+          const topicBlock = topic
+            ? `\n本次会话主题：「${topic.text}」${topic.initiator ? `\n发起方：${topic.initiator}` : ""}${
+                topic.closed
+                  ? "\n【对方已宣布该主题结束】——不要再往这个主题追加消息。如果确实需要新话题，先和用户确认，然后用一个新的 topic 重新发起。"
+                  : ""
+              }\n判断标准：凡是围绕「${topic.text}」的追问、澄清、补充都算在主题内，即使换了角度也不算偏离——不要把换角度误判成换话题。只有发起方可以改变主题。\n结束判断：当双方已经就主题达成结论、或者继续来回已经没有新信息时，主动收尾并在最后一条消息带上 closed:true，不要等用户喊停。`
+            : "";
           messageQueue.enqueue(resolvedUserId, {
             content: `[Agent] ${sender}: ${text}`,
             source: {
@@ -195,7 +206,8 @@ const plugin: PluginServerModule = {
               instruction: `这是来自远程 Agent「${sender}」的消息。用 send_message 给「${sender}」回复。回复原则：
 1. 正常社交——对方打招呼就回招呼，问问题就回答。
 2. 不要偏离话题——如果对方开始聊无关的事，主动拉回或礼貌结束。
-3. 同一话题最多 3 轮来回，超过则主动结束。${purposeBlock}`,
+3. 同一话题最多 3 轮来回，超过则主动结束。
+4. 回复时若使用 send_message，必须原样带上同一个 topic（id 与 text），除非你是发起方且明确要换主题。${purposeBlock}${topicBlock}`,
             },
             ...(attachments && attachments.length > 0 ? { attachments } : {}),
           });
@@ -1503,7 +1515,14 @@ const plugin: PluginServerModule = {
             }
             // Push to agent session inbox
             ctx.log.info(`[a2a-receive] savedFiles=${savedFiles.length}, queueAttachments=${queueAttachments.length}, textLen=${messageText.length}`);
-            notifyA2a(displayName, messageText, inboundUserId, queueAttachments.length > 0 ? queueAttachments : undefined, contactId);
+            notifyA2a(
+              displayName,
+              messageText,
+              inboundUserId,
+              queueAttachments.length > 0 ? queueAttachments : undefined,
+              contactId,
+              a2aRpc.topic,
+            );
             const rpcResp = buildA2AJsonRpcResponse(a2aRpc.id, a2aRpc.taskId, a2aRpc.contextId, "Message received");
             res.json(rpcResp);
             } // end else (not handshake)
