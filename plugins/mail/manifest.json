@@ -44,6 +44,13 @@
         "since": "0.1.0",
         "tier": "ondemand",
         "group": "mail"
+      },
+      {
+        "id": "mail_delete",
+        "module": "MailDeleteTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
       }
     ],
     "topBarButtons": [
@@ -102,6 +109,11 @@
         "method": "POST",
         "path": "/messages/:uid/seen",
         "handler": "markSeen"
+      },
+      {
+        "method": "POST",
+        "path": "/messages/:uid/delete",
+        "handler": "deleteMessage"
       },
       {
         "method": "POST",

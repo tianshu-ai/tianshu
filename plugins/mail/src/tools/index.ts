@@ -15,7 +15,15 @@ import { Type } from "typebox";
 import type { AgentTool, AgentToolContext, ToolResult } from "@tianshu-ai/plugin-sdk";
 import type { MailDb } from "../db.js";
 import { findAccount, readAccounts, type MailAccount } from "../account.js";
-import { listFolders, listMessages, readMessage, setSeen } from "../driver/imap.js";
+import {
+  deleteMessage,
+  findFolderByRole,
+  listFolders,
+  listMessages,
+  moveMessage,
+  readMessage,
+  setSeen,
+} from "../driver/imap.js";
 import { sendMail } from "../driver/smtp.js";
 
 export interface MailToolDeps {
@@ -250,6 +258,67 @@ name, size and type; their contents are not returned.`,
         };
       } catch (err) {
         return { ok: false, text: `mail_read failed: ${explainError(err)}` };
+      }
+    },
+  };
+}
+
+// ── mail_delete ─────────────────────────────────────────────────
+
+export function buildMailDeleteTool(deps: MailToolDeps): AgentTool {
+  return {
+    schema: {
+      name: "mail_delete",
+      description: `Delete a message.
+
+By default the message is MOVED to the account's Trash folder, where
+the user can still recover it — that is what "delete" means in a mail
+client. Pass \`permanent: true\` only when the user explicitly asks to
+purge it; that removes it from the server with no undo.
+
+Parameters:
+- account: mailbox name (required when several exist).
+- uid: the uid shown by mail_list.
+- folder: folder the message is in, default "INBOX".
+- permanent: skip Trash and expunge immediately.`,
+      parameters: Type.Object({
+        account: Type.Optional(Type.String({ description: "Mailbox name" })),
+        uid: Type.String({ description: "Message uid from mail_list" }),
+        folder: Type.Optional(Type.String({ description: 'Folder, default "INBOX"' })),
+        permanent: Type.Optional(Type.Boolean()),
+      }),
+    },
+    execute: async (raw, ctx): Promise<ToolResult> => {
+      const p = raw as Record<string, unknown>;
+      const userId = ctx?.userId ?? "";
+      const picked = pickAccount(deps.db, userId, p.account);
+      if ("error" in picked) return { ok: false, text: picked.error };
+      const account = picked.account;
+      const folder = typeof p.folder === "string" ? p.folder : "INBOX";
+      const uid = String(p.uid);
+
+      try {
+        if (p.permanent === true) {
+          await deleteMessage(account, uid, folder);
+          return { ok: true, text: `Deleted uid ${uid} from ${folder} permanently.` };
+        }
+
+        const trash = await findFolderByRole(account, "Trash");
+        if (!trash || trash === folder) {
+          // No Trash folder on this account — say so rather than
+          // silently doing something less recoverable than promised.
+          return {
+            ok: false,
+            text: `Account "${account.name}" has no Trash folder. Pass permanent:true to delete uid ${uid} from ${folder} without recovery.`,
+          };
+        }
+        await moveMessage(account, uid, trash, folder);
+        return {
+          ok: true,
+          text: `Moved uid ${uid} from ${folder} to ${trash}.`,
+        };
+      } catch (err) {
+        return { ok: false, text: `mail_delete failed: ${explainError(err)}` };
       }
     },
   };

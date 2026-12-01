@@ -27,13 +27,17 @@ import {
 } from "./account.js";
 import type { MailDb } from "./db.js";
 import {
+  deleteMessage as imapDelete,
+  findFolderByRole,
   listFolders as imapFolders,
   listMessages as imapList,
+  moveMessage,
   readMessage as imapRead,
   setSeen,
 } from "./driver/imap.js";
 import { sendMail, verifySmtp } from "./driver/smtp.js";
 import {
+  buildMailDeleteTool,
   buildMailListTool,
   buildMailReadTool,
   buildMailSendTool,
@@ -102,6 +106,7 @@ const plugin: PluginServerModule = {
         return;
       }
       const saved = upsertAccount(db, userId, merged);
+      ctx.broadcast("mail_changed", {});
       log.info(`mail account saved: ${saved.name} <${saved.email}>`);
       res.json({ ok: true, account: maskAccounts([saved])[0] });
     };
@@ -115,6 +120,7 @@ const plugin: PluginServerModule = {
       }
       const name = String(req.params.name ?? "");
       const ok = removeAccount(db, userId, name);
+      if (ok) ctx.broadcast("mail_changed", {});
       res.json({ ok });
     };
 
@@ -233,7 +239,47 @@ const plugin: PluginServerModule = {
       const folder = typeof req.query.folder === "string" ? req.query.folder : "INBOX";
       try {
         await setSeen(account, String(req.params.uid ?? ""), seen, folder);
+        ctx.broadcast("mail_changed", {});
         res.json({ ok: true });
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+      }
+    };
+
+    /** POST /messages/:uid/delete?account=&folder=&permanent=1 */
+    const deleteMessage: PluginRouteHandler = async (req, res) => {
+      const userId = userIdOf(req);
+      if (!userId) {
+        res.status(401).json({ error: "no_user" });
+        return;
+      }
+      const account = findAccount(db, userId, String(req.query.account ?? ""));
+      if (!account) {
+        res.status(404).json({ error: "account_not_found" });
+        return;
+      }
+      const folder = typeof req.query.folder === "string" ? req.query.folder : "INBOX";
+      const permanent = req.query.permanent === "1";
+      const uid = String(req.params.uid ?? "");
+      try {
+        if (permanent) {
+          await imapDelete(account, uid, folder);
+          ctx.broadcast("mail_changed", {});
+          res.json({ ok: true, permanent: true });
+          return;
+        }
+        const trash = await findFolderByRole(account, "Trash");
+        if (!trash || trash === folder) {
+          res.status(400).json({
+            error: "no_trash",
+            message: "该账号没有「已删除」文件夹，无法移入回收站。使用永久删除需要显式确认。",
+          });
+          return;
+        }
+        await moveMessage(account, uid, trash, folder);
+        ctx.broadcast("mail_changed", {});
+        res.json({ ok: true, movedTo: trash });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
@@ -286,6 +332,7 @@ const plugin: PluginServerModule = {
         });
         return;
       }
+      ctx.broadcast("mail_changed", {});
       res.json({ ok: true, result });
     };
 
@@ -299,12 +346,14 @@ const plugin: PluginServerModule = {
         listMessages: messages,
         readMessage: message,
         markSeen,
+        deleteMessage,
         sendMessage: send,
       },
       tools: {
         MailListTool: buildMailListTool({ db }),
         MailReadTool: buildMailReadTool({ db }),
         MailSendTool: buildMailSendTool({ db }),
+        MailDeleteTool: buildMailDeleteTool({ db }),
       },
     };
   },

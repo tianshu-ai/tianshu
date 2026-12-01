@@ -10,7 +10,11 @@
 // echoes it back unchanged on save.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePluginT, useUiPrimitives } from "@tianshu-ai/plugin-sdk/client";
+import {
+  subscribeToWsEvent,
+  usePluginT,
+  useUiPrimitives,
+} from "@tianshu-ai/plugin-sdk/client";
 import type { PanelProps, PluginClientExports } from "@tianshu-ai/plugin-sdk/client";
 import {
   AlertTriangle,
@@ -190,6 +194,21 @@ function MailPanel(_props: PanelProps) {
     void loadFolders(active);
     void loadMessages(active, folder, unreadOnly);
   }, [active, folder, unreadOnly, loadFolders, loadMessages]);
+
+  // Any mailbox mutation — by the panel or by the agent — broadcasts
+  // `mail_changed`. Without this the panel showed stale flags after an
+  // agent read or deleted a message, which reads as "the agent did
+  // nothing".
+  useEffect(() => {
+    return subscribeToWsEvent<{ type: string; event?: string }>(
+      "plugin_event",
+      (ev) => {
+        if (ev.event !== "mail:mail_changed") return;
+        void loadAccounts();
+        if (active) void loadMessages(active, folder, unreadOnly);
+      },
+    );
+  }, [active, folder, unreadOnly, loadAccounts, loadMessages]);
 
   const refresh = useCallback(() => {
     if (!active) return;

@@ -225,6 +225,70 @@ export async function readMessage(
   });
 }
 
+/**
+ * Delete a message.
+ *
+ * Two-step on purpose: flag it \Deleted, then expunge. `expunge`
+ * removes *every* \Deleted message in the folder, not just this one,
+ * so a stale flag from an interrupted run elsewhere would also go.
+ * `uidExpunge` limits the removal to the uid we flagged — imapflow
+ * falls back to plain expunge when the server lacks UIDPLUS, which is
+ * the only case where other flagged messages could go with it.
+ */
+export async function deleteMessage(
+  acct: MailAccount,
+  uid: string,
+  folder = "INBOX",
+): Promise<void> {
+  await withImap(acct, async (c) => {
+    const lock = await c.getMailboxLock(folder);
+    try {
+      // imapflow's messageDelete does EXPUNGE over a resolved uid
+      // range, which needs the mailbox open — the lock provides that.
+      await c.messageDelete(String(uid), { uid: true });
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+/**
+ * Move a message to another folder.
+ *
+ * Preferred over `deleteMessage` when the account has a Trash folder:
+ * an expunged message is gone from the server, and "delete" in a mail
+ * client normally means "move to Trash" where the user can still
+ * recover it.
+ */
+export async function moveMessage(
+  acct: MailAccount,
+  uid: string,
+  destination: string,
+  folder = "INBOX",
+): Promise<void> {
+  await withImap(acct, async (c) => {
+    const lock = await c.getMailboxLock(folder);
+    try {
+      await c.messageMove(String(uid), destination, { uid: true });
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+/** Resolve a folder by special-use role (\Trash, \Junk, …). */
+export async function findFolderByRole(
+  acct: MailAccount,
+  role: string,
+): Promise<string | null> {
+  const folders = await listFolders(acct);
+  const want = role.toLowerCase();
+  const hit = folders.find(
+    (f) => (f.specialUse ?? "").replace(/^\\/, "").toLowerCase() === want,
+  );
+  return hit?.path ?? null;
+}
+
 /** Mark a message read/unread. Optional — the panel uses it so opening
  *  a message does not leave the inbox permanently "unread". */
 export async function setSeen(
