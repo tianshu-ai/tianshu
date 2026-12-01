@@ -10,7 +10,7 @@
 // echoes it back unchanged on save.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePluginT } from "@tianshu-ai/plugin-sdk/client";
+import { usePluginT, useUiPrimitives } from "@tianshu-ai/plugin-sdk/client";
 import type { PanelProps, PluginClientExports } from "@tianshu-ai/plugin-sdk/client";
 import {
   AlertTriangle,
@@ -20,7 +20,6 @@ import {
   Plus,
   RefreshCw,
   Trash2,
-  X,
 } from "lucide-react";
 
 const API = "/api/p/mail";
@@ -537,6 +536,7 @@ function AccountForm({
   onSaved: () => void;
 }) {
   const t = usePluginT("mail");
+  const { Modal } = useUiPrimitives();
   const [preset, setPreset] = useState("163qiye");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -613,24 +613,14 @@ function AccountForm({
     "w-full rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 text-sm text-fg-default placeholder:text-fg-fainter focus:border-accent focus:outline-none";
 
   return (
-    // `bg-bg-base` is `transparent` in every theme — the body carries
-    // the texture, and the token exists only so surfaces can sit on it.
-    // A full-screen overlay therefore needs `bg-surface`, which IS
-    // opaque in all three themes (#131a27 / #ffffff / #f5f0e8) and is
-    // the token the theme reserves for popups and inputs.
-    <div className="absolute inset-0 z-30 flex flex-col bg-surface">
-      <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-1.5">
-        <span className="flex-1 text-xs font-medium text-fg-default">
-          添加邮箱账号
-        </span>
-        <button
-          onClick={onClose}
-          className="rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
-        >
-          <X size={13} />
-        </button>
-      </div>
-
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={t("form.title")}
+      size="md"
+      allowMaximize={false}
+    >
+    <div className="flex flex-1 flex-col overflow-hidden">
       <div className="flex-1 overflow-y-auto p-3">
         <div className="flex flex-col gap-3">
           <div>
@@ -753,7 +743,7 @@ function AccountForm({
           onClick={onClose}
           className="rounded-md px-3 py-1.5 text-xs text-fg-muted ring-1 ring-inset ring-border-default hover:bg-bg-hover"
         >
-          取消
+          {t("form.cancel")}
         </button>
         <button
           onClick={() => void save()}
@@ -765,6 +755,7 @@ function AccountForm({
         </button>
       </div>
     </div>
+    </Modal>
   );
 }
 
