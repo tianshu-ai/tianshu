@@ -84,6 +84,26 @@ const SECTION_EMOJI: Record<string, string> = {
 };
 
 /** Format an ISO date string as a short relative/absolute label. */
+/**
+ * Title as shown in the list.
+ *
+ * Journal pages are identified by the day they record. Older pages were
+ * titled from whatever the worker supplied, so some read "TAM 连线留白"
+ * with no date while the file itself is `2026-11-14.md`. Rather than
+ * migrate every page, derive the display title from the slug when the
+ * stored title does not already lead with its period — the filename is
+ * the source of truth and is always present.
+ */
+function displayTitle(p: { section: string; slug: string; title: string }): string {
+  if (!p.section.startsWith("journal/")) return p.title;
+  const m = /^(\d{4}-\d{2}-\d{2})$/.exec(p.slug);
+  if (!m) return p.title;
+  const period = m[1]!;
+  const title = (p.title ?? "").trim();
+  if (!title) return period;
+  return title.startsWith(period) ? title : `${period} · ${title}`;
+}
+
 function formatRelativeDate(iso: string, locale?: string): string {
   const d = new Date(iso);
   const now = new Date();
@@ -268,7 +288,12 @@ function WikiPanel(_props: PanelProps) {
   const grouped = useMemo(() => {
     const q = searchMode === "filter" ? filter.trim().toLowerCase() : "";
     let shown = q
-      ? pages.filter((p) => p.title.toLowerCase().includes(q) || p.path.toLowerCase().includes(q))
+      ? pages.filter(
+          (p) =>
+            p.title.toLowerCase().includes(q) ||
+            displayTitle(p).toLowerCase().includes(q) ||
+            p.path.toLowerCase().includes(q),
+        )
       : pages;
     // Apply source filter
     if (sourceFilter === "kb") {
@@ -617,7 +642,7 @@ function WikiPanel(_props: PanelProps) {
                 >
                   <FileText size={14} className="shrink-0 text-fg-fainter group-hover:text-fg-muted" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs leading-snug text-fg-muted group-hover:text-fg-default">{p.title}</div>
+                    <div className="truncate text-xs leading-snug text-fg-muted group-hover:text-fg-default">{displayTitle(p)}</div>
                     <div className="text-xs text-fg-fainter">{p.updatedAt ? formatRelativeDate(p.updatedAt, dateLoc) : ""}</div>
                   </div>
                 </button>
@@ -655,7 +680,7 @@ function WikiPanel(_props: PanelProps) {
                   <FileText size={14} className="shrink-0 text-fg-fainter group-hover:text-fg-muted" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] leading-snug text-fg-muted group-hover:text-fg-default">
-                      {p.title}
+                      {displayTitle(p)}
                     </div>
                     {p.updatedAt && (
                       <div className="text-xs text-fg-fainter">
