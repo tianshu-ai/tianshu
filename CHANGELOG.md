@@ -6,6 +6,20 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.151.0](https://github.com/tianshu-ai/tianshu/compare/v0.150.0...v0.151.0) (2026-12-01)
+
+
+### Features
+
+* email plugin (IMAP/SMTP) ([#755](https://github.com/tianshu-ai/tianshu/issues/755)) ([27da96c](https://github.com/tianshu-ai/tianshu/commit/27da96cc69fcc98b7c6fe3903318473ece01017b))
+* per-tenant model overrides + wiki language/stop/refresh ([#754](https://github.com/tianshu-ai/tianshu/issues/754)) ([49e1e78](https://github.com/tianshu-ai/tianshu/commit/49e1e78dadb0c318f1cf4afc1e0bc936aa95f75d))
+* **workboard:** add opencode worker with skill injection ([#752](https://github.com/tianshu-ai/tianshu/issues/752)) ([871cd0e](https://github.com/tianshu-ai/tianshu/commit/871cd0e4147ec8929251421d00753ab0a68df8b2))
+
+
+### Bug Fixes
+
+* **mail:** say "password / client authorization code" in the form ([#756](https://github.com/tianshu-ai/tianshu/issues/756)) ([665bd82](https://github.com/tianshu-ai/tianshu/commit/665bd823a23b3545743050e633bd2b2fbf189593))
+
 ## [0.150.0](https://github.com/tianshu-ai/tianshu/compare/v0.149.1...v0.150.0) (2026-11-28)
 
 
