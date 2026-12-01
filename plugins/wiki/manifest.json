@@ -177,6 +177,11 @@
         "since": "0.2.0",
         "tier": "ondemand",
         "group": "wiki"
+      },
+      {
+        "id": "wiki_migrate_journal_titles",
+        "module": "WikiMigrateJournalTitlesTool",
+        "since": "0.4.0"
       }
     ],
     "systemPromptFragments": [

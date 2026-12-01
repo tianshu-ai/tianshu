@@ -58,6 +58,7 @@ import {
   type JournalLevel,
 } from "./vault.js";
 import { ingestSource } from "./ingest.js";
+import { migrateJournalTitles } from "./migrate-titles.js";
 import {
   embed,
   embeddingEnabled,
@@ -754,6 +755,85 @@ function periodLabel(level: JournalLevel, period: string): string {
   return period;
 }
 
+/**
+ * One-shot maintenance tool: bring existing journal titles in line with
+ * the "period first" rule that new writes follow.
+ *
+ * Separate from `wiki_journal_write` because the two have different
+ * blast radii. A write touches one page the caller just authored; this
+ * walks every journal page the user has and rewrites its frontmatter.
+ * Keeping them apart means the repair path is explicit and reversible
+ * (dryRun first, then apply).
+ */
+function buildMigrateJournalTitlesTool(): AgentTool {
+  return {
+    available: isWikiWorker,
+    schema: {
+      name: "wiki_migrate_journal_titles",
+      description:
+        "Repair existing journal page titles so they start with their period (e.g. \"2026-08-24 · 项目重构\"). Older pages were titled from whatever the worker supplied, so some carry no date and are hard to find in a date-sorted list. Only the frontmatter `title:` line is touched — the body is preserved byte-for-byte. Idempotent: pages already starting with their period are skipped. Run with dryRun:true first to see the diff.",
+      parameters: Type.Object({
+        dryRun: Type.Optional(
+          Type.Boolean({ description: "Report what would change without writing. Default false." }),
+        ),
+        level: Type.Optional(
+          Type.String({ description: "Restrict to one level: daily | weekly | monthly | yearly | all (default all)." }),
+        ),
+      }),
+    },
+    execute: (raw, ctx: AgentToolContext): ToolResult => {
+      const p = raw as { dryRun?: boolean; level?: string };
+      const level = String(p.level ?? "all");
+      const allowed = ["all", ...JOURNAL_LEVELS];
+      if (!allowed.includes(level)) {
+        return {
+          ok: false,
+          text: `Invalid level "${level}". Use all | daily | weekly | monthly | yearly.`,
+        };
+      }
+      const dryRun = p.dryRun === true;
+
+      try {
+        const r = migrateJournalTitles(ctx.userHomeDir, {
+          dryRun,
+          level: level as JournalLevel | "all",
+        });
+
+        const lines = [
+          `${dryRun ? "Dry run — nothing written." : "Migration complete."}`,
+          `scanned ${r.scanned} journal page(s): ${r.changed} ${dryRun ? "would change" : "changed"}, ${r.skipped} skipped.`,
+        ];
+        const changed = r.changes.filter((c) => !c.skippedReason);
+        if (changed.length > 0) {
+          lines.push("", dryRun ? "Would rename:" : "Renamed:");
+          for (const c of changed.slice(0, 40)) {
+            lines.push(`  ${c.path}\n    ${c.from}\n    → ${c.to}`);
+          }
+          if (changed.length > 40) {
+            lines.push(`  …and ${changed.length - 40} more.`);
+          }
+        }
+        const problems = r.changes.filter((c) => c.skippedReason);
+        if (problems.length > 0) {
+          lines.push("", "Skipped:");
+          for (const c of problems.slice(0, 20)) {
+            lines.push(`  ${c.path} — ${c.skippedReason}`);
+          }
+        }
+        if (dryRun && r.changed > 0) {
+          lines.push("", "Re-run with dryRun:false to apply.");
+        }
+        return { ok: true, text: lines.join("\n"), data: r };
+      } catch (err) {
+        return {
+          ok: false,
+          text: `migration failed: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    },
+  };
+}
+
 function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentTool {
   return {
     available: isWikiWorker,
@@ -792,7 +872,17 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
       const body = String(p.body ?? "").trim();
       if (!body) return { ok: false, text: "body is required" };
       const label = periodLabel(level, period);
-      const title = String(p.title ?? "").trim() || `${level[0]!.toUpperCase()}${level.slice(1)} · ${label}`;
+      // Date first, always. The journal's identity is the day it records,
+      // and a title that only sometimes carries it makes the list
+      // unscannable: "项目重构讨论" gives no hint which day it covers
+      // until you open it. When the agent supplies a description, keep
+      // it — but behind the period, not instead of it.
+      const ownTitle = String(p.title ?? "").trim();
+      const title = ownTitle
+        ? ownTitle.startsWith(label)
+          ? ownTitle
+          : `${label} · ${ownTitle}`
+        : `${level[0]!.toUpperCase()}${level.slice(1)} · ${label}`;
       const links = Array.isArray(p.links) ? p.links.filter((l) => typeof l === "string") : undefined;
       const content = renderPage(
         {
@@ -1668,6 +1758,7 @@ const plugin: PluginServerModule = {
         WikiWritePageTool: buildWritePageTool(ctx.db, cfg),
         WikiDeletePageTool: buildDeletePageTool(ctx.db, cfg),
         WikiJournalWriteTool: buildJournalWriteTool(ctx.db, cfg),
+        WikiMigrateJournalTitlesTool: buildMigrateJournalTitlesTool(),
         WikiResetTool: buildResetTool(),
         WikiKbStatusTool: buildKbStatusTool(),
         WikiKbScanTool: buildKbScanTool(ctx),
