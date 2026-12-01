@@ -613,7 +613,12 @@ function AccountForm({
     "w-full rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 text-sm text-fg-default placeholder:text-fg-fainter focus:border-accent focus:outline-none";
 
   return (
-    <div className="absolute inset-0 z-30 flex flex-col bg-bg-base">
+    // `bg-bg-base` is `transparent` in every theme — the body carries
+    // the texture, and the token exists only so surfaces can sit on it.
+    // A full-screen overlay therefore needs `bg-surface`, which IS
+    // opaque in all three themes (#131a27 / #ffffff / #f5f0e8) and is
+    // the token the theme reserves for popups and inputs.
+    <div className="absolute inset-0 z-30 flex flex-col bg-surface">
       <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-1.5">
         <span className="flex-1 text-xs font-medium text-fg-default">
           添加邮箱账号
