@@ -23,7 +23,13 @@ import type {
  *  as a prefix block so it knows what the user is referring to. */
 export interface PinnedContext {
   id: string;
-  kind: "task" | "message" | "file";
+  /**
+   * What the pinned item is. `contact` exists because a messenger
+   * contact is not a task: the chip renders with a people icon, and the
+   * prompt block says "contact", which is what tells the model that
+   * send_message is the relevant tool rather than a task operation.
+   */
+  kind: "task" | "message" | "file" | "contact";
   label: string;
   /** Short summary injected into the prompt prefix. */
   summary: string;
@@ -54,6 +60,10 @@ interface ComposerState {
   clearAll: () => void;
   /** Build a prefix string from all pinned contexts for injection into the prompt. */
   buildContextPrefix: () => string;
+  /** The prefix as the USER should see it: pinned items as compact
+   *  mentions ("@张三"), never the instructions that go to the model.
+   *  Empty when nothing is pinned. */
+  buildDisplayPrefix: () => string;
   /**
    * True if the composer should refuse to send because at least one
    * attachment has not finished uploading. Errored attachments do
@@ -128,10 +138,35 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   buildContextPrefix: () => {
     const { pinnedContexts } = get();
     if (pinnedContexts.length === 0) return "";
-    const blocks = pinnedContexts.map(
-      (c) => `[pinned ${c.kind}: ${c.label}]\n${c.summary}\n[/pinned]`,
-    );
+    const blocks = pinnedContexts.map((c) => {
+      // A contact is an ACTION, not background: the user wrote the
+      // message *to* that contact. Wrapping it in [pinned …] made the
+      // model read it as reference material and ask questions instead
+      // of delivering anything.
+      if (c.kind === "contact") {
+        const name = c.label.replace(/^@/, "");
+        return [
+          `<send-to contact="${name}">`,
+          `The user's message below is addressed to ${name}.`,
+          `Deliver it with send_message(to="${name}", message=<the user's message>).`,
+          `Do not answer the message yourself, and do not add content the user did not write.`,
+          `</send-to>`,
+        ].join("\n");
+      }
+      return `[pinned ${c.kind}: ${c.label}]\n${c.summary}\n[/pinned]`;
+    });
     return blocks.join("\n") + "\n\n";
+  },
+
+  buildDisplayPrefix: () => {
+    const { pinnedContexts } = get();
+    if (pinnedContexts.length === 0) return "";
+    // Same visual language as the chips above the composer: one line of
+    // mentions, then the user's own text. The block the model receives
+    // (<send-to> …, [pinned …]) is not shown — it is scaffolding, not
+    // something the user typed.
+    const mentions = pinnedContexts.map((c) => c.label).join(" ");
+    return `${mentions}\n`;
   },
 
   hasPending: () => get().attachments.some((a) => a.status === "uploading"),

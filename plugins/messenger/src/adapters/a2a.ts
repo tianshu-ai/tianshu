@@ -10,6 +10,14 @@ import { Task, Message } from "@a2a-js/sdk";
 import fs from "node:fs";
 import path from "node:path";
 
+/** Conversation topic carried in A2A metadata. */
+export interface A2aTopic {
+  id: string;
+  text: string;
+  initiator?: string;
+  closed?: boolean;
+}
+
 export interface A2aAdapterDeps {
   log: Record<string, any>;
   agentName?: string;
@@ -79,10 +87,25 @@ function dbg(msg: string) {
 export class A2aMessengerAdapter implements SendAdapter {
   constructor(private deps: A2aAdapterDeps) {}
 
-  private buildBody(text: string, senderName: string, fileParts?: Array<{ kind: "file"; file: { bytes: string; mimeType: string; name?: string } }>) {
+  private buildBody(
+    text: string,
+    senderName: string,
+    fileParts?: Array<{ kind: "file"; file: { bytes: string; mimeType: string; name?: string } }>,
+    topic?: A2aTopic,
+  ) {
     const parts: Array<Record<string, unknown>> = [];
     if (text) parts.push({ text });
     if (fileParts) parts.push(...fileParts);
+    // The topic rides in metadata so every hop of a multi-agent
+    // exchange knows which conversation it belongs to. Omitting it is
+    // what let a peer's legitimate follow-up read as "off topic".
+    const metadata: Record<string, unknown> = { senderName };
+    if (topic) {
+      metadata.topicId = topic.id;
+      metadata.topic = topic.text;
+      if (topic.initiator) metadata.topicInitiator = topic.initiator;
+      if (topic.closed) metadata.topicClosed = true;
+    }
     return {
       jsonrpc: "2.0",
       id: crypto.randomUUID(),
@@ -92,7 +115,7 @@ export class A2aMessengerAdapter implements SendAdapter {
           role: "user",
           messageId: crypto.randomUUID(),
           parts,
-          metadata: { senderName },
+          metadata,
         },
       },
     };
@@ -176,6 +199,7 @@ export class A2aMessengerAdapter implements SendAdapter {
   async send(
     contact: Contact,
     text: string,
+    topic?: A2aTopic,
   ): Promise<{ delivered: boolean; error?: string; replyText?: string; handshakeResponse?: Record<string, unknown> }> {
     const cfg = contact.config as { endpoint?: string; apiKey?: string };
     if (!cfg.endpoint) {
@@ -187,7 +211,7 @@ export class A2aMessengerAdapter implements SendAdapter {
 
     const headers = this.buildHeaders(cfg.apiKey);
     headers.Accept = "text/event-stream";
-    const body = JSON.stringify(this.buildBody(text, senderName));
+    const body = JSON.stringify(this.buildBody(text, senderName, undefined, topic));
 
     // Retry with exponential backoff on transient failures
     const MAX_RETRIES = 3;

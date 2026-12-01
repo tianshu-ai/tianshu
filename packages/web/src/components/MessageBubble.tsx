@@ -99,7 +99,17 @@ function deriveEventType(e: { kind: string; source?: string }): SystemEvent["typ
 }
 
 /** A2A inbound message card — mirrors send_message card but teal-accented. */
-function A2aMessageCard({ sender, text }: { sender: string; text: string }) {
+function A2aMessageCard({
+  sender,
+  text,
+  topic,
+  topicClosed,
+}: {
+  sender: string;
+  text: string;
+  topic?: string;
+  topicClosed?: boolean;
+}) {
   const { MarkdownBlock } = useUiPrimitives();
   return (
     <div className="my-1 w-fit max-w-[90%] rounded-lg border border-border-subtle overflow-hidden border-l-[3px] border-l-accent">
@@ -109,6 +119,14 @@ function A2aMessageCard({ sender, text }: { sender: string; text: string }) {
         <span className="text-[11px] font-medium text-accent">
           {sender}
         </span>
+        {topic && (
+          <span
+            className="ml-auto min-w-0 max-w-[55%] truncate text-[10px] text-fg-fainter"
+            title={topic}
+          >
+            {topicClosed ? `· 已结束 · ${topic}` : `主题：${topic}`}
+          </span>
+        )}
       </div>
       {/* Body */}
       <div className="px-3 py-2 text-[13px] leading-[1.5] text-fg-default bg-accent-faint prose prose-sm max-w-none dark:prose-invert prose-p:my-1 prose-li:my-0.5 prose-ol:my-1 prose-ul:my-1">
@@ -186,7 +204,14 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
     a2aEvents.length === 0;
   // Detect messenger source (wechat, a2a, etc.) for queue-path messages
   const messengerSource = (m as unknown as Record<string, unknown>).messengerSource as
-    | { type: string; contactName?: string; contactId?: string }
+    | {
+        type: string;
+        contactName?: string;
+        contactId?: string;
+        topic?: string;
+        topicId?: string;
+        topicClosed?: boolean;
+      }
     | undefined;
   // Also detect [system note] prefix for upgrade messages (no inbox events)
   const isSystemUpgrade = isUser && m.text.startsWith("[system note]");
@@ -212,7 +237,13 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
     return (
       <>
         {a2aEvents.map((e, i) => (
-          <A2aMessageCard key={`a2a-${i}`} sender={String(e.meta?.sender || "Remote Agent")} text={stripSystemPrefix(e.text)} />
+          <A2aMessageCard
+            key={`a2a-${i}`}
+            sender={String(e.meta?.sender || "Remote Agent")}
+            text={stripSystemPrefix(e.text)}
+            topic={typeof e.meta?.topic === "string" ? e.meta.topic : undefined}
+            topicClosed={e.meta?.topicClosed === true}
+          />
         ))}
       </>
     );
@@ -231,13 +262,25 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
         {hasA2a && (
           <div className="flex flex-col gap-2">
             {a2aEvents.map((e, i) => (
-              <A2aMessageCard key={`a2a-${i}`} sender={String(e.meta?.sender || "Remote Agent")} text={stripSystemPrefix(e.text)} />
+              <A2aMessageCard
+            key={`a2a-${i}`}
+            sender={String(e.meta?.sender || "Remote Agent")}
+            text={stripSystemPrefix(e.text)}
+            topic={typeof e.meta?.topic === "string" ? e.meta.topic : undefined}
+            topicClosed={e.meta?.topicClosed === true}
+          />
             ))}
           </div>
         )}
 
         {messengerSource && messengerSource.type === "a2a" ? (
-          <A2aInboundCard name={messengerSource.contactName || "Agent"} text={stripSystemPrefix(m.text)} attachments={m.attachments} />
+          <A2aInboundCard
+            name={messengerSource.contactName || "Agent"}
+            text={stripSystemPrefix(m.text)}
+            attachments={m.attachments}
+            topic={messengerSource.topic}
+            topicClosed={messengerSource.topicClosed}
+          />
         ) : messengerSource && messengerSource.type === "wechat" ? (
           <WeChatMessageCard name={messengerSource.contactName || ""} text={stripSystemPrefix(m.text)} />
         ) : hasEvents ? (
@@ -860,6 +903,14 @@ function ToolCallRow({ call, inCard = false }: { call: MergedToolCall; inCard?: 
         delivered={delivered}
         isError={isError}
         errorText={isError ? call.result?.text : undefined}
+        topic={
+          typeof call.arguments.topic === "string"
+            ? call.arguments.topic
+            : call.arguments.topic &&
+                typeof (call.arguments.topic as { text?: unknown }).text === "string"
+              ? String((call.arguments.topic as { text: string }).text)
+              : undefined
+        }
       />
     );
   }
@@ -1701,16 +1752,38 @@ function RecallToolCallRow({ name, args, result }: { name: string; args: string;
  *  Also strips any trailing <system-note>...</system-note> wrapper that only exists to
  *  tell the agent how to acknowledge the inbox event — user-irrelevant noise. */
 /** Extract `[pinned task: Title]...[\/pinned]` blocks from user message text. */
+/**
+ * Split a user message into the pinned references the user selected and
+ * the text they actually typed.
+ *
+ * Two shapes reach here:
+ *   [pinned task: …]        background the model should know about
+ *   <send-to contact="…">   an instruction to deliver the message
+ *
+ * Both are scaffolding the composer adds. Rendering them raw put
+ * "<send-to contact=\"张三\"> The user's message below is addressed
+ * to…" in the middle of a bubble where the user had only typed
+ * "@张三 今天天气怎么样". The chip that replaces them carries the same
+ * information in the same visual language as the other pins.
+ */
 function extractPinnedContext(text: string): { pins: { kind: string; label: string }[]; text: string } {
   const pins: { kind: string; label: string }[] = [];
+
+  // <send-to contact="张三">…</send-to> → a contact pin labelled "@张三"
+  const sendToRe = /<send-to contact="([^"]+)">[\s\S]*?<\/send-to>/g;
+  let match: RegExpExecArray | null;
+  while ((match = sendToRe.exec(text)) !== null) {
+    pins.push({ kind: "contact", label: `@${match[1]!}` });
+  }
+  let cleaned = text.replace(/<send-to contact="[^"]+">[\s\S]*?<\/send-to>\s*/g, "");
+
   const re = /\[pinned (\w+): ([^\]]+)\][\s\S]*?\[\/pinned\]/g;
-  let match;
-  while ((match = re.exec(text)) !== null) {
+  while ((match = re.exec(cleaned)) !== null) {
     pins.push({ kind: match[1]!, label: match[2]! });
   }
-  if (pins.length === 0) return { pins, text };
-  const cleaned = text.replace(/\[pinned \w+: [^\]]+\][\s\S]*?\[\/pinned\]\s*/g, "").trim();
-  return { pins, text: cleaned };
+  cleaned = cleaned.replace(/\[pinned \w+: [^\]]+\][\s\S]*?\[\/pinned\]\s*/g, "");
+
+  return { pins, text: cleaned.trim() };
 }
 
 function extractInboxEvents(text: string): { events: Array<{ kind: string; text: string; source?: string; firedAt?: string; scheduleType?: string; title?: string }>; rest: string } {
@@ -2850,13 +2923,17 @@ function formatEventTime(firedAt: string, dateLoc: string): string {
 
 /** WeChat inbound message card — same style as user bubble but with
  *  a green WeChat icon + sender name label instead of "YOU". */
-function SendMessageCard({ target, msg, hasVoice, hasFile, audioUrl, fileUrl, fileName, sentFiles, running, delivered, isError, errorText }: {
+function SendMessageCard({ target, msg, hasVoice, hasFile, audioUrl, fileUrl, fileName, sentFiles, running, delivered, isError, errorText, topic }: {
   target: string; msg: string; hasVoice: boolean; hasFile: boolean;
   audioUrl?: string; fileUrl?: string; fileName?: string;
   sentFiles?: Array<{ path: string; name: string; size?: number }>;
   running: boolean; delivered: boolean; isError: boolean; errorText?: string;
+  /** Conversation topic (A2A) — shown so an outbound message carries the
+   *  same label the reply will carry. */
+  topic?: string;
 }) {
   const { MarkdownBlock } = useUiPrimitives();
+  const t = useT();
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -2883,6 +2960,14 @@ function SendMessageCard({ target, msg, hasVoice, hasFile, audioUrl, fileUrl, fi
         <span className="text-[11px] font-medium text-accent">
           {hasVoice ? (target ? `\u8BED\u97F3\u53D1\u9001\u7ED9 ${target}` : "\u8BED\u97F3\u6D88\u606F") : hasFile ? (target ? `\u6587\u4EF6\u53D1\u9001\u7ED9 ${target}` : "\u53D1\u9001\u6587\u4EF6") : target ? `\u53D1\u9001\u7ED9 ${target}` : "Sent"}
         </span>
+        {topic && (
+          <span
+            className="min-w-0 max-w-[50%] truncate text-[10px] text-fg-fainter"
+            title={topic}
+          >
+            {t("topic.label")}{topic}
+          </span>
+        )}
         <span className="ml-auto flex items-center gap-1">
           {running && <Loader2 size={10} className="animate-spin text-accent" />}
           {delivered && <CheckCircle2 size={10} className="text-accent" />}
@@ -2944,7 +3029,19 @@ function SendMessageCard({ target, msg, hasVoice, hasFile, audioUrl, fileUrl, fi
 }
 
 /** Agent (A2A) inbound message card — matches messenger contact card style */
-function A2aInboundCard({ name, text, attachments }: { name: string; text: string; attachments?: WireAttachment[] }) {
+function A2aInboundCard({
+  name,
+  text,
+  attachments,
+  topic,
+  topicClosed,
+}: {
+  name: string;
+  text: string;
+  attachments?: WireAttachment[];
+  topic?: string;
+  topicClosed?: boolean;
+}) {
   const { MarkdownBlock } = useUiPrimitives();
   let cleanText = text.replace(/^\[Agent\]\s*[^:]+:\s*/, "");
   const initial = (name || "A")[0].toUpperCase();
@@ -2989,6 +3086,14 @@ function A2aInboundCard({ name, text, attachments }: { name: string; text: strin
           </svg>
         </div>
         <span className="text-xs uppercase tracking-wide">{name}</span>
+        {topic && (
+          <span
+            className="ml-1 min-w-0 max-w-[18rem] truncate text-[10px] normal-case tracking-normal text-fg-fainter"
+            title={topic}
+          >
+            {topicClosed ? `· 已结束 · ${topic}` : `主题：${topic}`}
+          </span>
+        )}
       </div>
       <div className="max-w-[85%] flex flex-col gap-1.5">
         {imageAtts.map(a => {

@@ -106,6 +106,25 @@ export interface ParsedA2AMessage {
   taskId: string;
   /** Extracted file parts (base64 encoded) */
   fileParts?: Array<{ bytes: string; mimeType: string; name?: string }>;
+  /**
+   * Conversation topic, set by whoever opened the exchange.
+   *
+   * A multi-agent call has one subject for its whole lifetime. Carrying
+   * it in metadata lets every participant know which thread a message
+   * belongs to — without it, an agent that was told "stay on topic" has
+   * to guess what the topic is, and a legitimate follow-up from a peer
+   * reads as a deviation.
+   */
+  topic?: {
+    /** Stable id shared by every message in this conversation. */
+    id: string;
+    /** Human-readable subject. */
+    text: string;
+    /** Who may change the topic or end it (e.g. "user:俞禹"). */
+    initiator?: string;
+    /** Set on the final message of a conversation. */
+    closed?: boolean;
+  };
 }
 
 /**
@@ -140,6 +159,31 @@ export function parseA2AJsonRpc(body: unknown): ParsedA2AMessage | null {
   const metadata = message.metadata as Record<string, unknown> | undefined;
   const senderName = (metadata?.senderName as string) || "A2A Agent";
 
+  // Topic travels in metadata, either flattened (topicId/topic/topicClosed)
+  // or as a nested object — accept both so a peer written against
+  // either shape is understood.
+  const nested = metadata?.topic as Record<string, unknown> | undefined;
+  const topicId =
+    (metadata?.topicId as string | undefined) ??
+    (typeof nested?.id === "string" ? nested.id : undefined);
+  const topicText =
+    (metadata?.topic as string | undefined) ??
+    (typeof nested?.text === "string" ? nested.text : undefined);
+  const topic =
+    topicId && topicText
+      ? {
+          id: topicId,
+          text: topicText,
+          initiator:
+            (metadata?.topicInitiator as string | undefined) ??
+            (typeof nested?.initiator === "string" ? nested.initiator : undefined),
+          closed:
+            metadata?.topicClosed === true || nested?.closed === true
+              ? true
+              : undefined,
+        }
+      : undefined;
+
   // Extract file parts
   const fileParts: Array<{ bytes: string; mimeType: string; name?: string }> = [];
   if (Array.isArray(parts)) {
@@ -165,6 +209,7 @@ export function parseA2AJsonRpc(body: unknown): ParsedA2AMessage | null {
     contextId: (message.contextId as string) || crypto.randomUUID(),
     taskId: (params.id as string) || crypto.randomUUID(),
     fileParts: fileParts.length > 0 ? fileParts : undefined,
+    ...(topic ? { topic } : {}),
   };
 }
 

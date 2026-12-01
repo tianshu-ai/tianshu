@@ -260,7 +260,16 @@ interface ChatState {
   sendPrompt: (
     content: string,
     attachments?: WireAttachment[],
-    opts?: { voiceMode?: boolean; taskMode?: boolean },
+    opts?: {
+      voiceMode?: boolean;
+      taskMode?: boolean;
+      /** What the user should SEE in their own bubble. `content` may
+       *  carry scaffolding the model needs (pinned-context blocks,
+       *  <send-to> instructions); that text is not something the user
+       *  typed and must not appear in their message. Defaults to
+       *  `content`. */
+      displayText?: string;
+    },
   ) => void;
   /** Stop the auto-retry loop (the "停止 / stop" button). Cancels any
    *  pending backoff and clears the retry state; the last error banner
@@ -1147,7 +1156,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   sendPrompt: (
     content: string,
     attachments?: WireAttachment[],
-    opts?: { voiceMode?: boolean; taskMode?: boolean },
+    opts?: {
+      voiceMode?: boolean;
+      taskMode?: boolean;
+      displayText?: string;
+    },
   ) => {
     const trimmed = content.trim();
     const hasAttachments = attachments && attachments.length > 0;
@@ -1170,11 +1183,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // echoes it back via message_added). Uses a placeholder id that
     // message_added will replace with the real persisted row.
     const optimisticId = `_optimistic_${Date.now()}`;
+    // The bubble shows what the user wrote, not the scaffolding that
+    // travels with it to the model.
+    const visibleText = (opts?.displayText ?? content).trim();
     const optimisticMsg: WireMessage = {
       id: optimisticId,
       sessionId: "",
       role: "user",
-      text: trimmed,
+      text: visibleText,
       createdAt: Date.now(),
       attachments: attachments ?? undefined,
     };
@@ -1191,6 +1207,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       type: "prompt",
       content: trimmed,
       modelId,
+      ...(opts?.displayText !== undefined
+        ? { displayText: opts.displayText.trim() }
+        : {}),
       ...(hasAttachments ? { attachments } : {}),
       // Yu, 2026-09-19: voice mode flag drives a system-prompt
       // fragment on the server that asks tianshu to append a short

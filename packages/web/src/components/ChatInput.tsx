@@ -286,11 +286,22 @@ export default function ChatInput() {
       const textToSend = tagValues
         ? (finalText.trim() ? `${tagValues}, ${finalText}` : tagValues)
         : finalText;
+      // What the user sees in their own bubble: the pinned items as
+      // compact mentions ("@张三"), then their text. The contextPrefix
+      // the model receives is scaffolding and stays out of the UI —
+      // otherwise "<send-to contact=…>" shows up in the middle of a
+      // message the user only meant as "@张三 今天天气怎么样".
+      const displayPrefix = useComposerStore.getState().buildDisplayPrefix();
+      const displayText = (displayPrefix + (trimmed || "")).trim() ||
+        (wire.length > 0 ? "" : tagValues);
       if (textToSend.trim().length > 0 || wire.length > 0) {
         sendPrompt(
           textToSend,
           wire.length > 0 ? wire : undefined,
-          { ...(voiceEnabled ? { voiceMode: true } : {}) },
+          {
+            ...(voiceEnabled ? { voiceMode: true } : {}),
+            ...(displayText ? { displayText } : {}),
+          },
         );
       }
       setSelectedTags([]);

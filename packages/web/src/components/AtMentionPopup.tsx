@@ -171,9 +171,16 @@ const contactProvider: MentionProvider = {
             description: parts.join(" · "),
             toPin: () => ({
               id: `contact:${c.id}`,
-              kind: "task" as const,
+              kind: "contact" as const,
               label: `@${c.name}`,
-              summary: `contact_id=${c.id} contact_name=${c.name} contact_type=${c.type}`,
+              // Say what the model is meant to do with it. A bare
+              // "contact_id=… contact_name=…" block reads as background
+              // fact, so the agent describes the contact instead of
+              // messaging them. Naming the tool removes that ambiguity.
+              summary:
+                `Messenger contact "${c.name}" (type=${c.type}, id=${c.id}). ` +
+                `To message them call send_message({ name: "${c.name}", text: "..." }). ` +
+                `Do not call send_message unless the user asks you to contact them.`,
             }),
           };
         });

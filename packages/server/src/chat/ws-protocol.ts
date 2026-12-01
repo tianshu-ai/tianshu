@@ -40,6 +40,13 @@ export type ClientMsg =
   | {
       type: "prompt";
       content: string;
+      /**
+       * What the user actually wrote. `content` can carry scaffolding
+       * the model needs — pinned-context blocks, <send-to> instructions
+       * added when the user @-mentions a contact — and that text must
+       * not be rendered as part of the user's own message.
+       */
+      displayText?: string;
       /** Optional model id (e.g. 'anthropic/claude-sonnet-4-6'). When
        *  absent the server falls back to config.defaultModel. */
       modelId?: string;
@@ -525,6 +532,12 @@ export interface WireMessengerSource {
   type: string;         // "wechat" | "a2a" | "feishu" | ...
   contactName?: string;
   contactId?: string;
+  /** Conversation topic for multi-agent exchanges (A2A). */
+  topic?: string;
+  /** Stable id shared by every message in one topic. */
+  topicId?: string;
+  /** True on the final message of a conversation. */
+  topicClosed?: boolean;
 }
 
 /** Structured event from the session inbox for UI card rendering. */
@@ -824,6 +837,9 @@ function extractMessengerSource(text: string): { cleanText: string; source: Wire
       type: String(raw.type ?? "unknown"),
       contactName: typeof raw.contactName === "string" ? raw.contactName : undefined,
       contactId: typeof raw.contactId === "string" ? raw.contactId : undefined,
+      ...(typeof raw.topic === "string" ? { topic: raw.topic } : {}),
+      ...(typeof raw.topicId === "string" ? { topicId: raw.topicId } : {}),
+      ...(raw.topicClosed === true ? { topicClosed: true } : {}),
     };
     const cleanText = text.replace(re, "");
     return { cleanText, source };
