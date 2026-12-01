@@ -256,9 +256,12 @@ function WikiPanel(_props: PanelProps) {
     // Yearly: "2026" → Jan 1
     const ym = p.slug.match(/^(\d{4})$/);
     if (ym) return `${ym[1]}-01-01`;
-    // Non-journal: use updatedAt
-    const um = p.updatedAt?.match(/^(\d{4}-\d{2}-\d{2})/);
-    if (um) return um[1]!;
+    // Non-journal pages have no content date. Returning updatedAt here
+    // made the list show a date next to concept/entity/topic pages that
+    // reads like "this is what the page is about" when it only means
+    // "this file was rewritten then" — and every audit rewrites them, so
+    // the value kept shifting. Callers render the date only when the
+    // page actually has one.
     return null;
   }, []);
 

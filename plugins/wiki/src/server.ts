@@ -792,7 +792,17 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
       const body = String(p.body ?? "").trim();
       if (!body) return { ok: false, text: "body is required" };
       const label = periodLabel(level, period);
-      const title = String(p.title ?? "").trim() || `${level[0]!.toUpperCase()}${level.slice(1)} · ${label}`;
+      // Date first, always. The journal's identity is the day it records,
+      // and a title that only sometimes carries it makes the list
+      // unscannable: "项目重构讨论" gives no hint which day it covers
+      // until you open it. When the agent supplies a description, keep
+      // it — but behind the period, not instead of it.
+      const ownTitle = String(p.title ?? "").trim();
+      const title = ownTitle
+        ? ownTitle.startsWith(label)
+          ? ownTitle
+          : `${label} · ${ownTitle}`
+        : `${level[0]!.toUpperCase()}${level.slice(1)} · ${label}`;
       const links = Array.isArray(p.links) ? p.links.filter((l) => typeof l === "string") : undefined;
       const content = renderPage(
         {
