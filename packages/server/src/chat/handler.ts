@@ -767,6 +767,9 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
             userId,
             send,
             content: parsed.content,
+            ...(typeof parsed.displayText === "string"
+              ? { displayText: parsed.displayText }
+              : {}),
             modelId: parsed.modelId,
             attachments: parsed.attachments,
             signal: promptSignal,
@@ -1150,6 +1153,13 @@ interface RunPromptArgs {
   userId: string;
   send: (msg: ServerMsg) => void;
   content: string;
+  /**
+   * What the user typed, without the scaffolding that rides along in
+   * `content` (pinned-context blocks, <send-to> instructions). Used for
+   * the persisted bubble and any user-facing echo; the model still sees
+   * the full `content`. Defaults to `content`.
+   */
+  displayText?: string;
   modelId?: string;
   attachments?: WireAttachment[];
   signal: AbortSignal;

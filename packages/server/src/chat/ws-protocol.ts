@@ -40,6 +40,13 @@ export type ClientMsg =
   | {
       type: "prompt";
       content: string;
+      /**
+       * What the user actually wrote. `content` can carry scaffolding
+       * the model needs — pinned-context blocks, <send-to> instructions
+       * added when the user @-mentions a contact — and that text must
+       * not be rendered as part of the user's own message.
+       */
+      displayText?: string;
       /** Optional model id (e.g. 'anthropic/claude-sonnet-4-6'). When
        *  absent the server falls back to config.defaultModel. */
       modelId?: string;
