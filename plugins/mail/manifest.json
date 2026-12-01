@@ -141,6 +141,11 @@
         "handler": "readMessage"
       },
       {
+        "method": "GET",
+        "path": "/messages/:uid/attachments/:index",
+        "handler": "attachment"
+      },
+      {
         "method": "POST",
         "path": "/messages/:uid/seen",
         "handler": "markSeen"

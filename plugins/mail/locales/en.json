@@ -78,5 +78,7 @@
   "delete.detail": "The authorization code and configuration are removed from this machine. Messages on the server are untouched.",
   "delete.cancel": "Cancel",
   "delete.confirmBtn": "Delete account",
-  "delete.deleting": "Deleting…"
+  "delete.deleting": "Deleting…",
+  "attachments.open": "Open in new tab",
+  "attachments.download": "Download"
 }

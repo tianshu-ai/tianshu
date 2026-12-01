@@ -78,5 +78,7 @@
   "delete.detail": "Autorisierungscode und Konfiguration werden von diesem Rechner entfernt. Nachrichten auf dem Server bleiben unberührt.",
   "delete.cancel": "Abbrechen",
   "delete.confirmBtn": "Konto löschen",
-  "delete.deleting": "Wird gelöscht…"
+  "delete.deleting": "Wird gelöscht…",
+  "attachments.open": "In neuem Tab öffnen",
+  "attachments.download": "Herunterladen"
 }

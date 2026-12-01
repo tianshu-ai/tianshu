@@ -27,6 +27,7 @@ import {
 } from "./account.js";
 import type { MailDb } from "./db.js";
 import {
+  readAttachment as imapReadAttachment,
   createFolder as imapCreateFolder,
   deleteFolder as imapDeleteFolder,
   deleteMessage as imapDelete,
@@ -319,6 +320,61 @@ const plugin: PluginServerModule = {
       }
     };
 
+    /**
+     * GET /messages/:uid/attachments/:index?account=&folder=&download=1
+     *
+     * Streams one attachment. Sent as `attachment` by default so the
+     * browser saves it rather than rendering untrusted HTML inline;
+     * `download=0` switches to `inline` for previews of safe types
+     * (images, PDFs) where viewing beats downloading.
+     */
+    const attachment: PluginRouteHandler = async (req, res) => {
+      const userId = userIdOf(req);
+      if (!userId) {
+        res.status(401).json({ error: "no_user" });
+        return;
+      }
+      const account = findAccount(db, userId, String(req.query.account ?? ""));
+      if (!account) {
+        res.status(404).json({ error: "account_not_found" });
+        return;
+      }
+      const folder = typeof req.query.folder === "string" ? req.query.folder : "INBOX";
+      const index = Number(req.params.index);
+      if (!Number.isInteger(index) || index < 0) {
+        res.status(400).json({ error: "bad_index" });
+        return;
+      }
+      try {
+        const att = await imapReadAttachment(
+          account,
+          String(req.params.uid ?? ""),
+          index,
+          folder,
+        );
+
+        // Sender-controlled filename lands in a Content-Disposition
+        // header; strip quotes and control characters so it cannot
+        // break out of the quoted form or smuggle a second header.
+        const safeName = att.filename.replace(/[\r\n"]/g, "_");
+        const asciiName = safeName.replace(/[^\x20-\x7e]/g, "_");
+        const disposition =
+          req.query.download === "0" ? "inline" : "attachment";
+
+        res.setHeader("Content-Type", att.contentType || "application/octet-stream");
+        res.setHeader("Content-Length", String(att.content.length));
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader(
+          "Content-Disposition",
+          `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+        );
+        res.end(att.content);
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
+      }
+    };
+
     // ── folder management ───────────────────────────────────────
 
     /** POST /folders/create?account=&name=&parent= */
@@ -466,6 +522,7 @@ const plugin: PluginServerModule = {
         markSeen,
         deleteMessage,
         moveMessageRoute,
+        attachment,
         createFolderRoute,
         renameFolderRoute,
         deleteFolderRoute,

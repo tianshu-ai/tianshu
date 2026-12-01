@@ -388,6 +388,39 @@ export async function listMessages(
   });
 }
 
+/**
+ * Fetch one attachment's bytes by its index in the parsed message.
+ *
+ * Re-downloads the message and re-parses it: attachments are not cached
+ * server-side, because a mailbox is on someone else's disk and keeping
+ * a copy of every attachment "just in case" is a privacy and storage
+ * decision nobody asked for. Opening an attachment is a deliberate act;
+ * paying one IMAP round trip for it is the honest cost.
+ *
+ * The index is positional, matching the order `readMessage` returns —
+ * Message-IDs are not stable enough to address a part across two
+ * parses, and part numbers vary by server.
+ */
+export async function readAttachment(
+  acct: MailAccount,
+  uid: string,
+  index: number,
+  folder = "INBOX",
+): Promise<{ filename: string; contentType: string; content: Buffer }> {
+  const body = await readMessage(acct, uid, folder);
+  const att = body.attachments[index];
+  if (!att) {
+    throw new Error(
+      `message ${uid} has no attachment at index ${index} (${body.attachments.length} present)`,
+    );
+  }
+  return {
+    filename: att.filename,
+    contentType: att.contentType,
+    content: att.content,
+  };
+}
+
 export async function readMessage(
   acct: MailAccount,
   uid: string,

@@ -78,5 +78,7 @@
   "delete.detail": "该账号的授权码和配置会从本机移除，服务器上的邮件不受影响。",
   "delete.cancel": "取消",
   "delete.confirmBtn": "删除账号",
-  "delete.deleting": "删除中…"
+  "delete.deleting": "删除中…",
+  "attachments.open": "在新标签页打开",
+  "attachments.download": "下载"
 }

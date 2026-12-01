@@ -20,6 +20,8 @@ import {
   AlertTriangle,
   ChevronLeft,
   Loader2,
+  Download,
+  Eye,
   Mail,
   Paperclip,
   Pencil,
@@ -926,19 +928,49 @@ function Reader({
 
         {message.attachments.length > 0 && (
           <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-border-subtle/60 pt-2.5">
-            {message.attachments.map((a, i) => (
-              <span
-                key={`${a.filename}-${i}`}
-                title={`${a.contentType} · ${fmtBytes(a.size)}`}
-                className="flex items-center gap-1 rounded-md bg-bg-raised/60 px-2 py-1 text-[11px] text-fg-muted"
-              >
-                <Paperclip size={10} className="flex-shrink-0 text-fg-fainter" />
-                <span className="max-w-[16rem] truncate">{a.filename}</span>
-                <span className="flex-shrink-0 text-[10px] tabular-nums text-fg-fainter">
-                  {fmtBytes(a.size)}
+            {message.attachments.map((a, i) => {
+              const base = `${API}/messages/${encodeURIComponent(message.uid)}/attachments/${i}`;
+              const qs = `?account=${encodeURIComponent(account)}&folder=${encodeURIComponent(message.folder)}`;
+              // Images and PDFs preview in a new tab; anything else
+              // downloads. Sending everything inline would hand the
+              // browser arbitrary sender markup under our origin.
+              const previewable = /^(image\/|application\/pdf$|text\/plain$)/i.test(
+                a.contentType,
+              );
+              return (
+                <span
+                  key={`${a.filename}-${i}`}
+                  className="group flex max-w-full items-center gap-1 rounded-md bg-bg-raised/60 px-2 py-1 text-[11px] text-fg-muted"
+                  title={`${a.contentType} · ${fmtBytes(a.size)}`}
+                >
+                  <Paperclip size={10} className="flex-shrink-0 text-fg-fainter" />
+                  <span className="max-w-[14rem] truncate">{a.filename}</span>
+                  <span className="flex-shrink-0 text-[10px] tabular-nums text-fg-fainter">
+                    {fmtBytes(a.size)}
+                  </span>
+                  <span className="ml-1 flex flex-shrink-0 items-center gap-0.5">
+                    {previewable && (
+                      <a
+                        href={`${base}${qs}&download=0`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={t("attachments.open")}
+                        className="rounded p-0.5 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
+                      >
+                        <Eye size={11} />
+                      </a>
+                    )}
+                    <a
+                      href={`${base}${qs}`}
+                      title={t("attachments.download")}
+                      className="rounded p-0.5 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
+                    >
+                      <Download size={11} />
+                    </a>
+                  </span>
                 </span>
-              </span>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
