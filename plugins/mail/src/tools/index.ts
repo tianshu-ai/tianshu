@@ -15,7 +15,7 @@ import { Type } from "typebox";
 import type { AgentTool, AgentToolContext, ToolResult } from "@tianshu-ai/plugin-sdk";
 import type { MailDb } from "../db.js";
 import { findAccount, readAccounts, type MailAccount } from "../account.js";
-import { listFolders, listMessages, readMessage } from "../driver/imap.js";
+import { listFolders, listMessages, readMessage, setSeen } from "../driver/imap.js";
 import { sendMail } from "../driver/smtp.js";
 
 export interface MailToolDeps {
@@ -210,11 +210,24 @@ name, size and type; their contents are not returned.`,
       if ("error" in picked) return { ok: false, text: picked.error };
 
       try {
-        const msg = await readMessage(
-          picked.account,
-          String(p.uid),
-          typeof p.folder === "string" ? p.folder : undefined,
-        );
+        const folder = typeof p.folder === "string" ? p.folder : undefined;
+        const msg = await readMessage(picked.account, String(p.uid), folder);
+        // Reading IS the event that marks a message seen — the agent
+        // and the panel must behave the same way, otherwise an inbox
+        // stays "unread" simply because a background agent looked at
+        // it. Best-effort: a failed flag write must not fail the read,
+        // the content is already in hand.
+        if (!msg.seen) {
+          try {
+            await setSeen(picked.account, msg.uid, true, msg.folder);
+            msg.seen = true;
+          } catch (e) {
+            console.warn(
+              `[mail] could not mark ${msg.uid} as read:`,
+              e instanceof Error ? e.message : e,
+            );
+          }
+        }
         const head = [
           `Subject: ${msg.subject}`,
           `From:    ${msg.from}`,
