@@ -329,13 +329,23 @@ Parameters:
 - folder: folder path, default "INBOX".
 - limit: how many recent messages, default 20 (max 100).
 - unreadOnly: only messages still marked unseen.
-- folders: when true, return the folder list instead of messages.`,
+- folders: when true, return the folder list instead of messages.
+- before: paging cursor — the uid of the last row from the previous
+  page. When a page has more messages the response ends with the exact
+  cursor to pass.`,
     parameters: Type.Object({
       account: Type.Optional(Type.String({ description: "Mailbox name" })),
       folder: Type.Optional(Type.String({ description: 'Folder, default "INBOX"' })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
       unreadOnly: Type.Optional(Type.Boolean()),
       folders: Type.Optional(Type.Boolean({ description: "List folders instead of messages" })),
+      before: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          description:
+            "Paging cursor: the uid of the LAST message from the previous page. Omit for the newest page.",
+        }),
+      ),
     }),
   },
   execute: async (raw, ctx: AgentToolContext): Promise<ToolResult> => {
@@ -383,13 +393,16 @@ async function runList(
       };
     }
 
-    const msgs = await listMessages(account, {
+    const page = await listMessages(account, {
       folder: typeof p.folder === "string" ? p.folder : undefined,
       limit: typeof p.limit === "number" ? p.limit : undefined,
       unreadOnly: p.unreadOnly === true,
+      beforeUid:
+        typeof p.before === "number" && p.before > 0 ? p.before : undefined,
     });
 
     const folder = typeof p.folder === "string" ? p.folder : "INBOX";
+    const msgs = page.messages;
     if (msgs.length === 0) {
       return {
         ok: true,
@@ -397,17 +410,23 @@ async function runList(
       };
     }
 
+    const oldest = msgs[msgs.length - 1]!;
     return {
       ok: true,
       text: [
-        `Account: ${account.name} <${account.email}>  ·  ${folder}  ·  ${msgs.length} message(s)`,
+        `Account: ${account.name} <${account.email}>  ·  ${folder}  ·  ` +
+          `${msgs.length} of ${page.total} message(s)`,
         "",
         ...msgs.map((m) => {
           const mark = m.seen ? "  " : "● ";
-          return `${mark}[uid ${m.uid}] ${fmtDate(m.date)}  ${m.from}  —  ${m.subject}  (${fmtBytes(m.size)})`;
+          const clip = m.attachments ? `  📎${m.attachments}` : "";
+          return `${mark}[uid ${m.uid}] ${fmtDate(m.date)}  ${m.from}  —  ${m.subject}  (${fmtBytes(m.size)})${clip}`;
         }),
+        ...(page.hasMore
+          ? ["", `More messages exist — pass before:${oldest.uid} for the next page.`]
+          : []),
       ].join("\n"),
-      data: msgs,
+      data: { messages: msgs, hasMore: page.hasMore, total: page.total },
     };
   } catch (err) {
     return { ok: false, text: `mail_list failed: ${explainError(err)}` };

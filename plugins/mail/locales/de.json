@@ -68,5 +68,8 @@
   "err.timeout": "Zeitüberschreitung. Prüfen Sie die Ports (IMAP meist 993, SMTP 465).",
   "err.tls_failure": "TLS-Handshake fehlgeschlagen. Prüfen Sie, ob der Server direktes SSL unterstützt.",
   "err.build_error": "Nachricht konnte nicht erstellt werden.",
-  "err.account_missing_fields": "Dem Konto fehlen Pflichtfelder (E-Mail, Autorisierungscode oder IMAP-Server)."
+  "err.account_missing_fields": "Dem Konto fehlen Pflichtfelder (E-Mail, Autorisierungscode oder IMAP-Server).",
+  "list.countOf": "{loaded} von {total} geladen",
+  "list.loadMore": "Mehr laden",
+  "list.loadingMore": "Wird geladen…"
 }

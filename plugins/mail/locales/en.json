@@ -68,5 +68,8 @@
   "err.timeout": "Connection timed out. Check the ports (IMAP is usually 993, SMTP 465).",
   "err.tls_failure": "TLS handshake failed. Confirm the server supports direct SSL.",
   "err.build_error": "Could not build the message.",
-  "err.account_missing_fields": "The account is missing required fields (email, authorization code, or IMAP server)."
+  "err.account_missing_fields": "The account is missing required fields (email, authorization code, or IMAP server).",
+  "list.countOf": "{loaded} of {total} loaded",
+  "list.loadMore": "Load more",
+  "list.loadingMore": "Loading…"
 }

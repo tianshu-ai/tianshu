@@ -220,12 +220,14 @@ const plugin: PluginServerModule = {
         return;
       }
       try {
-        const rows = await imapList(account, {
+        const beforeRaw = Number(req.query.before);
+        const page = await imapList(account, {
           folder: typeof req.query.folder === "string" ? req.query.folder : undefined,
           limit: Number(req.query.limit) || undefined,
           unreadOnly: req.query.unread === "1",
+          beforeUid: Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : undefined,
         });
-        res.json({ messages: rows });
+        res.json(page);
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });

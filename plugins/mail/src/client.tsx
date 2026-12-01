@@ -23,6 +23,7 @@ import {
   Mail,
   Paperclip,
   Pencil,
+  ChevronDown,
   Plus,
   RefreshCw,
   Settings,
@@ -176,6 +177,9 @@ function MailPanel(_props: PanelProps) {
 
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [total, setTotal] = useState(0);
   const [loadingBody, setLoadingBody] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -224,30 +228,68 @@ function MailPanel(_props: PanelProps) {
     }
   }, []);
 
+  const PAGE_SIZE = 50;
+
   const loadMessages = useCallback(
-    async (account: string, f: string, unread: boolean) => {
+    async (
+      account: string,
+      f: string,
+      unread: boolean,
+      opts: { append?: boolean; before?: number } = {},
+    ) => {
       if (!account) {
         setMessages([]);
+        setTotal(0);
+        setHasMore(false);
         return;
       }
-      setLoadingMessages(true);
+      if (opts.append) setLoadingMore(true);
+      else setLoadingMessages(true);
       setError(null);
       try {
-        const qs = new URLSearchParams({ account, folder: f, limit: "50" });
+        const qs = new URLSearchParams({
+          account,
+          folder: f,
+          limit: String(PAGE_SIZE),
+        });
         if (unread) qs.set("unread", "1");
+        if (opts.before) qs.set("before", String(opts.before));
         const r = await fetch(`${API}/messages?${qs}`, { credentials: "include" });
         if (!r.ok) throw new Error(await readError(r, t));
-        const body = (await r.json()) as { messages: Summary[] };
-        setMessages(body.messages ?? []);
+        const body = (await r.json()) as {
+          messages: Summary[];
+          hasMore: boolean;
+          total: number;
+        };
+        const rows = body.messages ?? [];
+        setMessages((cur) => (opts.append ? [...cur, ...rows] : rows));
+        setHasMore(!!body.hasMore);
+        setTotal(body.total ?? rows.length);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
-        setMessages([]);
+        if (!opts.append) {
+          setMessages([]);
+          setHasMore(false);
+          setTotal(0);
+        }
       } finally {
         setLoadingMessages(false);
+        setLoadingMore(false);
       }
     },
     [],
   );
+
+  /** Fetch the next page using the last loaded row as the cursor. */
+  const loadMore = useCallback(() => {
+    if (!active || !hasMore || loadingMore || messages.length === 0) return;
+    const cursor = Number(messages[messages.length - 1]!.uid);
+    if (!Number.isFinite(cursor)) return;
+    void loadMessages(active, folder, unreadOnly, {
+      append: true,
+      before: cursor,
+    });
+  }, [active, folder, unreadOnly, hasMore, loadingMore, messages, loadMessages]);
 
   useEffect(() => {
     if (!active) return;
@@ -478,8 +520,12 @@ function MailPanel(_props: PanelProps) {
             >
               <Settings size={11} />
             </button>
-            <span className="ml-auto text-xs text-fg-fainter">
-              {loadingMessages ? "…" : `${messages.length} 封`}
+            <span className="ml-auto text-xs tabular-nums text-fg-fainter">
+              {loadingMessages
+                ? "…"
+                : hasMore
+                  ? t("list.countOf", { loaded: messages.length, total })
+                  : t("list.count", { n: total || messages.length })}
             </span>
           </div>
 
@@ -562,6 +608,28 @@ function MailPanel(_props: PanelProps) {
                 </button>
               );
             })}
+
+            {hasMore && (
+              <div className="px-3 py-2">
+                <button
+                  onClick={loadMore}
+                  disabled={loadingMore}
+                  className="flex w-full items-center justify-center gap-1.5 rounded border border-border-default px-3 py-1.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default disabled:opacity-50"
+                >
+                  {loadingMore ? (
+                    <>
+                      <Loader2 size={11} className="animate-spin" />
+                      {t("list.loadingMore")}
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown size={11} />
+                      {t("list.loadMore")}
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}

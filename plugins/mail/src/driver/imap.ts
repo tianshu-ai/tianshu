@@ -300,25 +300,63 @@ export async function deleteFolder(
   });
 }
 
+/**
+ * List messages, newest first, with cursor paging.
+ *
+ * Paging exists because the panel used to fetch a fixed 50 and the
+ * whole list was built in one shot: on a mailbox with thousands of
+ * messages that is a large FETCH plus a large render, and the UI stalls
+ * before the first row appears.
+ *
+ * The cursor is `beforeUid` rather than an offset. Changes in a mailbox
+ * almost always happen at the head (new mail arrives, the user deletes
+ * something above), so an offset would shift under the reader and
+ * silently repeat or skip rows. A UID boundary stays put.
+ *
+ * `total` is returned so the caller can say "50 of 1,234" without a
+ * second query.
+ */
+export interface ListPage {
+  messages: MailSummary[];
+  /** True when older messages exist beyond this page. */
+  hasMore: boolean;
+  /** Total messages in the folder matching the filter. */
+  total: number;
+}
+
 export async function listMessages(
   acct: MailAccount,
-  opts: { folder?: string; limit?: number; unreadOnly?: boolean } = {},
-): Promise<MailSummary[]> {
+  opts: {
+    folder?: string;
+    limit?: number;
+    unreadOnly?: boolean;
+    /** Return messages with a UID strictly below this — the cursor
+     *  from the previous page's last row. */
+    beforeUid?: number;
+  } = {},
+): Promise<ListPage> {
   const folder = opts.folder ?? "INBOX";
-  const limit = Math.min(Math.max(1, opts.limit ?? 20), 100);
+  const limit = Math.min(Math.max(1, opts.limit ?? 20), 200);
 
   return withImap(acct, async (c) => {
     const lock = await c.getMailboxLock(folder);
     try {
-      if (c.mailbox === false || c.mailbox.exists === 0) return [];
+      if (c.mailbox === false || c.mailbox.exists === 0) {
+        return { messages: [], hasMore: false, total: 0 };
+      }
 
       const criteria = opts.unreadOnly ? { seen: false } : { all: true };
       const uids = await c.search(criteria, { uid: true });
-      if (!uids || uids.length === 0) return [];
+      if (!uids || uids.length === 0) {
+        return { messages: [], hasMore: false, total: 0 };
+      }
 
-      // Newest first: UIDs ascend within a folder, so the tail holds
-      // the most recent messages.
-      const want = uids.slice(-limit).reverse();
+      // UIDs ascend within a folder, so "older" means smaller.
+      const pageable = opts.beforeUid !== undefined
+        ? uids.filter((u) => u < opts.beforeUid!)
+        : uids;
+      const hasMore = pageable.length > limit;
+      const want = pageable.slice(-limit).reverse();
       const out: MailSummary[] = [];
       for await (const msg of c.fetch(
         want,
@@ -343,7 +381,7 @@ export async function listMessages(
         if (Number.isNaN(tb)) return -1;
         return tb - ta;
       });
-      return out;
+      return { messages: out, hasMore, total: uids.length };
     } finally {
       lock.release();
     }
