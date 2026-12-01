@@ -32,10 +32,22 @@ export interface MailSummary {
   seen: boolean;
 }
 
+export interface MailAttachment {
+  filename: string;
+  size: number;
+  contentType: string;
+  /** Content-Id without angle brackets, for inline `cid:` references
+   *  in the HTML body. */
+  cid?: string;
+  /** Raw bytes. Held so callers can persist or inline them; the tool
+   *  layer decides what to do rather than the driver. */
+  content: Buffer;
+}
+
 export interface MailBody extends MailSummary {
   text: string;
   html?: string;
-  attachments: Array<{ filename: string; size: number; contentType: string }>;
+  attachments: MailAttachment[];
   /** True when `text` was cut to honour MAX_BODY_CHARS. */
   truncated?: boolean;
 }
@@ -211,10 +223,18 @@ export async function readMessage(
         text,
         html: typeof parsed.html === "string" ? parsed.html : undefined,
         attachments: (parsed.attachments ?? []).map(
-          (a: { filename?: string; size: number; contentType: string }) => ({
+          (a: {
+            filename?: string;
+            size: number;
+            contentType: string;
+            cid?: string;
+            content?: Buffer;
+          }) => ({
             filename: a.filename ?? "(unnamed)",
             size: a.size,
             contentType: a.contentType,
+            ...(a.cid ? { cid: a.cid } : {}),
+            content: a.content ?? Buffer.alloc(0),
           }),
         ),
         truncated,

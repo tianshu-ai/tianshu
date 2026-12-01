@@ -11,6 +11,8 @@
 // silently would let an agent read the wrong person's inbox, which is a
 // privacy failure rather than an inconvenience.
 
+import fs from "node:fs";
+import path from "node:path";
 import { Type } from "typebox";
 import type { AgentTool, AgentToolContext, ToolResult } from "@tianshu-ai/plugin-sdk";
 import type { MailDb } from "../db.js";
@@ -88,6 +90,99 @@ function explainError(err: unknown): string {
     return `${msg}\n\nCheck the authorization code — 163/QQ mailboxes reject the login password here.`;
   }
   return msg;
+}
+
+/**
+ * Persist a message's attachments into the user's workspace and
+ * collect inline images the vision model can actually see.
+ *
+ * Why both: an attachment's *content* is the whole point of having it,
+ * but a chat model has no way to receive a Buffer. Two delivery forms
+ * cover the real cases —
+ *
+ *   - images are returned inline (base64) so a vision-capable model
+ *     sees them in this turn, exactly like a pasted screenshot;
+ *   - everything is also written under `workspace/mail/<account>/<uid>/`
+ *     and referenced by path, so the model can `read_file` it, hand it
+ *     to a tool, or the user can open it.
+ *
+ * Inline images are capped: a message with 20 photos would otherwise
+ * push megabytes into the context in one shot.
+ */
+const MAX_INLINE_IMAGES = 5;
+const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+interface SavedAttachment {
+  filename: string;
+  size: number;
+  contentType: string;
+  /** Workspace-relative path, e.g. "mail/work/1796030451/report.pdf". */
+  path: string;
+  cid?: string;
+  /** True when the bytes were also handed to the model inline. */
+  inline?: boolean;
+}
+
+function safeFilename(name: string, fallbackIdx: number): string {
+  // Strip any path separators a sender may have put in the name: the
+  // attachment name is attacker-controlled and this value is used as a
+  // filename on the host.
+  const base = name.replace(/[\\/]+/g, "_").replace(/^\.+/, "").trim();
+  return base || `attachment-${fallbackIdx}`;
+}
+
+function persistAttachments(
+  msg: { uid: string; attachments: Array<{ filename: string; size: number; contentType: string; cid?: string; content: Buffer }> },
+  opts: { userHomeDir?: string; accountName: string },
+): { saved: SavedAttachment[]; images: Array<{ base64: string; mimeType: string }>; note?: string } {
+  const saved: SavedAttachment[] = [];
+  const images: Array<{ base64: string; mimeType: string }> = [];
+  if (!opts.userHomeDir || msg.attachments.length === 0) {
+    return { saved, images };
+  }
+
+  const dir = path.join(opts.userHomeDir, "mail", opts.accountName, msg.uid);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    return {
+      saved,
+      images,
+      note: `could not create ${dir}: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+
+  msg.attachments.forEach((att, i) => {
+    const name = safeFilename(att.filename, i);
+    const abs = path.join(dir, name);
+    try {
+      fs.writeFileSync(abs, att.content);
+      saved.push({
+        filename: name,
+        size: att.size,
+        contentType: att.contentType,
+        path: path.relative(opts.userHomeDir!, abs).split(path.sep).join("/"),
+        ...(att.cid ? { cid: att.cid } : {}),
+      });
+    } catch {
+      return;
+    }
+
+    if (
+      images.length < MAX_INLINE_IMAGES &&
+      att.contentType.startsWith("image/") &&
+      att.content.length > 0 &&
+      att.content.length <= MAX_INLINE_IMAGE_BYTES
+    ) {
+      images.push({
+        base64: att.content.toString("base64"),
+        mimeType: att.contentType,
+      });
+      saved[saved.length - 1]!.inline = true;
+    }
+  });
+
+  return { saved, images };
 }
 
 // ── mail_list ───────────────────────────────────────────────────
@@ -243,19 +338,63 @@ name, size and type; their contents are not returned.`,
           `Date:    ${fmtDate(msg.date)}`,
           `Folder:  ${msg.folder}  uid ${msg.uid}`,
         ];
-        if (msg.attachments.length > 0) {
+        // Attachments: persist to the workspace and inline the images.
+        // A chat model receives text, so "here is a PDF" is only useful
+        // once the bytes are reachable by path; an image additionally
+        // needs to arrive as content or the model can only describe
+        // that it exists.
+        const persisted = persistAttachments(msg, {
+          userHomeDir: ctx?.userHomeDir,
+          accountName: picked.account.name,
+        });
+        if (persisted.saved.length > 0) {
+          head.push("");
+          head.push(`Attachments (${persisted.saved.length}):`);
+          for (const a of persisted.saved) {
+            head.push(
+              `  - ${a.filename}  ${fmtBytes(a.size)}  ${a.contentType}` +
+                (a.inline ? "  [shown inline]" : "") +
+                `\n    path: ${a.path}`,
+            );
+          }
+          head.push(
+            "Files are saved under the workspace path shown; use read_file on the path, or pass it to a tool that accepts files.",
+          );
+        } else if (msg.attachments.length > 0) {
+          // No userHomeDir (tool invoked outside a session) — still say
+          // what is there rather than silently dropping it.
           head.push(
             `Attachments: ${msg.attachments
               .map((a) => `${a.filename} (${fmtBytes(a.size)}, ${a.contentType})`)
               .join(", ")}`,
           );
         }
+        if (persisted.note) head.push(`(attachment save failed: ${persisted.note})`);
+
+        // Inline images referenced by cid: in the HTML body are the
+        // "pictures" a reader expects to see; simpleParser already
+        // detaches them as attachments, so they arrive via `images`.
+        const inlineNote =
+          persisted.images.length > 0
+            ? `\n[${persisted.images.length} image(s) attached inline]`
+            : "";
         if (msg.truncated) head.push("(body truncated to 30,000 characters)");
+
         return {
           ok: true,
-          text: [...head, "", "---", "", msg.text || "(no text body)"].join("\n"),
-          data: msg,
-        };
+          text:
+            [...head, "", "---", "", msg.text || (msg.html ? "(HTML-only body; see webmail or the panel)" : "(no text body)")].join(
+              "\n",
+            ) + inlineNote,
+          data: {
+            ...msg,
+            // Drop the raw buffers from the tool payload: they are in
+            // `images` (base64) or on disk by now, and echoing them
+            // would double the context cost for nothing.
+            attachments: persisted.saved,
+          },
+          ...(persisted.images.length > 0 ? { images: persisted.images } : {}),
+        } as ToolResult;
       } catch (err) {
         return { ok: false, text: `mail_read failed: ${explainError(err)}` };
       }
