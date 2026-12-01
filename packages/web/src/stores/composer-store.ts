@@ -60,6 +60,10 @@ interface ComposerState {
   clearAll: () => void;
   /** Build a prefix string from all pinned contexts for injection into the prompt. */
   buildContextPrefix: () => string;
+  /** The prefix as the USER should see it: pinned items as compact
+   *  mentions ("@张三"), never the instructions that go to the model.
+   *  Empty when nothing is pinned. */
+  buildDisplayPrefix: () => string;
   /**
    * True if the composer should refuse to send because at least one
    * attachment has not finished uploading. Errored attachments do
@@ -152,6 +156,17 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
       return `[pinned ${c.kind}: ${c.label}]\n${c.summary}\n[/pinned]`;
     });
     return blocks.join("\n") + "\n\n";
+  },
+
+  buildDisplayPrefix: () => {
+    const { pinnedContexts } = get();
+    if (pinnedContexts.length === 0) return "";
+    // Same visual language as the chips above the composer: one line of
+    // mentions, then the user's own text. The block the model receives
+    // (<send-to> …, [pinned …]) is not shown — it is scaffolding, not
+    // something the user typed.
+    const mentions = pinnedContexts.map((c) => c.label).join(" ");
+    return `${mentions}\n`;
   },
 
   hasPending: () => get().attachments.some((a) => a.status === "uploading"),

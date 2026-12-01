@@ -1701,16 +1701,38 @@ function RecallToolCallRow({ name, args, result }: { name: string; args: string;
  *  Also strips any trailing <system-note>...</system-note> wrapper that only exists to
  *  tell the agent how to acknowledge the inbox event — user-irrelevant noise. */
 /** Extract `[pinned task: Title]...[\/pinned]` blocks from user message text. */
+/**
+ * Split a user message into the pinned references the user selected and
+ * the text they actually typed.
+ *
+ * Two shapes reach here:
+ *   [pinned task: …]        background the model should know about
+ *   <send-to contact="…">   an instruction to deliver the message
+ *
+ * Both are scaffolding the composer adds. Rendering them raw put
+ * "<send-to contact=\"张三\"> The user's message below is addressed
+ * to…" in the middle of a bubble where the user had only typed
+ * "@张三 今天天气怎么样". The chip that replaces them carries the same
+ * information in the same visual language as the other pins.
+ */
 function extractPinnedContext(text: string): { pins: { kind: string; label: string }[]; text: string } {
   const pins: { kind: string; label: string }[] = [];
+
+  // <send-to contact="张三">…</send-to> → a contact pin labelled "@张三"
+  const sendToRe = /<send-to contact="([^"]+)">[\s\S]*?<\/send-to>/g;
+  let match: RegExpExecArray | null;
+  while ((match = sendToRe.exec(text)) !== null) {
+    pins.push({ kind: "contact", label: `@${match[1]!}` });
+  }
+  let cleaned = text.replace(/<send-to contact="[^"]+">[\s\S]*?<\/send-to>\s*/g, "");
+
   const re = /\[pinned (\w+): ([^\]]+)\][\s\S]*?\[\/pinned\]/g;
-  let match;
-  while ((match = re.exec(text)) !== null) {
+  while ((match = re.exec(cleaned)) !== null) {
     pins.push({ kind: match[1]!, label: match[2]! });
   }
-  if (pins.length === 0) return { pins, text };
-  const cleaned = text.replace(/\[pinned \w+: [^\]]+\][\s\S]*?\[\/pinned\]\s*/g, "").trim();
-  return { pins, text: cleaned };
+  cleaned = cleaned.replace(/\[pinned \w+: [^\]]+\][\s\S]*?\[\/pinned\]\s*/g, "");
+
+  return { pins, text: cleaned.trim() };
 }
 
 function extractInboxEvents(text: string): { events: Array<{ kind: string; text: string; source?: string; firedAt?: string; scheduleType?: string; title?: string }>; rest: string } {
