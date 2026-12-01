@@ -1,0 +1,56 @@
+{
+  "id": "mail",
+  "version": "0.1.0",
+  "displayName": "Email",
+  "description": "Read and send email over IMAP/SMTP. Multiple accounts per user; the agent lists, reads and sends, and the panel browses mailboxes.",
+  "decisionInstruction": "读取或发送邮件",
+  "category": "communication",
+  "author": "tianshu-ai",
+  "license": "Apache-2.0",
+  "permissions": ["network.external"],
+  "client": {
+    "entry": "@tianshu-builtin/plugin-mail/client"
+  },
+  "server": {
+    "entry": "@tianshu-builtin/plugin-mail/server"
+  },
+  "contributes": {
+    "toolGroups": [
+      {
+        "id": "mail",
+        "description": "Email — list and read messages from the user's mailboxes, send new mail"
+      }
+    ],
+    "tools": [
+      { "id": "mail_list", "module": "MailListTool", "since": "0.1.0", "tier": "ondemand", "group": "mail" },
+      { "id": "mail_read", "module": "MailReadTool", "since": "0.1.0", "tier": "ondemand", "group": "mail" },
+      { "id": "mail_send", "module": "MailSendTool", "since": "0.1.0", "tier": "ondemand", "group": "mail" }
+    ],
+    "topBarButtons": [
+      {
+        "id": "toggle",
+        "icon": "Mail",
+        "tooltip": "Email",
+        "opensPanel": "mail.main",
+        "order": 520
+      }
+    ],
+    "rightPanels": [
+      {
+        "id": "main",
+        "displayName": "Email",
+        "component": "MailPanel"
+      }
+    ],
+    "apiRoutes": [
+      { "method": "GET", "path": "/accounts", "handler": "listAccounts" },
+      { "method": "POST", "path": "/accounts", "handler": "saveAccount" },
+      { "method": "DELETE", "path": "/accounts/:name", "handler": "deleteAccount" },
+      { "method": "POST", "path": "/accounts/:name/test", "handler": "testAccount" },
+      { "method": "GET", "path": "/folders", "handler": "listFolders" },
+      { "method": "GET", "path": "/messages", "handler": "listMessages" },
+      { "method": "GET", "path": "/messages/:uid", "handler": "readMessage" },
+      { "method": "POST", "path": "/send", "handler": "sendMessage" }
+    ]
+  }
+}

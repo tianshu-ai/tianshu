@@ -1,0 +1,39 @@
+{
+  "name": "@tianshu-builtin/plugin-mail",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Email over IMAP/SMTP: read and send from the agent and the panel.",
+  "type": "module",
+  "main": "./dist/server.js",
+  "types": "./dist/server.d.ts",
+  "exports": {
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./manifest.json": "./manifest.json"
+  },
+  "files": ["dist", "src", "manifest.json"],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch"
+  },
+  "dependencies": {
+    "@tianshu-ai/plugin-sdk": "*",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.1",
+    "nodemailer": "^10.6.2",
+    "typebox": "1.4.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "@types/react": "^19.3.0",
+    "lucide-react": "^1.70.0",
+    "react": "^19.3.1",
+    "typescript": "^5.8.0"
+  }
+}

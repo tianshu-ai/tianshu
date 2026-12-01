@@ -1,0 +1,772 @@
+// Mail panel — account management, folder browser, message reader.
+//
+// Layout follows the job: pick an account on the left, see its
+// messages in the middle, read one on the right. The same three-column
+// shape as any mail client, because that is the model users already
+// have and a different arrangement would need re-learning.
+//
+// The account list carries a "+" that opens a form. Secrets are never
+// rendered: the server sends `"***"` for a stored authorization code and
+// echoes it back unchanged on save.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePluginT } from "@tianshu-ai/plugin-sdk/client";
+import type { PanelProps, PluginClientExports } from "@tianshu-ai/plugin-sdk/client";
+import {
+  AlertTriangle,
+  ChevronLeft,
+  Loader2,
+  Mail,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
+
+const API = "/api/p/mail";
+
+interface Account {
+  name: string;
+  email: string;
+  authCode: string; // "***" once stored
+  imapHost: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+  displayName?: string;
+}
+
+interface Summary {
+  uid: string;
+  seq: number;
+  folder: string;
+  subject: string;
+  from: string;
+  to: string;
+  date: string | null;
+  size: number;
+  seen: boolean;
+}
+
+interface Body extends Summary {
+  text: string;
+  html?: string;
+  attachments: Array<{ filename: string; size: number; contentType: string }>;
+  truncated?: boolean;
+}
+
+interface FolderInfo {
+  path: string;
+  name: string;
+  specialUse?: string;
+}
+
+const PRESETS = [
+  { id: "163qiye", label: "163 企业邮箱", imapHost: "imaphz.qiye.163.com", imapPort: "993", smtpHost: "smtphz.qiye.163.com", smtpPort: "465" },
+  { id: "163", label: "163 邮箱", imapHost: "imap.163.com", imapPort: "993", smtpHost: "smtp.163.com", smtpPort: "465" },
+  { id: "qq", label: "QQ 邮箱", imapHost: "imap.qq.com", imapPort: "993", smtpHost: "smtp.qq.com", smtpPort: "465" },
+  { id: "gmail", label: "Gmail", imapHost: "imap.gmail.com", imapPort: "993", smtpHost: "smtp.gmail.com", smtpPort: "465" },
+  { id: "outlook", label: "Outlook", imapHost: "outlook.office365.com", imapPort: "993", smtpHost: "smtp.office365.com", smtpPort: "587" },
+  { id: "custom", label: "自定义", imapHost: "", imapPort: "993", smtpHost: "", smtpPort: "465" },
+];
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return sameDay
+    ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Errors carry a user-facing `message`; fall back to `error` code. */
+async function readError(r: Response): Promise<string> {
+  const body = (await r.json().catch(() => ({}))) as {
+    message?: string;
+    error?: string;
+  };
+  return body.message || body.error || `HTTP ${r.status}`;
+}
+
+// ── Panel ───────────────────────────────────────────────────────
+
+function MailPanel(_props: PanelProps) {
+  const t = usePluginT("mail");
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [active, setActive] = useState<string>("");
+  const [folders, setFolders] = useState<FolderInfo[]>([]);
+  const [folder, setFolder] = useState("INBOX");
+  const [messages, setMessages] = useState<Summary[]>([]);
+  const [open, setOpen] = useState<Body | null>(null);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+
+  const [loadingAccounts, setLoadingAccounts] = useState(true);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [loadingBody, setLoadingBody] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
+
+  // ── accounts ─────────────────────────────────────────────────
+  const loadAccounts = useCallback(async () => {
+    setLoadingAccounts(true);
+    setError(null);
+    try {
+      const r = await fetch(`${API}/accounts`, { credentials: "include" });
+      if (!r.ok) throw new Error(await readError(r));
+      const body = (await r.json()) as { accounts: Account[] };
+      setAccounts(body.accounts ?? []);
+      setActive((cur) =>
+        cur && body.accounts.some((a) => a.name === cur)
+          ? cur
+          : (body.accounts[0]?.name ?? ""),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingAccounts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAccounts();
+  }, [loadAccounts]);
+
+  // ── folders + messages ───────────────────────────────────────
+  const loadFolders = useCallback(async (account: string) => {
+    if (!account) return;
+    try {
+      const r = await fetch(
+        `${API}/folders?account=${encodeURIComponent(account)}`,
+        { credentials: "include" },
+      );
+      if (!r.ok) throw new Error(await readError(r));
+      const body = (await r.json()) as { folders: FolderInfo[] };
+      setFolders(body.folders ?? []);
+    } catch {
+      // Folder list is a convenience; a failure here must not block
+      // reading INBOX.
+      setFolders([]);
+    }
+  }, []);
+
+  const loadMessages = useCallback(
+    async (account: string, f: string, unread: boolean) => {
+      if (!account) {
+        setMessages([]);
+        return;
+      }
+      setLoadingMessages(true);
+      setError(null);
+      try {
+        const qs = new URLSearchParams({ account, folder: f, limit: "50" });
+        if (unread) qs.set("unread", "1");
+        const r = await fetch(`${API}/messages?${qs}`, { credentials: "include" });
+        if (!r.ok) throw new Error(await readError(r));
+        const body = (await r.json()) as { messages: Summary[] };
+        setMessages(body.messages ?? []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setMessages([]);
+      } finally {
+        setLoadingMessages(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!active) return;
+    void loadFolders(active);
+    void loadMessages(active, folder, unreadOnly);
+  }, [active, folder, unreadOnly, loadFolders, loadMessages]);
+
+  const refresh = useCallback(() => {
+    if (!active) return;
+    void loadMessages(active, folder, unreadOnly);
+  }, [active, folder, unreadOnly, loadMessages]);
+
+  // ── open one message ─────────────────────────────────────────
+  const openMessage = useCallback(
+    async (m: Summary) => {
+      if (!active) return;
+      setLoadingBody(true);
+      setError(null);
+      try {
+        const qs = new URLSearchParams({ account: active, folder: m.folder });
+        const r = await fetch(`${API}/messages/${encodeURIComponent(m.uid)}?${qs}`, {
+          credentials: "include",
+        });
+        if (!r.ok) throw new Error(await readError(r));
+        const body = (await r.json()) as { message: Body };
+        setOpen(body.message);
+        // Mark read in the background; a failure is not worth a banner.
+        if (!m.seen) {
+          void fetch(
+            `${API}/messages/${encodeURIComponent(m.uid)}/seen?${qs}`,
+            {
+              method: "POST",
+              credentials: "include",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ seen: true }),
+            },
+          ).catch(() => null);
+          setMessages((cur) =>
+            cur.map((x) => (x.uid === m.uid ? { ...x, seen: true } : x)),
+          );
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingBody(false);
+      }
+    },
+    [active],
+  );
+
+  const removeAccount = useCallback(
+    async (name: string) => {
+      if (!window.confirm(`删除账号「${name}」？`)) return;
+      await fetch(`${API}/accounts/${encodeURIComponent(name)}`, {
+        method: "DELETE",
+        credentials: "include",
+      }).catch(() => null);
+      if (active === name) {
+        setActive("");
+        setMessages([]);
+        setOpen(null);
+      }
+      await loadAccounts();
+    },
+    [active, loadAccounts],
+  );
+
+  const activeAccount = useMemo(
+    () => accounts.find((a) => a.name === active),
+    [accounts, active],
+  );
+
+  // ── render ───────────────────────────────────────────────────
+  if (loadingAccounts) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Loader2 className="h-5 w-5 animate-spin text-fg-muted" />
+      </div>
+    );
+  }
+
+  if (accounts.length === 0) {
+    return (
+      <div className="flex h-full flex-col">
+        <Header
+          onAdd={() => setShowForm(true)}
+          onRefresh={() => void loadAccounts()}
+        />
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <Mail className="h-10 w-10 text-fg-fainter" />
+          <p className="text-sm text-fg-muted">{t("panel.empty.title")}</p>
+          <p className="max-w-xs text-xs text-fg-fainter">
+            {t("panel.empty.hint")}
+          </p>
+          <button
+            onClick={() => setShowForm(true)}
+            className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-fg-on-accent"
+          >
+            {t("panel.empty.add")}
+          </button>
+        </div>
+        {showForm && (
+          <AccountForm
+            onClose={() => setShowForm(false)}
+            onSaved={() => {
+              setShowForm(false);
+              void loadAccounts();
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <Header onAdd={() => setShowForm(true)} onRefresh={refresh} />
+
+      {/* Account tabs */}
+      <div className="flex flex-shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle px-2 py-1">
+        {accounts.map((a) => (
+          <button
+            key={a.name}
+            onClick={() => {
+              setActive(a.name);
+              setOpen(null);
+            }}
+            className={
+              "flex flex-shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs transition-colors " +
+              (a.name === active
+                ? "bg-accent/15 text-accent"
+                : "text-fg-muted hover:bg-bg-hover")
+            }
+            title={a.email}
+          >
+            {a.name}
+          </button>
+        ))}
+        {activeAccount && (
+          <button
+            onClick={() => void removeAccount(activeAccount.name)}
+            title="删除当前账号"
+            className="ml-auto flex-shrink-0 rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-danger"
+          >
+            <Trash2 size={11} />
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <div className="mx-2 mt-2 flex items-start gap-2 rounded border border-rose-700/50 bg-rose-950/40 px-2.5 py-1.5 text-xs text-danger">
+          <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
+          <span className="min-w-0 break-words">{error}</span>
+        </div>
+      )}
+
+      {/* Body: list + reader */}
+      {open ? (
+        <Reader
+          message={open}
+          onBack={() => setOpen(null)}
+        />
+      ) : (
+        <>
+          {/* Folder + filter bar */}
+          <div className="flex flex-shrink-0 items-center gap-1.5 border-b border-border-subtle px-2 py-1">
+            <select
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+              className="rounded border border-border-default bg-bg-base px-1.5 py-0.5 text-xs text-fg-default focus:border-accent focus:outline-none"
+            >
+              {(folders.length > 0
+                ? folders
+                : [{ path: "INBOX", name: "INBOX" }]
+              ).map((f) => (
+                <option key={f.path} value={f.path}>
+                  {f.path}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => setUnreadOnly((v) => !v)}
+              className={
+                "rounded-full px-2 py-0.5 text-xs transition-colors " +
+                (unreadOnly
+                  ? "bg-accent/15 text-accent"
+                  : "text-fg-muted hover:bg-bg-hover")
+              }
+            >
+              未读
+            </button>
+            <span className="ml-auto text-xs text-fg-fainter">
+              {loadingMessages ? "…" : `${messages.length} 封`}
+            </span>
+          </div>
+
+          <div className="flex-1 overflow-y-auto">
+            {loadingMessages && messages.length === 0 && (
+              <div className="flex justify-center py-8">
+                <Loader2 className="h-4 w-4 animate-spin text-fg-muted" />
+              </div>
+            )}
+            {!loadingMessages && messages.length === 0 && (
+              <div className="py-10 text-center text-xs text-fg-fainter">
+                {t("list.empty")}
+              </div>
+            )}
+            {messages.map((m) => (
+              <button
+                key={m.uid}
+                onClick={() => void openMessage(m)}
+                className="flex w-full flex-col gap-0.5 border-b border-border-subtle/50 px-3 py-2 text-left transition-colors hover:bg-bg-hover"
+              >
+                <div className="flex items-baseline gap-2">
+                  {!m.seen && (
+                    <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-accent" />
+                  )}
+                  <span
+                    className={
+                      "min-w-0 flex-1 truncate text-xs " +
+                      (m.seen ? "text-fg-muted" : "font-medium text-fg-default")
+                    }
+                  >
+                    {m.subject}
+                  </span>
+                  <span className="flex-shrink-0 text-[10px] text-fg-fainter">
+                    {fmtDate(m.date)}
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-2 pl-3.5">
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-fg-fainter">
+                    {m.from}
+                  </span>
+                  <span className="flex-shrink-0 text-[10px] text-fg-fainter">
+                    {fmtBytes(m.size)}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      {loadingBody && (
+        <div className="absolute inset-0 flex items-center justify-center bg-bg-base/60">
+          <Loader2 className="h-5 w-5 animate-spin text-fg-muted" />
+        </div>
+      )}
+
+      {showForm && (
+        <AccountForm
+          onClose={() => setShowForm(false)}
+          onSaved={() => {
+            setShowForm(false);
+            void loadAccounts();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Header({
+  onAdd,
+  onRefresh,
+}: {
+  onAdd: () => void;
+  onRefresh: () => void;
+}) {
+  const t = usePluginT("mail");
+  return (
+    <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-1.5">
+      <Mail size={14} className="text-accent" />
+      <span className="flex-1 text-xs font-medium text-fg-default">邮箱</span>
+      <button
+        onClick={onRefresh}
+        title="刷新"
+        className="rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
+      >
+        <RefreshCw size={12} />
+      </button>
+      <button
+        onClick={onAdd}
+        title={t("panel.addAccount")}
+        className="rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
+      >
+        <Plus size={12} />
+      </button>
+    </div>
+  );
+}
+
+function Reader({
+  message,
+  onBack,
+}: {
+  message: Body;
+  onBack: () => void;
+}) {
+  const t = usePluginT("mail");
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-2 py-1">
+        <button
+          onClick={onBack}
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+        >
+          <ChevronLeft size={12} /> 返回
+        </button>
+      </div>
+      <div className="flex-shrink-0 border-b border-border-subtle px-3 py-2">
+        <div className="text-sm font-medium text-fg-default">
+          {message.subject}
+        </div>
+        <div className="mt-1 space-y-0.5 text-[11px] text-fg-fainter">
+          <div>From: {message.from}</div>
+          <div>To: {message.to}</div>
+          <div>{fmtDate(message.date)}</div>
+          {message.attachments.length > 0 && (
+            <div className="pt-1 text-fg-muted">
+              {t("reader.attachments")}：
+              {message.attachments
+                .map((a) => `${a.filename} (${fmtBytes(a.size)})`)
+                .join(", ")}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+        <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-fg-default">
+          {message.text || "(没有文本正文)"}
+        </pre>
+        {message.truncated && (
+          <div className="mt-2 rounded border border-amber-700/40 bg-amber-950/20 px-2 py-1 text-[11px] text-amber-200">
+            正文已截断（超过 30,000 字符）
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Account form ────────────────────────────────────────────────
+
+function AccountForm({
+  onClose,
+  onSaved,
+}: {
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const t = usePluginT("mail");
+  const [preset, setPreset] = useState("163qiye");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [authCode, setAuthCode] = useState("");
+  const [imapHost, setImapHost] = useState("imaphz.qiye.163.com");
+  const [imapPort, setImapPort] = useState("993");
+  const [smtpHost, setSmtpHost] = useState("smtphz.qiye.163.com");
+  const [smtpPort, setSmtpPort] = useState("465");
+  const [displayName, setDisplayName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  const applyPreset = (id: string) => {
+    setPreset(id);
+    const p = PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setImapHost(p.imapHost);
+    setImapPort(p.imapPort);
+    setSmtpHost(p.smtpHost);
+    setSmtpPort(p.smtpPort);
+  };
+
+  const canSave = name.trim() && email.trim() && authCode && imapHost.trim();
+
+  const save = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    setError(null);
+    setNote(null);
+    try {
+      const r = await fetch(`${API}/accounts`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account: {
+            name: name.trim(),
+            email: email.trim(),
+            authCode,
+            imapHost: imapHost.trim(),
+            imapPort: Number(imapPort) || 993,
+            ...(smtpHost.trim()
+              ? { smtpHost: smtpHost.trim(), smtpPort: Number(smtpPort) || 465 }
+              : {}),
+            ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+          },
+        }),
+      });
+      if (!r.ok) throw new Error(await readError(r));
+
+      // Verify immediately. A failure keeps the account (retyping the
+      // form is worse than a banner) but does not close the dialog.
+      const t = await fetch(`${API}/accounts/${encodeURIComponent(name.trim())}/test`, {
+        method: "POST",
+        credentials: "include",
+      })
+        .then((x) => (x.ok ? x.json() : null))
+        .catch(() => null);
+      if (t && t.ok === false) {
+        setError(`连接测试失败（${t.stage ?? "imap"}）：${t.error ?? ""}`);
+        setNote("账号已保存，修正后可重新测试。");
+        return;
+      }
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const field =
+    "w-full rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 text-sm text-fg-default placeholder:text-fg-fainter focus:border-accent focus:outline-none";
+
+  return (
+    <div className="absolute inset-0 z-30 flex flex-col bg-bg-base">
+      <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-1.5">
+        <span className="flex-1 text-xs font-medium text-fg-default">
+          添加邮箱账号
+        </span>
+        <button
+          onClick={onClose}
+          className="rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
+        >
+          <X size={13} />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3">
+        <div className="flex flex-col gap-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-fg-muted">服务商</label>
+            <select
+              value={preset}
+              onChange={(e) => applyPreset(e.target.value)}
+              className={field}
+            >
+              {PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-fg-muted">
+              账号名称（如 work / personal）
+            </label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="work"
+              className={field}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-fg-muted">邮箱地址</label>
+            <input
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className={field}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-fg-muted">
+              {t("form.authCode")}
+            </label>
+            <input
+              type="password"
+              value={authCode}
+              onChange={(e) => setAuthCode(e.target.value)}
+              autoComplete="off"
+              data-1p-ignore
+              className={field}
+            />
+            <p className="mt-1 text-[11px] text-fg-fainter">
+              {t("form.authCodeHint")}
+            </p>
+            <details className="mt-1">
+              <summary className="cursor-pointer text-[11px] text-accent hover:underline">
+                如何获取？
+              </summary>
+              <div className="mt-1.5 space-y-0.5 rounded border border-border-subtle bg-bg-raised/40 px-2.5 py-2 text-[11px] leading-relaxed text-fg-fainter">
+                <p className="font-medium text-fg-muted">163 / 126 企业邮箱</p>
+                <p>qiye.163.com → 设置 → 客户端设置 → POP3/SMTP/IMAP</p>
+                <p>开启服务 → 生成客户端授权码</p>
+                <p className="mt-1 font-medium text-fg-muted">QQ 邮箱</p>
+                <p>设置 → 账户 → POP3/IMAP 服务 → 生成授权码</p>
+              </div>
+            </details>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div className="col-span-2">
+              <label className="mb-1 block text-xs font-medium text-fg-muted">IMAP 服务器</label>
+              <input value={imapHost} onChange={(e) => setImapHost(e.target.value)} className={field} />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-fg-muted">端口</label>
+              <input value={imapPort} onChange={(e) => setImapPort(e.target.value)} className={field} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div className="col-span-2">
+              <label className="mb-1 block text-xs font-medium text-fg-muted">
+                SMTP 服务器（可选，用于发信）
+              </label>
+              <input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} className={field} />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-fg-muted">端口</label>
+              <input value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} className={field} />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-fg-muted">
+              显示名称（可选）
+            </label>
+            <input
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className={field}
+            />
+          </div>
+
+          {error && (
+            <div className="flex items-start gap-2 rounded border border-rose-700/50 bg-rose-950/40 px-2.5 py-1.5 text-xs text-danger">
+              <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
+              <span className="min-w-0 break-words">{error}</span>
+            </div>
+          )}
+          {note && (
+            <div className="rounded border border-amber-700/40 bg-amber-950/20 px-2.5 py-1.5 text-xs text-amber-200">
+              {note}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-shrink-0 justify-end gap-2 border-t border-border-subtle px-3 py-2">
+        <button
+          onClick={onClose}
+          className="rounded-md px-3 py-1.5 text-xs text-fg-muted ring-1 ring-inset ring-border-default hover:bg-bg-hover"
+        >
+          取消
+        </button>
+        <button
+          onClick={() => void save()}
+          disabled={!canSave || saving}
+          className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-fg-on-accent disabled:opacity-40"
+        >
+          {saving && <Loader2 size={11} className="animate-spin" />}
+          {saving ? t("form.saving") : t("form.save")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Plugin exports ──────────────────────────────────────────────
+
+const exports: PluginClientExports = {
+  components: { MailPanel },
+};
+
+export default exports;
