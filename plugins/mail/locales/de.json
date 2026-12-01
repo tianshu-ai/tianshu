@@ -61,5 +61,12 @@
   "reader.moving": "Wird verschoben…",
   "common.save": "Speichern",
   "common.cancel": "Abbrechen",
-  "common.create": "Erstellen"
+  "common.create": "Erstellen",
+  "err.needs_app_code": "Dieses Postfach benötigt einen Client-Autorisierungscode, nicht das Anmeldepasswort. Erzeugen Sie einen im Webmail und versuchen Sie es erneut.",
+  "err.bad_credentials": "Konto oder Autorisierungscode falsch. Bei 163 / QQ-Postfächern: den Client-Autorisierungscode verwenden, nicht das Anmeldepasswort.",
+  "err.dns_failure": "Serveradresse nicht auflösbar. Prüfen Sie die IMAP-/SMTP-Hostnamen.",
+  "err.timeout": "Zeitüberschreitung. Prüfen Sie die Ports (IMAP meist 993, SMTP 465).",
+  "err.tls_failure": "TLS-Handshake fehlgeschlagen. Prüfen Sie, ob der Server direktes SSL unterstützt.",
+  "err.build_error": "Nachricht konnte nicht erstellt werden.",
+  "err.account_missing_fields": "Dem Konto fehlen Pflichtfelder (E-Mail, Autorisierungscode oder IMAP-Server)."
 }

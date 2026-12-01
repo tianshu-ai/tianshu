@@ -58,20 +58,43 @@ function userIdOf(req: Request): string | null {
   return (req as unknown as { ctx?: { userId?: string } }).ctx?.userId ?? null;
 }
 
-/** Turn transport errors into something a user can act on. */
-function friendlyError(raw: string): string {
-  if (/REQCODE/i.test(raw)) {
-    return "该邮箱要求使用「客户端授权码」登录，不是邮箱登录密码。请在邮箱网页端设置中生成授权码后重试。";
-  }
+/**
+ * Classify a transport error into a stable code.
+ *
+ * The server returns the CODE, not a sentence. The panel already knows
+ * the user's locale and can render the matching message; the server
+ * would have to guess from `Accept-Language`, which the host does not
+ * set and which would mislead any non-browser caller. Codes also let a
+ * caller branch on the failure without string-matching prose.
+ */
+type MailErrorCode =
+  | "needs_app_code"
+  | "bad_credentials"
+  | "dns_failure"
+  | "timeout"
+  | "tls_failure"
+  | "build_error"
+  | "account_missing_fields"
+  | "unknown_error";
+
+function classifyError(raw: string): MailErrorCode {
+  if (/REQCODE/i.test(raw)) return "needs_app_code";
   if (/AUTHENTICATIONFAILED|Login failed|Invalid credentials|535/i.test(raw)) {
-    return "账号或授权码不正确。若是 163 / QQ 等邮箱，请确认填的是客户端授权码而不是登录密码。";
+    return "bad_credentials";
   }
-  if (/ENOTFOUND|EAI_AGAIN/i.test(raw)) {
-    return "无法解析服务器地址，请检查 IMAP / SMTP 主机名。";
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(raw)) return "dns_failure";
+  if (/ETIMEDOUT|timeout|Timeout/i.test(raw)) return "timeout";
+  if (/self.signed|CERT|SSL|TLS|certificate/i.test(raw)) return "tls_failure";
+  if (/is missing email|missing email|missing.*password/i.test(raw)) {
+    return "account_missing_fields";
   }
-  if (/ETIMEDOUT|timeout/i.test(raw)) {
-    return "连接超时，请检查端口（IMAP 通常 993，SMTP 465）。";
-  }
+  return "unknown_error";
+}
+
+/** Legacy helper kept so no call site silently loses the raw message:
+ *  it returns the ORIGINAL text, which the panel falls back to when
+ *  the code is `unknown_error`. */
+function friendlyError(raw: string): string {
   return raw;
 }
 
@@ -148,14 +171,14 @@ const plugin: PluginServerModule = {
         await imapFolders(account);
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.json({ ok: false, stage: "imap", error: friendlyError(raw), raw });
+        res.json({ ok: false, stage: "imap", code: classifyError(raw), error: raw });
         return;
       }
       if (account.smtpHost) {
         const smtp = await verifySmtp(account);
         if (!smtp.ok) {
           const raw = smtp.error ?? "unknown";
-          res.json({ ok: false, stage: "smtp", error: friendlyError(raw), raw });
+          res.json({ ok: false, stage: "smtp", code: classifyError(raw), error: raw });
           return;
         }
       }
@@ -180,7 +203,7 @@ const plugin: PluginServerModule = {
         res.json({ folders: await imapFolders(account) });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
       }
     };
 
@@ -205,7 +228,7 @@ const plugin: PluginServerModule = {
         res.json({ messages: rows });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
       }
     };
 
@@ -227,7 +250,7 @@ const plugin: PluginServerModule = {
         res.json({ message: body });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
       }
     };
 
@@ -251,7 +274,7 @@ const plugin: PluginServerModule = {
         res.json({ ok: true });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
       }
     };
 
@@ -290,7 +313,7 @@ const plugin: PluginServerModule = {
         res.json({ ok: true, movedTo: trash });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
       }
     };
 
@@ -309,7 +332,7 @@ const plugin: PluginServerModule = {
         res.json({ ok: true, path });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
       }
     };
 
@@ -374,7 +397,7 @@ const plugin: PluginServerModule = {
         res.json({ ok: true, movedTo: to });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        res.status(502).json({ error: "imap_failed", message: friendlyError(raw) });
+        res.status(502).json({ error: "imap_failed", code: classifyError(raw), message: raw });
       }
     };
 
@@ -419,7 +442,8 @@ const plugin: PluginServerModule = {
       if (!result.ok) {
         res.status(502).json({
           error: "send_failed",
-          message: friendlyError(result.error ?? "unknown"),
+          message: result.error ?? "unknown",
+          code: classifyError(result.error ?? ""),
           raw: result.error,
         });
         return;

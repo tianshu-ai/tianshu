@@ -61,5 +61,12 @@
   "reader.moving": "移动中…",
   "common.save": "保存",
   "common.cancel": "取消",
-  "common.create": "创建"
+  "common.create": "创建",
+  "err.needs_app_code": "该邮箱要求使用「客户端授权码」登录，不是邮箱登录密码。请在邮箱网页端设置中生成授权码后重试。",
+  "err.bad_credentials": "账号或授权码不正确。若是 163 / QQ 等邮箱，请确认填的是客户端授权码而不是登录密码。",
+  "err.dns_failure": "无法解析服务器地址，请检查 IMAP / SMTP 主机名。",
+  "err.timeout": "连接超时，请检查端口（IMAP 通常 993，SMTP 465）。",
+  "err.tls_failure": "TLS 握手失败，请确认该服务器支持 SSL 直连。",
+  "err.build_error": "邮件内容构建失败。",
+  "err.account_missing_fields": "账号缺少必填字段（邮箱地址、授权码或 IMAP 服务器）。"
 }

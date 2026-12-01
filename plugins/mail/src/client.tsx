@@ -108,11 +108,27 @@ function fmtBytes(n: number): string {
 }
 
 /** Errors carry a user-facing `message`; fall back to `error` code. */
-async function readError(r: Response): Promise<string> {
+/**
+ * Turn an error response into a message in the caller's language.
+ *
+ * The server classifies failures into stable codes (`needs_app_code`,
+ * `bad_credentials`, …) and returns the raw transport text alongside.
+ * The panel maps the code through i18n and falls back to the raw text
+ * only when the code is unknown — so a new provider-specific failure
+ * still surfaces something instead of an empty string, and a known one
+ * reads in the user's language rather than the server's.
+ */
+async function readError(r: Response, t: (k: string) => string): Promise<string> {
   const body = (await r.json().catch(() => ({}))) as {
     message?: string;
     error?: string;
+    code?: string;
   };
+  if (body.code) {
+    const key = `err.${body.code}`;
+    const translated = t(key);
+    if (translated !== key) return translated;
+  }
   return body.message || body.error || `HTTP ${r.status}`;
 }
 
@@ -141,7 +157,7 @@ function MailPanel(_props: PanelProps) {
     setError(null);
     try {
       const r = await fetch(`${API}/accounts`, { credentials: "include" });
-      if (!r.ok) throw new Error(await readError(r));
+      if (!r.ok) throw new Error(await readError(r, t));
       const body = (await r.json()) as { accounts: Account[] };
       setAccounts(body.accounts ?? []);
       setActive((cur) =>
@@ -168,7 +184,7 @@ function MailPanel(_props: PanelProps) {
         `${API}/folders?account=${encodeURIComponent(account)}`,
         { credentials: "include" },
       );
-      if (!r.ok) throw new Error(await readError(r));
+      if (!r.ok) throw new Error(await readError(r, t));
       const body = (await r.json()) as { folders: FolderInfo[] };
       setFolders(body.folders ?? []);
     } catch {
@@ -190,7 +206,7 @@ function MailPanel(_props: PanelProps) {
         const qs = new URLSearchParams({ account, folder: f, limit: "50" });
         if (unread) qs.set("unread", "1");
         const r = await fetch(`${API}/messages?${qs}`, { credentials: "include" });
-        if (!r.ok) throw new Error(await readError(r));
+        if (!r.ok) throw new Error(await readError(r, t));
         const body = (await r.json()) as { messages: Summary[] };
         setMessages(body.messages ?? []);
       } catch (err) {
@@ -240,7 +256,7 @@ function MailPanel(_props: PanelProps) {
         const r = await fetch(`${API}/messages/${encodeURIComponent(m.uid)}?${qs}`, {
           credentials: "include",
         });
-        if (!r.ok) throw new Error(await readError(r));
+        if (!r.ok) throw new Error(await readError(r, t));
         const body = (await r.json()) as { message: Body };
         setOpen(body.message);
         // Mark read, then refetch so the list reflects the SERVER's
@@ -261,7 +277,7 @@ function MailPanel(_props: PanelProps) {
             if (!mr.ok) {
               console.warn(
                 `[mail] marking ${m.uid} as read failed:`,
-                await readError(mr),
+                await readError(mr, t),
               );
             }
           } catch (e) {
@@ -577,7 +593,7 @@ function Reader({
           body: JSON.stringify({ to }),
         },
       );
-      if (!r.ok) throw new Error(await readError(r));
+      if (!r.ok) throw new Error(await readError(r, t));
       onMoved();
     } catch (err) {
       setMoveError(err instanceof Error ? err.message : String(err));
@@ -710,7 +726,7 @@ function FolderManager({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ account, ...body }),
       });
-      if (!r.ok) throw new Error(await readError(r));
+      if (!r.ok) throw new Error(await readError(r, t));
       onChanged();
       return true;
     } catch (err) {
@@ -928,18 +944,18 @@ function AccountForm({
           },
         }),
       });
-      if (!r.ok) throw new Error(await readError(r));
+      if (!r.ok) throw new Error(await readError(r, t));
 
       // Verify immediately. A failure keeps the account (retyping the
       // form is worse than a banner) but does not close the dialog.
-      const t = await fetch(`${API}/accounts/${encodeURIComponent(name.trim())}/test`, {
+      const probe = await fetch(`${API}/accounts/${encodeURIComponent(name.trim())}/test`, {
         method: "POST",
         credentials: "include",
       })
         .then((x) => (x.ok ? x.json() : null))
         .catch(() => null);
-      if (t && t.ok === false) {
-        setError(`连接测试失败（${t.stage ?? "imap"}）：${t.error ?? ""}`);
+      if (probe && probe.ok === false) {
+        setError(`连接测试失败（${probe.stage ?? "imap"}）：${probe.error ?? ""}`);
         setNote("账号已保存，修正后可重新测试。");
         return;
       }

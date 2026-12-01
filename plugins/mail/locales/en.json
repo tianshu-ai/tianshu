@@ -61,5 +61,12 @@
   "reader.moving": "Moving…",
   "common.save": "Save",
   "common.cancel": "Cancel",
-  "common.create": "Create"
+  "common.create": "Create",
+  "err.needs_app_code": "This mailbox requires a client authorization code, not the login password. Generate one in the webmail settings and try again.",
+  "err.bad_credentials": "Wrong account or authorization code. For 163 / QQ mailboxes, make sure you used the client authorization code rather than the login password.",
+  "err.dns_failure": "Could not resolve the server address. Check the IMAP / SMTP hostnames.",
+  "err.timeout": "Connection timed out. Check the ports (IMAP is usually 993, SMTP 465).",
+  "err.tls_failure": "TLS handshake failed. Confirm the server supports direct SSL.",
+  "err.build_error": "Could not build the message.",
+  "err.account_missing_fields": "The account is missing required fields (email, authorization code, or IMAP server)."
 }
