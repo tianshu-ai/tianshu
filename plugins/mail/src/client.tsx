@@ -268,7 +268,7 @@ function MailPanel(_props: PanelProps) {
 
   if (accounts.length === 0) {
     return (
-      <div className="flex h-full flex-col">
+      <div className="relative flex h-full flex-col">
         <Header
           onAdd={() => setShowForm(true)}
           onRefresh={() => void loadAccounts()}
@@ -300,7 +300,7 @@ function MailPanel(_props: PanelProps) {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="relative flex h-full flex-col">
       <Header onAdd={() => setShowForm(true)} onRefresh={refresh} />
 
       {/* Account tabs */}
