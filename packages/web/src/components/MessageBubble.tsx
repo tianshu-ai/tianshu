@@ -99,7 +99,17 @@ function deriveEventType(e: { kind: string; source?: string }): SystemEvent["typ
 }
 
 /** A2A inbound message card — mirrors send_message card but teal-accented. */
-function A2aMessageCard({ sender, text }: { sender: string; text: string }) {
+function A2aMessageCard({
+  sender,
+  text,
+  topic,
+  topicClosed,
+}: {
+  sender: string;
+  text: string;
+  topic?: string;
+  topicClosed?: boolean;
+}) {
   const { MarkdownBlock } = useUiPrimitives();
   return (
     <div className="my-1 w-fit max-w-[90%] rounded-lg border border-border-subtle overflow-hidden border-l-[3px] border-l-accent">
@@ -109,6 +119,14 @@ function A2aMessageCard({ sender, text }: { sender: string; text: string }) {
         <span className="text-[11px] font-medium text-accent">
           {sender}
         </span>
+        {topic && (
+          <span
+            className="ml-auto min-w-0 max-w-[55%] truncate text-[10px] text-fg-fainter"
+            title={topic}
+          >
+            {topicClosed ? `· 已结束 · ${topic}` : `主题：${topic}`}
+          </span>
+        )}
       </div>
       {/* Body */}
       <div className="px-3 py-2 text-[13px] leading-[1.5] text-fg-default bg-accent-faint prose prose-sm max-w-none dark:prose-invert prose-p:my-1 prose-li:my-0.5 prose-ol:my-1 prose-ul:my-1">
@@ -212,7 +230,13 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
     return (
       <>
         {a2aEvents.map((e, i) => (
-          <A2aMessageCard key={`a2a-${i}`} sender={String(e.meta?.sender || "Remote Agent")} text={stripSystemPrefix(e.text)} />
+          <A2aMessageCard
+            key={`a2a-${i}`}
+            sender={String(e.meta?.sender || "Remote Agent")}
+            text={stripSystemPrefix(e.text)}
+            topic={typeof e.meta?.topic === "string" ? e.meta.topic : undefined}
+            topicClosed={e.meta?.topicClosed === true}
+          />
         ))}
       </>
     );
@@ -231,7 +255,13 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
         {hasA2a && (
           <div className="flex flex-col gap-2">
             {a2aEvents.map((e, i) => (
-              <A2aMessageCard key={`a2a-${i}`} sender={String(e.meta?.sender || "Remote Agent")} text={stripSystemPrefix(e.text)} />
+              <A2aMessageCard
+            key={`a2a-${i}`}
+            sender={String(e.meta?.sender || "Remote Agent")}
+            text={stripSystemPrefix(e.text)}
+            topic={typeof e.meta?.topic === "string" ? e.meta.topic : undefined}
+            topicClosed={e.meta?.topicClosed === true}
+          />
             ))}
           </div>
         )}

@@ -229,7 +229,20 @@ const plugin: PluginServerModule = {
         void inbox.enqueue(row.id, {
           kind: "a2a_message",
           text,
-          meta: { sender, from: "a2a" },
+          meta: {
+            sender,
+            from: "a2a",
+            // Topic rides along so the chat card can show which
+            // conversation a message belongs to — without it the UI has
+            // no way to tell a new subject from a continuation.
+            ...(topic
+              ? {
+                  topicId: topic.id,
+                  topic: topic.text,
+                  ...(topic.closed ? { topicClosed: true } : {}),
+                }
+              : {}),
+          },
         });
       } catch { /* best-effort */ }
     };
