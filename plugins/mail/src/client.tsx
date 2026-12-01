@@ -21,6 +21,7 @@ import {
   ChevronLeft,
   Loader2,
   Mail,
+  Paperclip,
   Pencil,
   Plus,
   RefreshCw,
@@ -51,9 +52,17 @@ interface Summary {
   date: string | null;
   size: number;
   seen: boolean;
+  /** Attachment count when the envelope reported one. Mail clients
+   *  show a paperclip in the row rather than making the user open the
+   *  message to find out. */
+  attachments?: number;
 }
 
-interface Body extends Summary {
+/** Full message: envelope fields plus the body and the attachment
+ *  LIST. `Body` deliberately does not extend `Summary` — `Summary`
+ *  carries an attachment COUNT for the list row, `Body` carries the
+ *  attachments themselves, and one name cannot be both. */
+interface Body extends Omit<Summary, "attachments"> {
   text: string;
   html?: string;
   attachments: Array<{ filename: string; size: number; contentType: string }>;
@@ -99,6 +108,27 @@ function fmtDate(iso: string | null): string {
   return sameDay
     ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
     : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * Render a From header for the list column.
+ *
+ * Envelopes arrive as "Display Name <addr@host>" or a bare address.
+ * The list has ~38% of the row for this, so prefer the display name
+ * and fall back to the local part — a full address there truncates to
+ * the same three letters for every send from one domain.
+ */
+function displaySender(from: string): string {
+  if (!from) return "(unknown)";
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>/.exec(from);
+  if (m) {
+    const name = (m[1] ?? "").trim();
+    if (name) return name;
+    return (m[2] ?? "").split("@")[0] ?? from;
+  }
+  const bare = from.trim();
+  if (bare.includes("@")) return bare.split("@")[0]!;
+  return bare;
 }
 
 function fmtBytes(n: number): string {
@@ -464,38 +494,74 @@ function MailPanel(_props: PanelProps) {
                 {t("list.empty")}
               </div>
             )}
-            {messages.map((m) => (
-              <button
-                key={m.uid}
-                onClick={() => void openMessage(m)}
-                className="flex w-full flex-col gap-0.5 border-b border-border-subtle/50 px-3 py-2 text-left transition-colors hover:bg-bg-hover"
-              >
-                <div className="flex items-baseline gap-2">
-                  {!m.seen && (
-                    <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-accent" />
-                  )}
+            {messages.map((m) => {
+              const sender = displaySender(m.from);
+              return (
+                <button
+                  key={m.uid}
+                  onClick={() => void openMessage(m)}
+                  className={
+                    "flex w-full items-start gap-2 border-b border-border-subtle/40 px-3 py-2 text-left transition-colors hover:bg-bg-hover " +
+                    (m.seen ? "" : "bg-accent/[0.04]")
+                  }
+                >
+                  {/* Unread rail: Outlook marks the row rather than
+                      prepending a bullet, which shifts the text. */}
                   <span
+                    aria-hidden
                     className={
-                      "min-w-0 flex-1 truncate text-xs " +
-                      (m.seen ? "text-fg-muted" : "font-medium text-fg-default")
+                      "mt-1 h-1.5 w-1.5 flex-shrink-0 rounded-full " +
+                      (m.seen ? "bg-transparent" : "bg-accent")
                     }
-                  >
-                    {m.subject}
-                  </span>
-                  <span className="flex-shrink-0 text-[10px] text-fg-fainter">
-                    {fmtDate(m.date)}
-                  </span>
-                </div>
-                <div className="flex items-baseline gap-2 pl-3.5">
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-fg-fainter">
-                    {m.from}
-                  </span>
-                  <span className="flex-shrink-0 text-[10px] text-fg-fainter">
-                    {fmtBytes(m.size)}
-                  </span>
-                </div>
-              </button>
-            ))}
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div className="flex items-baseline gap-2">
+                      {/* Sender leads, subject follows — the order a
+                          mail client actually scans in. */}
+                      <span
+                        className={
+                          "w-[38%] flex-shrink-0 truncate text-xs " +
+                          (m.seen
+                            ? "text-fg-muted"
+                            : "font-semibold text-fg-default")
+                        }
+                        title={m.from}
+                      >
+                        {sender}
+                      </span>
+                      <span
+                        className={
+                          "min-w-0 flex-1 truncate text-xs " +
+                          (m.seen
+                            ? "text-fg-muted"
+                            : "font-medium text-fg-default")
+                        }
+                        title={m.subject}
+                      >
+                        {m.subject}
+                      </span>
+                      <span className="flex-shrink-0 text-[10px] tabular-nums text-fg-fainter">
+                        {fmtDate(m.date)}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline gap-2 pl-0">
+                      {m.attachments && m.attachments > 0 ? (
+                        <span className="flex-shrink-0 text-[10px] text-fg-fainter">
+                          <Paperclip size={9} className="mr-0.5 inline" />
+                          {m.attachments}
+                        </span>
+                      ) : null}
+                      <span className="min-w-0 flex-1 truncate text-[11px] text-fg-fainter">
+                        {m.to ? `→ ${m.to}` : ""}
+                      </span>
+                      <span className="flex-shrink-0 text-[10px] tabular-nums text-fg-fainter">
+                        {fmtBytes(m.size)}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </>
       )}

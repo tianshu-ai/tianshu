@@ -30,6 +30,10 @@ export interface MailSummary {
   date: string | null;
   size: number;
   seen: boolean;
+  /** Attachment count derived from BODYSTRUCTURE. Mail clients show a
+   *  paperclip in the row rather than making the user open the message
+   *  to find out. */
+  attachments?: number;
 }
 
 export interface MailAttachment {
@@ -44,7 +48,10 @@ export interface MailAttachment {
   content: Buffer;
 }
 
-export interface MailBody extends MailSummary {
+/** `MailBody` deliberately does not extend `MailSummary`:
+ *  `MailSummary.attachments` is a COUNT for the list row, while a body
+ *  carries the attachments themselves. One name cannot be both. */
+export interface MailBody extends Omit<MailSummary, "attachments"> {
   text: string;
   html?: string;
   attachments: MailAttachment[];
@@ -96,6 +103,42 @@ async function withImap<T>(
  * send an INTERNALDATE or an RFC 822 date string. Narrowing here just
  * moves that incompatibility into every caller.
  */
+/**
+ * Count attachments in a BODYSTRUCTURE tree.
+ *
+ * A message is a tree of parts; anything with a filename or an
+ * `attachment` disposition is one. Inline parts referenced by cid:
+ * (signature logos, embedded images) are NOT counted — they are part of
+ * the body, and counting them would show a paperclip on mail that has
+ * nothing to open.
+ *
+ * Recursion is required: an attachment inside multipart/mixed inside
+ * multipart/alternative is still an attachment, and a flat scan of the
+ * top level misses it.
+ */
+function countAttachments(node: unknown): number {
+  if (!node || typeof node !== "object") return 0;
+  const n = node as {
+    disposition?: string;
+    dispositionParameters?: { filename?: string };
+    parameters?: { name?: string };
+    childNodes?: unknown[];
+  };
+
+  let count = 0;
+  const filename = n.dispositionParameters?.filename ?? n.parameters?.name;
+  const disposition = (n.disposition ?? "").toLowerCase();
+  if (filename || disposition === "attachment") {
+    // Inline parts are body content, not attachments.
+    if (disposition !== "inline") count++;
+  }
+
+  if (Array.isArray(n.childNodes)) {
+    for (const child of n.childNodes) count += countAttachments(child);
+  }
+  return count;
+}
+
 function toSummary(
   msg: {
     uid: number;
@@ -108,6 +151,7 @@ function toSummary(
       from?: Array<{ address?: string; name?: string }>;
       to?: Array<{ address?: string; name?: string }>;
     };
+    bodyStructure?: unknown;
   },
   folder: string,
 ): MailSummary {
@@ -136,6 +180,9 @@ function toSummary(
     date,
     size: msg.size ?? 0,
     seen: msg.flags?.has("\\Seen") ?? false,
+    ...(msg.bodyStructure !== undefined
+      ? { attachments: countAttachments(msg.bodyStructure) }
+      : {}),
   };
 }
 
@@ -275,7 +322,10 @@ export async function listMessages(
       const out: MailSummary[] = [];
       for await (const msg of c.fetch(
         want,
-        { envelope: true, flags: true, size: true },
+        // bodyStructure rides along in the same FETCH; asking for it
+        // separately would double the round trips for a number the
+        // list row shows next to each subject.
+        { envelope: true, flags: true, size: true, bodyStructure: true },
         { uid: true },
       )) {
         out.push(toSummary(msg, folder));
