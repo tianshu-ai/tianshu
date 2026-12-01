@@ -210,20 +210,31 @@ function MailPanel(_props: PanelProps) {
         if (!r.ok) throw new Error(await readError(r));
         const body = (await r.json()) as { message: Body };
         setOpen(body.message);
-        // Mark read in the background; a failure is not worth a banner.
+        // Mark read, then refetch so the list reflects the SERVER's
+        // state rather than a guess. Optimistically flipping the local
+        // row used to hide a 404 on this route: the row looked read
+        // until the next reload pulled the real (still unread) flags.
         if (!m.seen) {
-          void fetch(
-            `${API}/messages/${encodeURIComponent(m.uid)}/seen?${qs}`,
-            {
-              method: "POST",
-              credentials: "include",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ seen: true }),
-            },
-          ).catch(() => null);
-          setMessages((cur) =>
-            cur.map((x) => (x.uid === m.uid ? { ...x, seen: true } : x)),
-          );
+          try {
+            const mr = await fetch(
+              `${API}/messages/${encodeURIComponent(m.uid)}/seen?${qs}`,
+              {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ seen: true }),
+              },
+            );
+            if (!mr.ok) {
+              console.warn(
+                `[mail] marking ${m.uid} as read failed:`,
+                await readError(mr),
+              );
+            }
+          } catch (e) {
+            console.warn(`[mail] marking ${m.uid} as read failed`, e);
+          }
+          void loadMessages(active, m.folder, unreadOnly);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -231,7 +242,7 @@ function MailPanel(_props: PanelProps) {
         setLoadingBody(false);
       }
     },
-    [active],
+    [active, folder, unreadOnly, loadMessages],
   );
 
   const removeAccount = useCallback(

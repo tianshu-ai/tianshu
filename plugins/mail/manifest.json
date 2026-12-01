@@ -7,7 +7,9 @@
   "category": "communication",
   "author": "tianshu-ai",
   "license": "Apache-2.0",
-  "permissions": ["network.external"],
+  "permissions": [
+    "network.external"
+  ],
   "client": {
     "entry": "@tianshu-builtin/plugin-mail/client"
   },
@@ -22,9 +24,27 @@
       }
     ],
     "tools": [
-      { "id": "mail_list", "module": "MailListTool", "since": "0.1.0", "tier": "ondemand", "group": "mail" },
-      { "id": "mail_read", "module": "MailReadTool", "since": "0.1.0", "tier": "ondemand", "group": "mail" },
-      { "id": "mail_send", "module": "MailSendTool", "since": "0.1.0", "tier": "ondemand", "group": "mail" }
+      {
+        "id": "mail_list",
+        "module": "MailListTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
+      },
+      {
+        "id": "mail_read",
+        "module": "MailReadTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
+      },
+      {
+        "id": "mail_send",
+        "module": "MailSendTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "mail"
+      }
     ],
     "topBarButtons": [
       {
@@ -43,14 +63,51 @@
       }
     ],
     "apiRoutes": [
-      { "method": "GET", "path": "/accounts", "handler": "listAccounts" },
-      { "method": "POST", "path": "/accounts", "handler": "saveAccount" },
-      { "method": "DELETE", "path": "/accounts/:name", "handler": "deleteAccount" },
-      { "method": "POST", "path": "/accounts/:name/test", "handler": "testAccount" },
-      { "method": "GET", "path": "/folders", "handler": "listFolders" },
-      { "method": "GET", "path": "/messages", "handler": "listMessages" },
-      { "method": "GET", "path": "/messages/:uid", "handler": "readMessage" },
-      { "method": "POST", "path": "/send", "handler": "sendMessage" }
+      {
+        "method": "GET",
+        "path": "/accounts",
+        "handler": "listAccounts"
+      },
+      {
+        "method": "POST",
+        "path": "/accounts",
+        "handler": "saveAccount"
+      },
+      {
+        "method": "DELETE",
+        "path": "/accounts/:name",
+        "handler": "deleteAccount"
+      },
+      {
+        "method": "POST",
+        "path": "/accounts/:name/test",
+        "handler": "testAccount"
+      },
+      {
+        "method": "GET",
+        "path": "/folders",
+        "handler": "listFolders"
+      },
+      {
+        "method": "GET",
+        "path": "/messages",
+        "handler": "listMessages"
+      },
+      {
+        "method": "GET",
+        "path": "/messages/:uid",
+        "handler": "readMessage"
+      },
+      {
+        "method": "POST",
+        "path": "/messages/:uid/seen",
+        "handler": "markSeen"
+      },
+      {
+        "method": "POST",
+        "path": "/send",
+        "handler": "sendMessage"
+      }
     ]
   }
 }
