@@ -640,11 +640,11 @@ function Reader({
           {moveError}
         </div>
       )}
+      {/* Subject is already the Modal's title — repeating it here put
+          the same line on screen twice. Only the addressing rows belong
+          in the body header. */}
       <div className="flex-shrink-0 border-b border-border-subtle px-3 py-2">
-        <div className="text-sm font-medium text-fg-default">
-          {message.subject}
-        </div>
-        <div className="mt-1 space-y-0.5 text-[11px] text-fg-fainter">
+        <div className="space-y-0.5 text-[11px] text-fg-fainter">
           <div>From: {message.from}</div>
           <div>To: {message.to}</div>
           <div>{fmtDate(message.date)}</div>
