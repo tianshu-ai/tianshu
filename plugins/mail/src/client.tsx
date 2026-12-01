@@ -548,17 +548,14 @@ function MailPanel(_props: PanelProps) {
                   onClick={() => void openMessage(m)}
                   className={
                     "flex w-full items-start gap-2 border-b border-border-subtle/40 px-3 py-2 text-left transition-colors hover:bg-bg-hover " +
-                    // Zebra striping on a theme token, not a literal
-                    // grey: `bg-bg-raised` is a translucent tint in all
-                    // three themes (dark / light / classical) and picks
-                    // up the body texture behind it. An unread row
-                    // keeps its own accent tint so "unread" still reads
-                    // differently from "even row".
-                    (!m.seen
-                      ? "bg-accent/[0.06] "
-                      : idx % 2 === 1
-                        ? "bg-bg-raised "
-                        : "")
+                    // Zebra striping driven by `--color-fg-default` at a
+                    // low alpha rather than a literal grey or
+                    // `bg-bg-raised`. The token flips with the theme
+                    // (frost white in dark, slate ink in light, black in
+                    // classical), so one rule gives a correct contrast
+                    // in all three — `bg-bg-raised` was too close to the
+                    // body colour to see at all.
+                    (idx % 2 === 1 ? "bg-fg-default/[0.045] " : "")
                   }
                 >
                   {/* Unread rail: Outlook marks the row rather than
