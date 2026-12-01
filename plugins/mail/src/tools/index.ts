@@ -93,34 +93,32 @@ function explainError(err: unknown): string {
 }
 
 /**
- * Persist a message's attachments into the user's workspace and
- * collect inline images the vision model can actually see.
+ * Write a message's attachments to a predictable scratch directory and
+ * report their paths.
  *
- * Why both: an attachment's *content* is the whole point of having it,
- * but a chat model has no way to receive a Buffer. Two delivery forms
- * cover the real cases —
+ * Nothing is inlined into the tool result. A 2 MB photo is ~2.7M
+ * characters of base64, so inlining turns "read one email" into
+ * "consume the whole turn budget" — and it forces every attachment
+ * into the context whether or not the model needs it. Paths cost a line
+ * each, and the model already has `read_file`, which returns images as
+ * base64 when it actually wants to look at one.
  *
- *   - images are returned inline (base64) so a vision-capable model
- *     sees them in this turn, exactly like a pasted screenshot;
- *   - everything is also written under `workspace/mail/<account>/<uid>/`
- *     and referenced by path, so the model can `read_file` it, hand it
- *     to a tool, or the user can open it.
+ *   <userHome>/tmp/mail/<account>/<uid>/
+ *     01_<filename>
+ *     02_<filename>
+ *     manifest.json
  *
- * Inline images are capped: a message with 20 photos would otherwise
- * push megabytes into the context in one shot.
+ * The numeric prefix makes ordering stable regardless of what the
+ * sender named things, and the manifest lets a later turn recover the
+ * mapping without re-reading the message.
  */
-const MAX_INLINE_IMAGES = 5;
-const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
-
 interface SavedAttachment {
   filename: string;
   size: number;
   contentType: string;
-  /** Workspace-relative path, e.g. "mail/work/1796030451/report.pdf". */
+  /** Workspace-relative path, e.g. "tmp/mail/work/1796030451/01_a.pdf". */
   path: string;
   cid?: string;
-  /** True when the bytes were also handed to the model inline. */
-  inline?: boolean;
 }
 
 function safeFilename(name: string, fallbackIdx: number): string {
@@ -132,57 +130,156 @@ function safeFilename(name: string, fallbackIdx: number): string {
 }
 
 function persistAttachments(
-  msg: { uid: string; attachments: Array<{ filename: string; size: number; contentType: string; cid?: string; content: Buffer }> },
+  msg: {
+    uid: string;
+    subject: string;
+    from: string;
+    date: string | null;
+    attachments: Array<{
+      filename: string;
+      size: number;
+      contentType: string;
+      cid?: string;
+      content: Buffer;
+    }>;
+  },
   opts: { userHomeDir?: string; accountName: string },
-): { saved: SavedAttachment[]; images: Array<{ base64: string; mimeType: string }>; note?: string } {
+): { saved: SavedAttachment[]; dir?: string; note?: string } {
   const saved: SavedAttachment[] = [];
-  const images: Array<{ base64: string; mimeType: string }> = [];
   if (!opts.userHomeDir || msg.attachments.length === 0) {
-    return { saved, images };
+    return { saved };
   }
 
-  const dir = path.join(opts.userHomeDir, "mail", opts.accountName, msg.uid);
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-  } catch (e) {
-    return {
-      saved,
-      images,
-      note: `could not create ${dir}: ${e instanceof Error ? e.message : String(e)}`,
-    };
-  }
+  const dir = path.join(
+    opts.userHomeDir,
+    "tmp",
+    "mail",
+    opts.accountName,
+    msg.uid,
+  );
 
+  const manifest: Array<Record<string, unknown>> = [];
   msg.attachments.forEach((att, i) => {
-    const name = safeFilename(att.filename, i);
+    const seq = String(i + 1).padStart(2, "0");
+    const name = `${seq}_${safeFilename(att.filename, i)}`;
     const abs = path.join(dir, name);
+    const rel = path.relative(opts.userHomeDir!, abs).split(path.sep).join("/");
     try {
+      // Re-create the directory per file rather than once up front:
+      // the scratch tree may have been swept between the previous read
+      // and this one, and a single mkdir at the top would have made
+      // every later write fail with ENOENT.
+      fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(abs, att.content);
-      saved.push({
-        filename: name,
-        size: att.size,
-        contentType: att.contentType,
-        path: path.relative(opts.userHomeDir!, abs).split(path.sep).join("/"),
-        ...(att.cid ? { cid: att.cid } : {}),
+    } catch (e) {
+      manifest.push({
+        filename: att.filename,
+        error: e instanceof Error ? e.message : String(e),
       });
-    } catch {
       return;
     }
-
-    if (
-      images.length < MAX_INLINE_IMAGES &&
-      att.contentType.startsWith("image/") &&
-      att.content.length > 0 &&
-      att.content.length <= MAX_INLINE_IMAGE_BYTES
-    ) {
-      images.push({
-        base64: att.content.toString("base64"),
-        mimeType: att.contentType,
-      });
-      saved[saved.length - 1]!.inline = true;
-    }
+    saved.push({
+      filename: name,
+      size: att.size,
+      contentType: att.contentType,
+      path: rel,
+      ...(att.cid ? { cid: att.cid } : {}),
+    });
+    manifest.push({
+      filename: name,
+      originalName: att.filename,
+      size: att.size,
+      contentType: att.contentType,
+      path: rel,
+      ...(att.cid ? { cid: att.cid } : {}),
+    });
   });
 
-  return { saved, images };
+  try {
+    fs.writeFileSync(
+      path.join(dir, "manifest.json"),
+      JSON.stringify(
+        {
+          account: opts.accountName,
+          uid: msg.uid,
+          subject: msg.subject,
+          from: msg.from,
+          date: msg.date,
+          attachments: manifest,
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+  } catch {
+    /* the files are what matter; a missing index is recoverable */
+  }
+
+  return {
+    saved,
+    dir: path.relative(opts.userHomeDir, dir).split(path.sep).join("/"),
+  };
+}
+
+/**
+ * Read the manifest written by a previous `persistAttachments` call.
+ *
+ * The scratch tree is not durable: `tmp/` may be swept between turns,
+ * and the agent may hold a path from an earlier turn that no longer
+ * exists. Checking here lets a stale path become a re-download instead
+ * of an ENOENT the caller has to interpret.
+ */
+interface ManifestEntry {
+  filename: string;
+  originalName?: string;
+  size: number;
+  contentType: string;
+  path: string;
+  cid?: string;
+}
+
+function readManifest(
+  userHomeDir: string | undefined,
+  accountName: string,
+  uid: string,
+): ManifestEntry[] | null {
+  if (!userHomeDir) return null;
+  const file = path.join(
+    userHomeDir,
+    "tmp",
+    "mail",
+    accountName,
+    uid,
+    "manifest.json",
+  );
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    const parsed = JSON.parse(raw) as { attachments?: ManifestEntry[] };
+    const list = parsed.attachments;
+    if (!Array.isArray(list)) return null;
+    return list.filter(
+      (a): a is ManifestEntry =>
+        !!a && typeof a.path === "string" && typeof a.filename === "string",
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** True when every file the manifest names is still on disk. */
+function attachmentsOnDisk(
+  userHomeDir: string | undefined,
+  entries: ManifestEntry[],
+): boolean {
+  if (!userHomeDir || entries.length === 0) return false;
+  return entries.every((e) => {
+    try {
+      return fs.statSync(path.join(userHomeDir, e.path)).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
 // ── mail_list ───────────────────────────────────────────────────
@@ -343,22 +440,41 @@ name, size and type; their contents are not returned.`,
         // once the bytes are reachable by path; an image additionally
         // needs to arrive as content or the model can only describe
         // that it exists.
-        const persisted = persistAttachments(msg, {
-          userHomeDir: ctx?.userHomeDir,
-          accountName: picked.account.name,
-        });
-        if (persisted.saved.length > 0) {
+        // Attachments are cached under tmp/ and reused when still
+        // present: re-reading a message the agent already opened should
+        // not re-download megabytes, but a swept scratch dir must not
+        // hand back paths that no longer resolve. Check the manifest,
+        // and re-persist when it is missing or a file is gone.
+        const existing = msg.attachments.length
+          ? readManifest(ctx?.userHomeDir, picked.account.name, msg.uid)
+          : null;
+        let saved = existing ?? [];
+        let dirRel: string | undefined;
+        let note: string | undefined;
+        if (msg.attachments.length > 0) {
+          if (existing && attachmentsOnDisk(ctx?.userHomeDir, existing)) {
+            dirRel = path
+              .join("tmp", "mail", picked.account.name, msg.uid)
+              .split(path.sep)
+              .join("/");
+          } else {
+            const persisted = persistAttachments(msg, {
+              userHomeDir: ctx?.userHomeDir,
+              accountName: picked.account.name,
+            });
+            saved = persisted.saved;
+            dirRel = persisted.dir;
+            note = persisted.note;
+          }
+        }
+        if (saved.length > 0) {
           head.push("");
-          head.push(`Attachments (${persisted.saved.length}):`);
-          for (const a of persisted.saved) {
-            head.push(
-              `  - ${a.filename}  ${fmtBytes(a.size)}  ${a.contentType}` +
-                (a.inline ? "  [shown inline]" : "") +
-                `\n    path: ${a.path}`,
-            );
+          head.push(`Attachments (${saved.length}) in ${dirRel}:`);
+          for (const a of saved) {
+            head.push(`  - ${a.filename}  ${fmtBytes(a.size)}  ${a.contentType}`);
           }
           head.push(
-            "Files are saved under the workspace path shown; use read_file on the path, or pass it to a tool that accepts files.",
+            `Read one with read_file("<path>") — e.g. read_file("${saved[0]!.path}"). Images come back inline when read that way.`,
           );
         } else if (msg.attachments.length > 0) {
           // No userHomeDir (tool invoked outside a session) — still say
@@ -369,31 +485,26 @@ name, size and type; their contents are not returned.`,
               .join(", ")}`,
           );
         }
-        if (persisted.note) head.push(`(attachment save failed: ${persisted.note})`);
+        if (note) head.push(`(attachment save failed: ${note})`);
 
-        // Inline images referenced by cid: in the HTML body are the
-        // "pictures" a reader expects to see; simpleParser already
-        // detaches them as attachments, so they arrive via `images`.
-        const inlineNote =
-          persisted.images.length > 0
-            ? `\n[${persisted.images.length} image(s) attached inline]`
-            : "";
         if (msg.truncated) head.push("(body truncated to 30,000 characters)");
 
         return {
           ok: true,
-          text:
-            [...head, "", "---", "", msg.text || (msg.html ? "(HTML-only body; see webmail or the panel)" : "(no text body)")].join(
-              "\n",
-            ) + inlineNote,
+          text: [
+            ...head,
+            "",
+            "---",
+            "",
+            msg.text || (msg.html ? "(HTML-only body; see webmail or the panel)" : "(no text body)"),
+          ].join("\n"),
           data: {
             ...msg,
-            // Drop the raw buffers from the tool payload: they are in
-            // `images` (base64) or on disk by now, and echoing them
-            // would double the context cost for nothing.
-            attachments: persisted.saved,
+            // Buffers are on disk; echoing them would double the cost
+            // for nothing.
+            attachments: saved,
+            attachmentsDir: dirRel,
           },
-          ...(persisted.images.length > 0 ? { images: persisted.images } : {}),
         } as ToolResult;
       } catch (err) {
         return { ok: false, text: `mail_read failed: ${explainError(err)}` };
