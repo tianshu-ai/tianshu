@@ -132,6 +132,35 @@ function displaySender(from: string): string {
   return bare;
 }
 
+/** Two-character avatar label from a From header. */
+function initialsOf(from: string): string {
+  const name = displaySender(from);
+  const parts = name.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return (parts[0]![0]! + parts[1]![0]!).toUpperCase();
+}
+
+/** The bare address inside a From header, or "" when there is none. */
+function senderAddressOf(from: string): string {
+  const m = /<([^>]+)>/.exec(from ?? "");
+  if (m) return m[1]!.trim();
+  return (from ?? "").includes("@") ? from.trim() : "";
+}
+
+/** Date with the year, for a header where the full date matters more
+ *  than the compact list format. */
+function fmtDateFull(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  );
+}
+
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
@@ -765,52 +794,87 @@ function Reader({
       allowMaximize
     >
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-2 py-1">
-        <div className="flex-1" />
-        <select
-          value=""
-          disabled={moving || folders.length === 0}
-          onChange={(e) => {
-            const to = e.target.value;
-            e.currentTarget.value = "";
-            void moveTo(to);
-          }}
-          title={t("reader.moveTo")}
-          className="rounded border border-border-default bg-bg-base px-1.5 py-0.5 text-xs text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
-        >
-          <option value="">{moving ? t("reader.moving") : t("reader.moveTo")}</option>
-          {folders
-            .filter((f) => f.path !== message.folder)
-            .map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.path}
-              </option>
+      {/* Message header. Sender gets an avatar and prominence, the
+          addressing rows collapse to one meta line, and the actions sit
+          with the header instead of floating in their own strip above
+          it — the previous layout stacked three plain rows and left a
+          lone "move to" button stranded top-right. */}
+      <div className="flex-shrink-0 border-b border-border-subtle px-4 py-3">
+        <div className="flex items-start gap-3">
+          <div
+            aria-hidden
+            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-accent/15 text-xs font-semibold text-accent"
+          >
+            {initialsOf(message.from)}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <span className="min-w-0 truncate text-sm font-medium text-fg-default">
+                {displaySender(message.from)}
+              </span>
+              <span className="ml-auto flex-shrink-0 text-[11px] tabular-nums text-fg-fainter">
+                {fmtDateFull(message.date)}
+              </span>
+            </div>
+            <div className="mt-0.5 flex min-w-0 items-baseline gap-1.5 text-[11px] text-fg-fainter">
+              <span className="flex-shrink-0 text-[10px] uppercase tracking-wide text-fg-fainter/70">
+                {t("reader.to")}
+              </span>
+              <span className="min-w-0 truncate">{message.to}</span>
+            </div>
+            {senderAddressOf(message.from) && (
+              <div className="mt-0.5 text-[11px] text-fg-fainter/80">
+                {senderAddressOf(message.from)}
+              </div>
+            )}
+          </div>
+
+          <select
+            value=""
+            disabled={moving || folders.length === 0}
+            onChange={(e) => {
+              const to = e.target.value;
+              e.currentTarget.value = "";
+              void moveTo(to);
+            }}
+            title={t("reader.moveTo")}
+            className="flex-shrink-0 rounded-md border border-border-default bg-bg-surface px-2 py-1 text-xs text-fg-muted hover:text-fg-default focus:border-accent focus:outline-none disabled:opacity-50"
+          >
+            <option value="">{moving ? t("reader.moving") : t("reader.moveTo")}</option>
+            {folders
+              .filter((f) => f.path !== message.folder)
+              .map((f) => (
+                <option key={f.path} value={f.path}>
+                  {f.path}
+                </option>
+              ))}
+          </select>
+        </div>
+
+        {message.attachments.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-border-subtle/60 pt-2.5">
+            {message.attachments.map((a, i) => (
+              <span
+                key={`${a.filename}-${i}`}
+                title={`${a.contentType} · ${fmtBytes(a.size)}`}
+                className="flex items-center gap-1 rounded-md bg-bg-raised/60 px-2 py-1 text-[11px] text-fg-muted"
+              >
+                <Paperclip size={10} className="flex-shrink-0 text-fg-fainter" />
+                <span className="max-w-[16rem] truncate">{a.filename}</span>
+                <span className="flex-shrink-0 text-[10px] tabular-nums text-fg-fainter">
+                  {fmtBytes(a.size)}
+                </span>
+              </span>
             ))}
-        </select>
+          </div>
+        )}
       </div>
       {moveError && (
-        <div className="border-b border-rose-700/40 bg-rose-950/30 px-3 py-1 text-[11px] text-danger">
+        <div className="border-b border-rose-700/40 bg-rose-950/30 px-4 py-1 text-[11px] text-danger">
           {moveError}
         </div>
       )}
-      {/* Subject is already the Modal's title — repeating it here put
-          the same line on screen twice. Only the addressing rows belong
-          in the body header. */}
-      <div className="flex-shrink-0 border-b border-border-subtle px-3 py-2">
-        <div className="space-y-0.5 text-[11px] text-fg-fainter">
-          <div>From: {message.from}</div>
-          <div>To: {message.to}</div>
-          <div>{fmtDate(message.date)}</div>
-          {message.attachments.length > 0 && (
-            <div className="pt-1 text-fg-muted">
-              {t("reader.attachments")}：
-              {message.attachments
-                .map((a) => `${a.filename} (${fmtBytes(a.size)})`)
-                .join(", ")}
-            </div>
-          )}
-        </div>
-      </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {message.html ? (
           /* HTML bodies (most transactional mail: security notices,
