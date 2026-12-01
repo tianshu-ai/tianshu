@@ -604,9 +604,21 @@ function MailPanel(_props: PanelProps) {
                           {m.attachments}
                         </span>
                       ) : null}
-                      <span className="min-w-0 flex-1 truncate text-[11px] text-fg-fainter">
-                        {m.to ? `→ ${m.to}` : ""}
-                      </span>
+                      {/* Recipient, label-led. The old "→ addr"
+                          read as a from→to arrow and collided with the
+                          sender in the row above it; a small "to" label
+                          says what the address IS without implying a
+                          direction. */}
+                      {m.to ? (
+                        <span className="flex min-w-0 flex-1 items-baseline gap-1 truncate text-[11px] text-fg-fainter">
+                          <span className="flex-shrink-0 text-[10px] uppercase tracking-wide text-fg-fainter/70">
+                            {t("list.to")}
+                          </span>
+                          <span className="min-w-0 truncate">{m.to}</span>
+                        </span>
+                      ) : (
+                        <span className="min-w-0 flex-1" />
+                      )}
                       <span className="flex-shrink-0 text-[10px] tabular-nums text-fg-fainter">
                         {fmtBytes(m.size)}
                       </span>

@@ -71,5 +71,6 @@
   "err.account_missing_fields": "账号缺少必填字段（邮箱地址、授权码或 IMAP 服务器）。",
   "list.countOf": "已加载 {loaded}/{total} 封",
   "list.loadMore": "加载更多",
-  "list.loadingMore": "加载中…"
+  "list.loadingMore": "加载中…",
+  "list.to": "收件人"
 }

@@ -71,5 +71,6 @@
   "err.account_missing_fields": "Dem Konto fehlen Pflichtfelder (E-Mail, Autorisierungscode oder IMAP-Server).",
   "list.countOf": "{loaded} von {total} geladen",
   "list.loadMore": "Mehr laden",
-  "list.loadingMore": "Wird geladen…"
+  "list.loadingMore": "Wird geladen…",
+  "list.to": "an"
 }

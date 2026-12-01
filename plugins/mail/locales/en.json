@@ -71,5 +71,6 @@
   "err.account_missing_fields": "The account is missing required fields (email, authorization code, or IMAP server).",
   "list.countOf": "{loaded} of {total} loaded",
   "list.loadMore": "Load more",
-  "list.loadingMore": "Loading…"
+  "list.loadingMore": "Loading…",
+  "list.to": "to"
 }
