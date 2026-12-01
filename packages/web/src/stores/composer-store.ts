@@ -23,7 +23,13 @@ import type {
  *  as a prefix block so it knows what the user is referring to. */
 export interface PinnedContext {
   id: string;
-  kind: "task" | "message" | "file";
+  /**
+   * What the pinned item is. `contact` exists because a messenger
+   * contact is not a task: the chip renders with a people icon, and the
+   * prompt block says "contact", which is what tells the model that
+   * send_message is the relevant tool rather than a task operation.
+   */
+  kind: "task" | "message" | "file" | "contact";
   label: string;
   /** Short summary injected into the prompt prefix. */
   summary: string;

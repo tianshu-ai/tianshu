@@ -2,13 +2,14 @@
  * Renders pinned context chips above the composer.
  * Each chip shows what the user is referencing; click × to unpin.
  */
-import { ListTodo, MessageSquare, FileText, X } from "lucide-react";
+import { ListTodo, MessageSquare, FileText, Users, X } from "lucide-react";
 import { useComposerStore, type PinnedContext } from "../stores/composer-store";
 
 const ICON_MAP: Record<PinnedContext["kind"], typeof ListTodo> = {
   task: ListTodo,
   message: MessageSquare,
   file: FileText,
+  contact: Users,
 };
 
 export default function PinnedContextChips() {
