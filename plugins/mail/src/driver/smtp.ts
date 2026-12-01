@@ -8,6 +8,17 @@
 import nodemailer from "nodemailer";
 import type { MailAccount } from "../account.js";
 
+export interface SendAttachment {
+  filename: string;
+  /** Absolute path on the host. The tool layer resolves workspace
+   *  paths and validates containment; the driver only reads. */
+  path: string;
+  contentType?: string;
+  /** Content-Id for inline images referenced by `cid:` in the HTML
+   *  body. Omit for ordinary attachments. */
+  cid?: string;
+}
+
 export interface SendOptions {
   to: string | string[];
   subject: string;
@@ -17,6 +28,7 @@ export interface SendOptions {
   bcc?: string | string[];
   /** Reply-To override. */
   replyTo?: string;
+  attachments?: SendAttachment[];
 }
 
 export interface SendResult {
@@ -93,6 +105,12 @@ export async function sendMail(
         subject: opts.subject || "(no subject)",
         text: opts.text,
         html: opts.html,
+        attachments: (opts.attachments ?? []).map((a) => ({
+          filename: a.filename,
+          path: a.path,
+          ...(a.contentType ? { contentType: a.contentType } : {}),
+          ...(a.cid ? { cid: a.cid } : {}),
+        })),
       });
       return {
         ok: true,

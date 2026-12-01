@@ -282,6 +282,35 @@ function attachmentsOnDisk(
   });
 }
 
+/**
+ * Resolve an agent-supplied attachment path against the user's home
+ * and refuse anything that escapes it.
+ *
+ * The path arrives from the model, so `../../etc/passwd` is a real
+ * input — not a hypothetical. Everything under `userHomeDir` is fair
+ * game (workspace files the agent wrote, tmp/mail output it just read);
+ * anything resolving outside is rejected rather than silently read.
+ */
+function resolveInsideHome(
+  userHomeDir: string | undefined,
+  raw: string,
+): { abs: string } | { error: string } {
+  if (!userHomeDir) return { error: "no user home directory available" };
+  const cleaned = raw.replace(/^workspace:\/\/\/?/, "").replace(/^\/+/, "");
+  const abs = path.resolve(userHomeDir, cleaned);
+  const home = path.resolve(userHomeDir);
+  if (abs !== home && !abs.startsWith(home + path.sep)) {
+    return { error: `path escapes the workspace: ${raw}` };
+  }
+  try {
+    const st = fs.statSync(abs);
+    if (!st.isFile()) return { error: `not a file: ${raw}` };
+  } catch {
+    return { error: `file not found: ${raw}` };
+  }
+  return { abs };
+}
+
 // ── mail_list ───────────────────────────────────────────────────
 
 export const MailListTool: AgentTool = {
@@ -590,6 +619,8 @@ Parameters:
 - html: optional HTML body; when both are given most clients show the
   HTML one and fall back to text.
 - cc / bcc: optional, comma-separated or as separate arguments.
+- attachments: optional workspace-relative path(s). Pass several as an
+  array in ONE call — that sends a single message with all of them.
 
 The From address is always the account's own address. Sending is
 irreversible — confirm the recipient with the user first if the request
@@ -602,6 +633,15 @@ did not name one explicitly.`,
         html: Type.Optional(Type.String({ description: "HTML body" })),
         cc: Type.Optional(Type.String()),
         bcc: Type.Optional(Type.String()),
+        attachments: Type.Optional(
+          Type.Union(
+            [Type.String(), Type.Array(Type.String())],
+            {
+              description:
+                'Workspace-relative file path(s) to attach — e.g. "tmp/mail/test/1796030451/02_doc.pdf" or "exports/report.csv". Pass several as an array in ONE call; one call = one message.',
+            },
+          ),
+        ),
       }),
     },
     execute: async (raw, ctx): Promise<ToolResult> => {
@@ -618,6 +658,25 @@ did not name one explicitly.`,
         };
       }
 
+      // Resolve attachment paths before sending: a bad path must fail
+      // the call, not silently produce a message with fewer files than
+      // the user expected.
+      const rawAtt = p.attachments;
+      const requested: string[] = Array.isArray(rawAtt)
+        ? rawAtt.map(String)
+        : typeof rawAtt === "string" && rawAtt.trim()
+          ? [rawAtt]
+          : [];
+      const resolved: Array<{ filename: string; path: string }> = [];
+      for (const r of requested) {
+        const hit = resolveInsideHome(ctx?.userHomeDir, r);
+        if ("error" in hit) return { ok: false, text: `attachment: ${hit.error}` };
+        resolved.push({
+          filename: path.basename(hit.abs),
+          path: hit.abs,
+        });
+      }
+
       const result = await sendMail(account, {
         to: String(p.to ?? ""),
         subject: typeof p.subject === "string" ? p.subject : "",
@@ -625,6 +684,7 @@ did not name one explicitly.`,
         html: typeof p.html === "string" ? p.html : undefined,
         cc: typeof p.cc === "string" ? p.cc : undefined,
         bcc: typeof p.bcc === "string" ? p.bcc : undefined,
+        ...(resolved.length > 0 ? { attachments: resolved } : {}),
       });
 
       if (!result.ok) {
