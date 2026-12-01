@@ -280,6 +280,19 @@ export async function listMessages(
       )) {
         out.push(toSummary(msg, folder));
       }
+      // Sort by the message Date header, not by UID. UIDs follow
+      // arrival order, and a message backfilled or delivered late by a
+      // server can have a newer UID with an older Date — Outlook and
+      // every other client order by the header, so a UID-ordered list
+      // looks shuffled to anyone comparing the two.
+      out.sort((a, b) => {
+        const ta = a.date ? Date.parse(a.date) : NaN;
+        const tb = b.date ? Date.parse(b.date) : NaN;
+        if (Number.isNaN(ta) && Number.isNaN(tb)) return Number(b.uid) - Number(a.uid);
+        if (Number.isNaN(ta)) return 1;
+        if (Number.isNaN(tb)) return -1;
+        return tb - ta;
+      });
       return out;
     } finally {
       lock.release();

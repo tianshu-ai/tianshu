@@ -575,6 +575,7 @@ function Reader({
   onMoved: () => void;
 }) {
   const t = usePluginT("mail");
+  const { Modal } = useUiPrimitives();
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
 
@@ -603,14 +604,15 @@ function Reader({
   };
 
   return (
+    <Modal
+      isOpen
+      onClose={onBack}
+      title={message.subject}
+      size="xl"
+      allowMaximize
+    >
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-2 py-1">
-        <button
-          onClick={onBack}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default"
-        >
-          <ChevronLeft size={12} /> {t("reader.back")}
-        </button>
         <div className="flex-1" />
         <select
           value=""
@@ -683,6 +685,7 @@ function Reader({
         )}
       </div>
     </div>
+    </Modal>
   );
 }
 
