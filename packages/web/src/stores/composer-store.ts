@@ -134,9 +134,23 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   buildContextPrefix: () => {
     const { pinnedContexts } = get();
     if (pinnedContexts.length === 0) return "";
-    const blocks = pinnedContexts.map(
-      (c) => `[pinned ${c.kind}: ${c.label}]\n${c.summary}\n[/pinned]`,
-    );
+    const blocks = pinnedContexts.map((c) => {
+      // A contact is an ACTION, not background: the user wrote the
+      // message *to* that contact. Wrapping it in [pinned …] made the
+      // model read it as reference material and ask questions instead
+      // of delivering anything.
+      if (c.kind === "contact") {
+        const name = c.label.replace(/^@/, "");
+        return [
+          `<send-to contact="${name}">`,
+          `The user's message below is addressed to ${name}.`,
+          `Deliver it with send_message(to="${name}", message=<the user's message>).`,
+          `Do not answer the message yourself, and do not add content the user did not write.`,
+          `</send-to>`,
+        ].join("\n");
+      }
+      return `[pinned ${c.kind}: ${c.label}]\n${c.summary}\n[/pinned]`;
+    });
     return blocks.join("\n") + "\n\n";
   },
 
