@@ -930,19 +930,15 @@ function Reader({
             {message.attachments.map((a, i) => {
               const base = `${API}/messages/${encodeURIComponent(message.uid)}/attachments/${i}`;
               const qs = `?account=${encodeURIComponent(account)}&folder=${encodeURIComponent(message.folder)}`;
-              // Images and PDFs preview in a new tab; anything else
-              // downloads. Sending everything inline would hand the
-              // browser arbitrary sender markup under our origin.
-              const previewable = /^(image\/|application\/pdf$|text\/plain$)/i.test(
-                a.contentType,
-              );
+              // Always a download. Opening an attachment in a tab hands
+              // the browser sender-supplied bytes under our origin,
+              // and a user clicking a filename wants the file, not a
+              // viewer they did not ask for.
               return (
                 <a
                   key={`${a.filename}-${i}`}
-                  href={previewable ? `${base}${qs}&download=0` : `${base}${qs}`}
-                  {...(previewable
-                    ? { target: "_blank", rel: "noopener noreferrer" }
-                    : {})}
+                  href={`${base}${qs}`}
+                  download={a.filename}
                   title={`${a.contentType} · ${fmtBytes(a.size)}`}
                   className="max-w-full truncate text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
                 >
