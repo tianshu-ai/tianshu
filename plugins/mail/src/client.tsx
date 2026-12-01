@@ -68,13 +68,22 @@ interface FolderInfo {
   messages?: number;
 }
 
-const PRESETS = [
-  { id: "163qiye", label: "163 企业邮箱", imapHost: "imaphz.qiye.163.com", imapPort: "993", smtpHost: "smtphz.qiye.163.com", smtpPort: "465" },
-  { id: "163", label: "163 邮箱", imapHost: "imap.163.com", imapPort: "993", smtpHost: "smtp.163.com", smtpPort: "465" },
-  { id: "qq", label: "QQ 邮箱", imapHost: "imap.qq.com", imapPort: "993", smtpHost: "smtp.qq.com", smtpPort: "465" },
-  { id: "gmail", label: "Gmail", imapHost: "imap.gmail.com", imapPort: "993", smtpHost: "smtp.gmail.com", smtpPort: "465" },
-  { id: "outlook", label: "Outlook", imapHost: "outlook.office365.com", imapPort: "993", smtpHost: "smtp.office365.com", smtpPort: "587" },
-  { id: "custom", label: "自定义", imapHost: "", imapPort: "993", smtpHost: "", smtpPort: "465" },
+/** Provider presets: `labelKey` is resolved through usePluginT at
+ *  render time, so the list itself stays locale-independent. */
+const PRESETS: Array<{
+  id: string;
+  labelKey: string;
+  imapHost: string;
+  imapPort: string;
+  smtpHost: string;
+  smtpPort: string;
+}> = [
+  { id: "163qiye", labelKey: "provider.163qiye", imapHost: "imaphz.qiye.163.com", imapPort: "993", smtpHost: "smtphz.qiye.163.com", smtpPort: "465" },
+  { id: "163", labelKey: "provider.163", imapHost: "imap.163.com", imapPort: "993", smtpHost: "smtp.163.com", smtpPort: "465" },
+  { id: "qq", labelKey: "provider.qq", imapHost: "imap.qq.com", imapPort: "993", smtpHost: "smtp.qq.com", smtpPort: "465" },
+  { id: "gmail", labelKey: "provider.gmail", imapHost: "imap.gmail.com", imapPort: "993", smtpHost: "smtp.gmail.com", smtpPort: "465" },
+  { id: "outlook", labelKey: "provider.outlook", imapHost: "outlook.office365.com", imapPort: "993", smtpHost: "smtp.office365.com", smtpPort: "587" },
+  { id: "custom", labelKey: "provider.custom", imapHost: "", imapPort: "993", smtpHost: "", smtpPort: "465" },
 ];
 
 function fmtDate(iso: string | null): string {
@@ -360,7 +369,7 @@ function MailPanel(_props: PanelProps) {
         {activeAccount && (
           <button
             onClick={() => void removeAccount(activeAccount.name)}
-            title="删除当前账号"
+            title={t("panel.deleteAccount")}
             className="ml-auto flex-shrink-0 rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-danger"
           >
             <Trash2 size={11} />
@@ -517,10 +526,10 @@ function Header({
   return (
     <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-1.5">
       <Mail size={14} className="text-accent" />
-      <span className="flex-1 text-xs font-medium text-fg-default">邮箱</span>
+      <span className="flex-1 text-xs font-medium text-fg-default">{t("panel.title")}</span>
       <button
         onClick={onRefresh}
-        title="刷新"
+        title={t("panel.refresh")}
         className="rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-fg-default"
       >
         <RefreshCw size={12} />
@@ -957,7 +966,7 @@ function AccountForm({
       <div className="flex-1 overflow-y-auto p-3">
         <div className="flex flex-col gap-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-fg-muted">服务商</label>
+            <label className="mb-1 block text-xs font-medium text-fg-muted">{t("form.provider")}</label>
             <select
               value={preset}
               onChange={(e) => applyPreset(e.target.value)}
@@ -965,7 +974,7 @@ function AccountForm({
             >
               {PRESETS.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.label}
+                  {t(p.labelKey)}
                 </option>
               ))}
             </select>
@@ -973,7 +982,7 @@ function AccountForm({
 
           <div>
             <label className="mb-1 block text-xs font-medium text-fg-muted">
-              账号名称（如 work / personal）
+              {t("form.name")}
             </label>
             <input
               value={name}
@@ -984,7 +993,7 @@ function AccountForm({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-fg-muted">邮箱地址</label>
+            <label className="mb-1 block text-xs font-medium text-fg-muted">{t("form.address")}</label>
             <input
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -1010,25 +1019,25 @@ function AccountForm({
             </p>
             <details className="mt-1">
               <summary className="cursor-pointer text-[11px] text-accent hover:underline">
-                如何获取？
+                {t("form.howToGet")}
               </summary>
               <div className="mt-1.5 space-y-0.5 rounded border border-border-subtle bg-bg-raised/40 px-2.5 py-2 text-[11px] leading-relaxed text-fg-fainter">
-                <p className="font-medium text-fg-muted">163 / 126 企业邮箱</p>
-                <p>qiye.163.com → 设置 → 客户端设置 → POP3/SMTP/IMAP</p>
-                <p>开启服务 → 生成客户端授权码</p>
-                <p className="mt-1 font-medium text-fg-muted">QQ 邮箱</p>
-                <p>设置 → 账户 → POP3/IMAP 服务 → 生成授权码</p>
+                <p className="font-medium text-fg-muted">{t("form.howToGet.163qiye.title")}</p>
+                <p>{t("form.howToGet.163qiye.step1")}</p>
+                <p>{t("form.howToGet.163qiye.step2")}</p>
+                <p className="mt-1 font-medium text-fg-muted">{t("form.howToGet.qq.title")}</p>
+                <p>{t("form.howToGet.qq.step1")}</p>
               </div>
             </details>
           </div>
 
           <div className="grid grid-cols-3 gap-2">
             <div className="col-span-2">
-              <label className="mb-1 block text-xs font-medium text-fg-muted">IMAP 服务器</label>
+              <label className="mb-1 block text-xs font-medium text-fg-muted">{t("form.imapHost")}</label>
               <input value={imapHost} onChange={(e) => setImapHost(e.target.value)} className={field} />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-fg-muted">端口</label>
+              <label className="mb-1 block text-xs font-medium text-fg-muted">{t("form.port")}</label>
               <input value={imapPort} onChange={(e) => setImapPort(e.target.value)} className={field} />
             </div>
           </div>
@@ -1036,19 +1045,19 @@ function AccountForm({
           <div className="grid grid-cols-3 gap-2">
             <div className="col-span-2">
               <label className="mb-1 block text-xs font-medium text-fg-muted">
-                SMTP 服务器（可选，用于发信）
+                {t("form.smtpHost")}
               </label>
               <input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} className={field} />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-fg-muted">端口</label>
+              <label className="mb-1 block text-xs font-medium text-fg-muted">{t("form.port")}</label>
               <input value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} className={field} />
             </div>
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-medium text-fg-muted">
-              显示名称（可选）
+              {t("form.displayName")}
             </label>
             <input
               value={displayName}
