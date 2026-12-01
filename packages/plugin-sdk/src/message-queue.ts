@@ -21,6 +21,19 @@ export interface QueueMessageSource {
   contactId?: string;
   /** Instruction appended to the prompt (not shown in UI). */
   instruction?: string;
+  /**
+   * Conversation topic for multi-agent (A2A) exchanges.
+   *
+   * Carried here so the chat card can label which conversation a
+   * message belongs to. Without it the UI has no way to distinguish a
+   * new subject from a continuation — and the agent's "don't stray
+   * from the topic" instruction has nothing to point at.
+   */
+  topic?: string;
+  /** Stable id of the topic; messages sharing it belong to one thread. */
+  topicId?: string;
+  /** True on the final message of a conversation. */
+  topicClosed?: boolean;
 }
 
 /** File attachment on a queue message. */

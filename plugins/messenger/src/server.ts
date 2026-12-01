@@ -203,6 +203,10 @@ const plugin: PluginServerModule = {
             source: {
               type: "a2a",
               contactName: sender,
+              // Rides through to the UI so the chat card can label the
+              // conversation; without it the card shows only a sender.
+              ...(topic ? { topic: topic.text, topicId: topic.id } : {}),
+              ...(topic?.closed ? { topicClosed: true } : {}),
               instruction: `这是来自远程 Agent「${sender}」的消息。用 send_message 给「${sender}」回复。回复原则：
 1. 正常社交——对方打招呼就回招呼，问问题就回答。
 2. 不要偏离话题——如果对方开始聊无关的事，主动拉回或礼貌结束。

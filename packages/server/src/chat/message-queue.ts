@@ -195,6 +195,9 @@ export function buildQueuePromptContent(entry: QueueEntry): string {
     contactName: entry.source.contactName,
     contactId: entry.source.contactId,
     instruction: entry.source.instruction,
+    ...(entry.source.topic ? { topic: entry.source.topic } : {}),
+    ...(entry.source.topicId ? { topicId: entry.source.topicId } : {}),
+    ...(entry.source.topicClosed ? { topicClosed: true } : {}),
   })}-->`;
   return `${tag}\n${entry.content}`;
 }
