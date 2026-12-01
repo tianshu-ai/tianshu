@@ -72,5 +72,11 @@
   "list.countOf": "{loaded} of {total} loaded",
   "list.loadMore": "Load more",
   "list.loadingMore": "Loading…",
-  "list.to": "to"
+  "list.to": "to",
+  "delete.title": "Delete mail account",
+  "delete.confirm": "Delete the account “{name}”?",
+  "delete.detail": "The authorization code and configuration are removed from this machine. Messages on the server are untouched.",
+  "delete.cancel": "Cancel",
+  "delete.confirmBtn": "Delete account",
+  "delete.deleting": "Deleting…"
 }

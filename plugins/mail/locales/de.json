@@ -72,5 +72,11 @@
   "list.countOf": "{loaded} von {total} geladen",
   "list.loadMore": "Mehr laden",
   "list.loadingMore": "Wird geladen…",
-  "list.to": "an"
+  "list.to": "an",
+  "delete.title": "E-Mail-Konto löschen",
+  "delete.confirm": "Konto „{name}“ löschen?",
+  "delete.detail": "Autorisierungscode und Konfiguration werden von diesem Rechner entfernt. Nachrichten auf dem Server bleiben unberührt.",
+  "delete.cancel": "Abbrechen",
+  "delete.confirmBtn": "Konto löschen",
+  "delete.deleting": "Wird gelöscht…"
 }

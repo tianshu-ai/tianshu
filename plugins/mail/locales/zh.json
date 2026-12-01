@@ -72,5 +72,11 @@
   "list.countOf": "已加载 {loaded}/{total} 封",
   "list.loadMore": "加载更多",
   "list.loadingMore": "加载中…",
-  "list.to": "收件人"
+  "list.to": "收件人",
+  "delete.title": "删除邮箱账号",
+  "delete.confirm": "确定要删除账号「{name}」吗？",
+  "delete.detail": "该账号的授权码和配置会从本机移除，服务器上的邮件不受影响。",
+  "delete.cancel": "取消",
+  "delete.confirmBtn": "删除账号",
+  "delete.deleting": "删除中…"
 }

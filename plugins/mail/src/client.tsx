@@ -196,6 +196,7 @@ async function readError(r: Response, t: (k: string) => string): Promise<string>
 
 function MailPanel(_props: PanelProps) {
   const t = usePluginT("mail");
+  const { Modal } = useUiPrimitives();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [active, setActive] = useState<string>("");
   const [folders, setFolders] = useState<FolderInfo[]>([]);
@@ -213,6 +214,9 @@ function MailPanel(_props: PanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [showFolders, setShowFolders] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // ── accounts ─────────────────────────────────────────────────
   const loadAccounts = useCallback(async () => {
@@ -395,21 +399,35 @@ function MailPanel(_props: PanelProps) {
     [active, folder, unreadOnly, loadMessages],
   );
 
+  /** Delete an account. Confirmation lives in a dialog above, so this
+   *  only runs once the user has decided. */
   const removeAccount = useCallback(
     async (name: string) => {
-      if (!window.confirm(`删除账号「${name}」？`)) return;
-      await fetch(`${API}/accounts/${encodeURIComponent(name)}`, {
-        method: "DELETE",
-        credentials: "include",
-      }).catch(() => null);
-      if (active === name) {
-        setActive("");
-        setMessages([]);
-        setOpen(null);
+      setDeleting(true);
+      setDeleteError(null);
+      try {
+        const r = await fetch(`${API}/accounts/${encodeURIComponent(name)}`, {
+          method: "DELETE",
+          credentials: "include",
+        });
+        if (!r.ok) throw new Error(await readError(r, t));
+        if (active === name) {
+          setActive("");
+          setMessages([]);
+          setOpen(null);
+          setFolders([]);
+          setHasMore(false);
+          setTotal(0);
+        }
+        await loadAccounts();
+        setConfirmDelete(null);
+      } catch (err) {
+        setDeleteError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDeleting(false);
       }
-      await loadAccounts();
     },
-    [active, loadAccounts],
+    [active, loadAccounts, t],
   );
 
   const activeAccount = useMemo(
@@ -485,7 +503,10 @@ function MailPanel(_props: PanelProps) {
         ))}
         {activeAccount && (
           <button
-            onClick={() => void removeAccount(activeAccount.name)}
+            onClick={() => {
+              setDeleteError(null);
+              setConfirmDelete(activeAccount.name);
+            }}
             title={t("panel.deleteAccount")}
             className="ml-auto flex-shrink-0 rounded p-1 text-fg-fainter hover:bg-bg-hover hover:text-danger"
           >
@@ -686,6 +707,57 @@ function MailPanel(_props: PanelProps) {
         <div className="absolute inset-0 flex items-center justify-center bg-bg-base/60">
           <Loader2 className="h-5 w-5 animate-spin text-fg-muted" />
         </div>
+      )}
+
+      {confirmDelete && (
+        <Modal
+          isOpen
+          onClose={() => setConfirmDelete(null)}
+          title={t("delete.title")}
+          size="sm"
+          allowMaximize={false}
+        >
+          <div className="flex flex-col gap-3 p-1">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle
+                size={16}
+                className="mt-0.5 flex-shrink-0 text-rose-400"
+              />
+              <div className="min-w-0">
+                <p className="text-sm text-fg-default">
+                  {t("delete.confirm", { name: confirmDelete })}
+                </p>
+                <p className="mt-1 text-xs text-fg-fainter">
+                  {t("delete.detail")}
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <div className="rounded border border-rose-700/50 bg-rose-950/40 px-2.5 py-1.5 text-xs text-danger">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setConfirmDelete(null)}
+                disabled={deleting}
+                className="rounded-md px-3 py-1.5 text-xs text-fg-muted ring-1 ring-inset ring-border-default hover:bg-bg-hover disabled:opacity-50"
+              >
+                {t("delete.cancel")}
+              </button>
+              <button
+                onClick={() => void removeAccount(confirmDelete)}
+                disabled={deleting}
+                className="flex items-center gap-1.5 rounded-md bg-danger px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {deleting && <Loader2 size={11} className="animate-spin" />}
+                {deleting ? t("delete.deleting") : t("delete.confirmBtn")}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
 
       {showFolders && activeAccount && (
