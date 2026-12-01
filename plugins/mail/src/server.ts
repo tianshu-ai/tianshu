@@ -439,7 +439,7 @@ const plugin: PluginServerModule = {
         readMessage: message,
         markSeen,
         deleteMessage,
-        moveMessage: moveMessageRoute,
+        moveMessageRoute,
         createFolderRoute,
         renameFolderRoute,
         deleteFolderRoute,
