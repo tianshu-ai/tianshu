@@ -524,12 +524,28 @@ function Reader({
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-        <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-fg-default">
-          {message.text || "(没有文本正文)"}
-        </pre>
+        {message.html ? (
+          /* HTML bodies (most transactional mail: security notices,
+             receipts, newsletters) carry no text/plain part at all, so
+             rendering `text` showed "(没有文本正文)" for a message that
+             clearly had content. The iframe is sandboxed with no
+             allow-scripts, so remote markup cannot run code here; it
+             can still load remote images, which is what most senders
+             expect for their layout. */
+          <iframe
+            title={message.subject}
+            srcDoc={message.html}
+            sandbox=""
+            className="h-full min-h-[60vh] w-full rounded border border-border-subtle bg-white"
+          />
+        ) : (
+          <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-fg-default">
+            {message.text || t("reader.noBody")}
+          </pre>
+        )}
         {message.truncated && (
           <div className="mt-2 rounded border border-amber-700/40 bg-amber-950/20 px-2 py-1 text-[11px] text-amber-200">
-            正文已截断（超过 30,000 字符）
+            {t("reader.truncated")}
           </div>
         )}
       </div>
