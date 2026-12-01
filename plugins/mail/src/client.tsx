@@ -540,7 +540,7 @@ function MailPanel(_props: PanelProps) {
                 {t("list.empty")}
               </div>
             )}
-            {messages.map((m) => {
+            {messages.map((m, idx) => {
               const sender = displaySender(m.from);
               return (
                 <button
@@ -548,7 +548,17 @@ function MailPanel(_props: PanelProps) {
                   onClick={() => void openMessage(m)}
                   className={
                     "flex w-full items-start gap-2 border-b border-border-subtle/40 px-3 py-2 text-left transition-colors hover:bg-bg-hover " +
-                    (m.seen ? "" : "bg-accent/[0.04]")
+                    // Zebra striping on a theme token, not a literal
+                    // grey: `bg-bg-raised` is a translucent tint in all
+                    // three themes (dark / light / classical) and picks
+                    // up the body texture behind it. An unread row
+                    // keeps its own accent tint so "unread" still reads
+                    // differently from "even row".
+                    (!m.seen
+                      ? "bg-accent/[0.06] "
+                      : idx % 2 === 1
+                        ? "bg-bg-raised "
+                        : "")
                   }
                 >
                   {/* Unread rail: Outlook marks the row rather than
