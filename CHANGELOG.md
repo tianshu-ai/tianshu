@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.151.1](https://github.com/tianshu-ai/tianshu/compare/v0.151.0...v0.151.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **wiki:** journal titles carry their period, in data and in the list ([#757](https://github.com/tianshu-ai/tianshu/issues/757)) ([764ed44](https://github.com/tianshu-ai/tianshu/commit/764ed4423f39f7951f39a645e73ccf3bea7037e0))
+
 ## [0.151.0](https://github.com/tianshu-ai/tianshu/compare/v0.150.0...v0.151.0) (2026-12-01)
 
 
