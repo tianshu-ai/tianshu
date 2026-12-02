@@ -351,16 +351,6 @@ export class PluginRegistry {
         .map((p) => p.manifest.id),
     );
 
-    // TEMP DEBUG — does the plugin even survive the enable filter?
-    console.log("[plugin-enabled-debug]", {
-      tenantId: ctx.tenantId,
-      discovered: discovery.plugins.map((p) => p.manifest.id),
-      enabled: [...enabledIds],
-      mailEnabled: enabledIds.has("mail"),
-      mailConfig: JSON.stringify(cfg["mail"] ?? null),
-      sameTenant: ctx.tenantId,
-    });
-
     const ordered = topologicalOrder(discovery.plugins, enabledIds);
     const enabledById = new Map(
       discovery.plugins.map((p) => [p.manifest.id, p] as const),
@@ -1152,14 +1142,6 @@ export class PluginRegistry {
     } catch (err) {
       return failed(p, requires, `module resolve threw: ${describe(err)}`);
     }
-    // TEMP DEBUG — plugin activation diagnosis.
-    console.log("[plugin-activate-debug]", {
-      tenantId: ctx.tenantId,
-      pluginId: p.manifest.id,
-      entry: p.manifest.server.entry,
-      resolved: !!mod,
-      dir: p.dir,
-    });
     if (!mod) {
       return failed(
         p,
