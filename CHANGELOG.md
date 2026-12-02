@@ -6,6 +6,14 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.152.1](https://github.com/tianshu-ai/tianshu/compare/v0.152.0...v0.152.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **chat:** persist displayText so message bubbles never re-render mid-flash ([#761](https://github.com/tianshu-ai/tianshu/issues/761)) ([bf3d597](https://github.com/tianshu-ai/tianshu/commit/bf3d597ba9816cbbadb25bd0a2950393853456a3))
+* **plugins:** unify mail build + name the build command when a dist is missing ([#763](https://github.com/tianshu-ai/tianshu/issues/763)) ([c95ed1a](https://github.com/tianshu-ai/tianshu/commit/c95ed1a13627bc574d59b0341c1a5cb62cb22b39))
+
 ## [0.152.0](https://github.com/tianshu-ai/tianshu/compare/v0.151.1...v0.152.0) (2026-12-01)
 
 
