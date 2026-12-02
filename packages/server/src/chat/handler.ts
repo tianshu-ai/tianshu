@@ -370,8 +370,8 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
   const uq = getUserQueue(ctx.tenantId, userId);
   const pendingQueue = uq.entries;
 
-  function enqueueMessage(content: string, attachments?: any[]) {
-    const entryId = enqueueToUserQueue(ctx.tenantId, userId, content, undefined, attachments);
+  function enqueueMessage(content: string, attachments?: any[], displayText?: string) {
+    const entryId = enqueueToUserQueue(ctx.tenantId, userId, content, undefined, attachments, displayText);
     sendDirect({ type: "follow_up_ack", status: "queued" });
     log.info(`queue_add id=${entryId} depth=${pendingQueue.length}`);
   }
@@ -408,6 +408,11 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
           role: "user",
           content: [{ type: "text", text: content }],
           timestamp: entry.createdAt,
+          // The bubble shows what the user typed; `content` above is
+          // what the model sees. Without this the queued message
+          // renders its scaffolding (<send-to …>, [pinned …]) until the
+          // next reload.
+          ...(entry.displayText ? { displayText: entry.displayText } : {}),
         };
         if (entry.attachments?.length) {
           piMsgObj.attachments = entry.attachments.map(a => ({
@@ -623,7 +628,18 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
         // The queue drains automatically when the current turn ends.
         // The user can force-send via queue_send_now if they want
         // to interrupt the current turn (old follow_up behavior).
-        enqueueMessage(parsed.content, (parsed as any).attachments);
+        {
+          const fu = parsed as unknown as {
+            content?: string;
+            attachments?: unknown[];
+            displayText?: unknown;
+          };
+          enqueueMessage(
+            parsed.content,
+            fu.attachments,
+            typeof fu.displayText === "string" ? fu.displayText : undefined,
+          );
+        }
         return;
       }
       case "queue_remove": {
@@ -2057,20 +2073,35 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
   // stays as tianshu-specific glue (attachments + inbox events).
   const piSessionMetadata = await storage.getMetadata();
   const piStorage = new SqliteStorage(ctx.db, session.id);
-  // Monkey-patch piStorage.commit to splice attachments onto the
-  // first user message — SqliteSessionStorage.appendEntry used to
-  // do this, but pi-agent-core writes through piStorage, not storage.
-  if (originalAttachments && originalAttachments.length > 0) {
+  // Monkey-patch piStorage.commit to splice per-turn data onto the
+  // first user message — SqliteSessionStorage.appendEntry used to do
+  // this, but pi-agent-core writes through piStorage, not storage.
+  //
+  // displayText rides here too: it is what the user typed, without the
+  // scaffolding the model needs (<send-to …>, [pinned …]). Persisting
+  // it is what stops the bubble from showing raw text and then
+  // re-rendering as a chip a frame later.
+  if (
+    (originalAttachments && originalAttachments.length > 0) ||
+    args.displayText
+  ) {
     const origCommit = piStorage.commit.bind(piStorage);
-    let attachmentsSpliced = false;
+    let userMessagePatched = false;
     piStorage.commit = async (writes, commitCtx) => {
-      if (!attachmentsSpliced) {
+      if (!userMessagePatched) {
         for (const w of writes) {
           if (w.kind === "entry" && w.entry.type === "message" && (w.entry as any).message?.role === "user") {
             const m = (w.entry as any).message;
-            (w.entry as any).message = { ...m, attachments: originalAttachments };
-            attachmentsSpliced = true;
-            turnLog.info(`[handler] spliced ${originalAttachments.length} attachments onto user message`);
+            const patch: Record<string, unknown> = {};
+            if (originalAttachments && originalAttachments.length > 0) {
+              patch.attachments = originalAttachments;
+              turnLog.info(`[handler] spliced ${originalAttachments.length} attachments onto user message`);
+            }
+            if (args.displayText) {
+              patch.displayText = args.displayText;
+            }
+            (w.entry as any).message = { ...m, ...patch };
+            userMessagePatched = true;
             break;
           }
         }

@@ -29,7 +29,21 @@ export interface PinnedContext {
    * prompt block says "contact", which is what tells the model that
    * send_message is the relevant tool rather than a task operation.
    */
-  kind: "task" | "message" | "file" | "contact";
+  /**
+   * What the pinned item is. Each kind has its own instruction block in
+   * `buildContextPrefix` (the model needs to know whether it is being
+   * asked to read a file, act on a task, or message someone) and its
+   * own chip style in the bubble.
+   */
+  kind:
+    | "task"
+    | "message"
+    | "file"
+    | "folder"
+    | "contact"
+    | "worker"
+    | "board"
+    | "datasource";
   label: string;
   /** Short summary injected into the prompt prefix. */
   summary: string;
@@ -161,12 +175,29 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   buildDisplayPrefix: () => {
     const { pinnedContexts } = get();
     if (pinnedContexts.length === 0) return "";
-    // Same visual language as the chips above the composer: one line of
-    // mentions, then the user's own text. The block the model receives
-    // (<send-to> …, [pinned …]) is not shown — it is scaffolding, not
-    // something the user typed.
-    const mentions = pinnedContexts.map((c) => c.label).join(" ");
-    return `${mentions}\n`;
+    // The persisted/echoed text has to keep enough structure for the
+    // bubble to rebuild its chips, but must not contain the instruction
+    // blocks the model needs (<send-to …>).
+    //
+    //   contact   → "@张三"        (already human-readable)
+    //   everything → the [pinned …] block, which MessageBubble's
+    //                extractPinnedContext turns back into a chip
+    //
+    // Emitting only the label (the previous behaviour) produced a bare
+    // "workbuddy_ui.png" with no chip — nothing for the extractor to
+    // find.
+    // Every kind, contact included, uses the [pinned …] shape:
+    // MessageBubble's extractPinnedContext already understands it and
+    // turns it back into a chip. Emitting a bare "@张三" for contacts
+    // gave the extractor nothing to match, so that bubble rendered as
+    // plain text while a pinned file rendered as a chip.
+    //
+    // The instruction block the model needs (<send-to …>) stays out —
+    // it is scaffolding, and the chip carries the same information.
+    const blocks = pinnedContexts.map(
+      (c) => `[pinned ${c.kind}: ${c.label}]\n${c.summary}\n[/pinned]`,
+    );
+    return blocks.join("\n") + "\n\n";
   },
 
   hasPending: () => get().attachments.some((a) => a.status === "uploading"),

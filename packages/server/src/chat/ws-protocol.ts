@@ -688,7 +688,15 @@ export function toWire(m: ChatMessage, opts: ToWireOpts = {}): WireMessage {
       // bubble shows their actual prose. The chip strip rendered from
       // `attachments[]` already conveys what's attached. The DB still
       // carries the marker for the agent's pi-ai context.
-      let text = stripAgentAttachmentMarkers(rawText);
+      // Rows written by the queue drain can carry their own
+      // displayText — what the user typed, without the scaffolding the
+      // model needs. Prefer it so a queued message renders like a
+      // normal one instead of showing <send-to …> until the next reload.
+      const storedDisplayText =
+        typeof obj.displayText === "string" && obj.displayText.length > 0
+          ? obj.displayText
+          : undefined;
+      let text = storedDisplayText ?? stripAgentAttachmentMarkers(rawText);
       // Attachment metadata: prefer the sibling `attachments` field
       // (server-set by SqliteSessionStorage.appendEntry for every
       // attachment, image or not). Fall back to deriving it from
