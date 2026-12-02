@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.154.0](https://github.com/tianshu-ai/tianshu/compare/v0.153.0...v0.154.0) (2026-12-02)
+
+
+### Features
+
+* **datasource:** manage personal connections from the panel; settings is tenant-only ([#766](https://github.com/tianshu-ai/tianshu/issues/766)) ([9fefc17](https://github.com/tianshu-ai/tianshu/commit/9fefc17bd4fbc74ede73ca8d94c144251ca94636))
+
 ## [0.153.0](https://github.com/tianshu-ai/tianshu/compare/v0.152.1...v0.153.0) (2026-12-02)
 
 
