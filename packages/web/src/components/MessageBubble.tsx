@@ -47,6 +47,11 @@ import {
   Paperclip,
   XCircle,
   FileText,
+  Folder,
+  ListTodo,
+  MessageSquare,
+  Globe,
+  Cylinder,
   Maximize2,
   X,
   Compass,
@@ -139,6 +144,7 @@ function A2aMessageCard({
 function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSessionId?: string | null }) {
   const isUser = m.role === "user";
   const { MarkdownBlock } = useUiPrimitives();
+  const t = useT();
   const isDark = useThemeStore((s) => s.resolved === "dark");  // classical resolves as light-family
   const proseInvert = isDark ? " prose-invert" : "";
 
@@ -392,13 +398,30 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
                   {(hasText || hasPins) && (
                     <div className={`group/msg relative ${isUser ? 'user-bubble' : 'ai-bubble'}`}>
                       {hasPins && (
-                        <div className="flex flex-wrap gap-1.5 rounded-t-xl border-b border-accent/10 bg-accent/5 px-4 py-2">
-                          {pins.map((p, i) => (
-                            <span key={i} className="inline-flex items-center gap-1 rounded-md border border-accent/20 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
-                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-                              {p.label}
-                            </span>
-                          ))}
+                        <div className="flex flex-wrap items-center gap-1.5 rounded-t-xl border-b border-accent/10 bg-accent/5 px-4 py-2">
+                          {pins.map((p, i) =>
+                            p.kind === "contact" ? (
+                              /* Addressee, not reference. Rendered as a
+                                 quiet inline header line — "发送给 · 名字"
+                                 with no chip chrome — so it reads as "who
+                                 this message is for" rather than as
+                                 another item in a list. */
+                              <span
+                                key={i}
+                                className="inline-flex max-w-full items-baseline gap-1.5"
+                                title={p.label}
+                              >
+                                <span className="flex-shrink-0 text-[10px] uppercase tracking-wide text-fg-fainter">
+                                  {t("mention.to")}
+                                </span>
+                                <span className="min-w-0 truncate text-[12px] font-medium text-accent">
+                                  {p.label.replace(/^@/, "")}
+                                </span>
+                              </span>
+                            ) : (
+                              <PinnedChip key={i} pin={p} t={t} />
+                            ),
+                          )}
                         </div>
                       )}
                       {!isUser && m.thinking && (
@@ -1766,6 +1789,46 @@ function RecallToolCallRow({ name, args, result }: { name: string; args: string;
  * "@张三 今天天气怎么样". The chip that replaces them carries the same
  * information in the same visual language as the other pins.
  */
+/**
+ * One reference chip in a message bubble's pin row.
+ *
+ * Each kind gets its own glyph so the row is scannable without reading
+ * labels — a file, a folder, a worker, a board and a datasource are
+ * different things to a reader even though they all end up in the same
+ * "context the user attached" list.
+ *
+ * Contacts are NOT rendered here: an addressee is a different idea from
+ * a reference, and the caller gives it its own inline treatment.
+ */
+const PIN_ICONS: Record<string, React.ReactNode> = {
+  file: <FileText size={11} />,
+  folder: <Folder size={11} />,
+  task: <ListTodo size={11} />,
+  message: <MessageSquare size={11} />,
+  worker: <Bot size={11} />,
+  board: <Globe size={11} />,
+  datasource: <Cylinder size={11} />,
+};
+
+function PinnedChip({
+  pin,
+  t,
+}: {
+  pin: { kind: string; label: string };
+  t: (k: string) => string;
+}) {
+  const icon = PIN_ICONS[pin.kind];
+  return (
+    <span
+      className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/20 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent"
+      title={pin.label}
+    >
+      {icon && <span className="flex-shrink-0">{icon}</span>}
+      <span className="min-w-0 truncate">{pin.label}</span>
+    </span>
+  );
+}
+
 function extractPinnedContext(text: string): { pins: { kind: string; label: string }[]; text: string } {
   const pins: { kind: string; label: string }[] = [];
 

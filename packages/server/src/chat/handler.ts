@@ -2073,20 +2073,35 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
   // stays as tianshu-specific glue (attachments + inbox events).
   const piSessionMetadata = await storage.getMetadata();
   const piStorage = new SqliteStorage(ctx.db, session.id);
-  // Monkey-patch piStorage.commit to splice attachments onto the
-  // first user message — SqliteSessionStorage.appendEntry used to
-  // do this, but pi-agent-core writes through piStorage, not storage.
-  if (originalAttachments && originalAttachments.length > 0) {
+  // Monkey-patch piStorage.commit to splice per-turn data onto the
+  // first user message — SqliteSessionStorage.appendEntry used to do
+  // this, but pi-agent-core writes through piStorage, not storage.
+  //
+  // displayText rides here too: it is what the user typed, without the
+  // scaffolding the model needs (<send-to …>, [pinned …]). Persisting
+  // it is what stops the bubble from showing raw text and then
+  // re-rendering as a chip a frame later.
+  if (
+    (originalAttachments && originalAttachments.length > 0) ||
+    args.displayText
+  ) {
     const origCommit = piStorage.commit.bind(piStorage);
-    let attachmentsSpliced = false;
+    let userMessagePatched = false;
     piStorage.commit = async (writes, commitCtx) => {
-      if (!attachmentsSpliced) {
+      if (!userMessagePatched) {
         for (const w of writes) {
           if (w.kind === "entry" && w.entry.type === "message" && (w.entry as any).message?.role === "user") {
             const m = (w.entry as any).message;
-            (w.entry as any).message = { ...m, attachments: originalAttachments };
-            attachmentsSpliced = true;
-            turnLog.info(`[handler] spliced ${originalAttachments.length} attachments onto user message`);
+            const patch: Record<string, unknown> = {};
+            if (originalAttachments && originalAttachments.length > 0) {
+              patch.attachments = originalAttachments;
+              turnLog.info(`[handler] spliced ${originalAttachments.length} attachments onto user message`);
+            }
+            if (args.displayText) {
+              patch.displayText = args.displayText;
+            }
+            (w.entry as any).message = { ...m, ...patch };
+            userMessagePatched = true;
             break;
           }
         }

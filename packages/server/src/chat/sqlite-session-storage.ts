@@ -194,6 +194,16 @@ export class SqliteSessionStorage
   pendingUserAttachments: PendingUserAttachments | null = null;
   /** Inbox events to splice onto the next persisted user message. */
   pendingInboxEvents: unknown[] | null = null;
+  /**
+   * What the user typed, without the scaffolding that rides along in
+   * the message text (pinned-context blocks, <send-to> instructions).
+   *
+   * Spliced onto the next persisted user message so `toWire` can echo
+   * the user's own words. Without it the optimistic bubble shows the
+   * clean text, then the server's echo replaces it with the raw
+   * content and the UI visibly re-renders mid-flash.
+   */
+  pendingDisplayText: string | null = null;
 
   /** Optional: when set, `getPathToRoot` reads the bytes for every
    *  `{type:"image"}` part it finds in a user message, runs them
@@ -302,6 +312,24 @@ export class SqliteSessionStorage
         message: merged as unknown as typeof entry.message,
       };
       this.pendingUserAttachments = null;
+    }
+    // Splice the user's own text onto the same message, so the bubble
+    // never shows scaffolding — even for the one frame between the
+    // optimistic insert and the server echo.
+    if (
+      this.pendingDisplayText !== null &&
+      mutated.type === "message" &&
+      mutated.message.role === "user"
+    ) {
+      const m = mutated.message as unknown as Record<string, unknown>;
+      mutated = {
+        ...mutated,
+        message: {
+          ...m,
+          displayText: this.pendingDisplayText,
+        } as unknown as typeof mutated.message,
+      };
+      this.pendingDisplayText = null;
     }
     // Splice inbox events onto user message (same pattern).
     if (

@@ -535,7 +535,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           s.messages.some((x) => x.id === s._optimisticUserMsgId)
         ) {
           const next = s.messages.map((x) =>
-            x.id === s._optimisticUserMsgId ? m.message : x,
+            x.id === s._optimisticUserMsgId
+              ? m.message
+              : x,
           );
           return { messages: next, _optimisticUserMsgId: null };
         }
