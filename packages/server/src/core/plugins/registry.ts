@@ -351,6 +351,16 @@ export class PluginRegistry {
         .map((p) => p.manifest.id),
     );
 
+    // TEMP DEBUG — does the plugin even survive the enable filter?
+    console.log("[plugin-enabled-debug]", {
+      tenantId: ctx.tenantId,
+      discovered: discovery.plugins.map((p) => p.manifest.id),
+      enabled: [...enabledIds],
+      mailEnabled: enabledIds.has("mail"),
+      mailConfig: JSON.stringify(cfg["mail"] ?? null),
+      sameTenant: ctx.tenantId,
+    });
+
     const ordered = topologicalOrder(discovery.plugins, enabledIds);
     const enabledById = new Map(
       discovery.plugins.map((p) => [p.manifest.id, p] as const),
