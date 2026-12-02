@@ -1142,6 +1142,13 @@ export class PluginRegistry {
     } catch (err) {
       return failed(p, requires, `module resolve threw: ${describe(err)}`);
     }
+    // TEMP DEBUG — plugin activation diagnosis.
+    console.log("[plugin-activate-debug]", {
+      pluginId: p.manifest.id,
+      entry: p.manifest.server.entry,
+      resolved: !!mod,
+      dir: p.dir,
+    });
     if (!mod) {
       return failed(
         p,

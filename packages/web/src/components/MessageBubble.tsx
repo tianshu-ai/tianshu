@@ -138,6 +138,7 @@ function A2aMessageCard({
 
 function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSessionId?: string | null }) {
   const isUser = m.role === "user";
+  const t = useT();
   const { MarkdownBlock } = useUiPrimitives();
   const isDark = useThemeStore((s) => s.resolved === "dark");  // classical resolves as light-family
   const proseInvert = isDark ? " prose-invert" : "";
@@ -392,13 +393,38 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
                   {(hasText || hasPins) && (
                     <div className={`group/msg relative ${isUser ? 'user-bubble' : 'ai-bubble'}`}>
                       {hasPins && (
-                        <div className="flex flex-wrap gap-1.5 rounded-t-xl border-b border-accent/10 bg-accent/5 px-4 py-2">
-                          {pins.map((p, i) => (
-                            <span key={i} className="inline-flex items-center gap-1 rounded-md border border-accent/20 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
-                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-                              {p.label}
-                            </span>
-                          ))}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-t-xl border-b border-border-subtle/50 px-4 py-1.5">
+                          {pins.map((p, i) =>
+                            p.kind === "contact" ? (
+                              /* Recipient, not reference. A line like
+                                 "发送给 Alex 的技术参谋" is the same
+                                 information a mail header gives — it
+                                 belongs above the message, in normal
+                                 reading order, not boxed like an
+                                 attachment. */
+                              <span
+                                key={i}
+                                className="inline-flex min-w-0 items-baseline gap-1.5"
+                                title={p.label}
+                              >
+                                <span className="flex-shrink-0 text-[10px] uppercase tracking-wider text-fg-fainter">
+                                  {t("mention.to")}
+                                </span>
+                                <span className="min-w-0 truncate text-[12px] font-medium text-fg-default">
+                                  {p.label.replace(/^@/, "")}
+                                </span>
+                              </span>
+                            ) : (
+                              <span
+                                key={i}
+                                className="inline-flex min-w-0 items-center gap-1 text-[11px] text-fg-muted"
+                                title={p.label}
+                              >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3 flex-shrink-0 text-fg-fainter"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+                                <span className="min-w-0 truncate">{p.label}</span>
+                              </span>
+                            ),
+                          )}
                         </div>
                       )}
                       {!isUser && m.thinking && (
