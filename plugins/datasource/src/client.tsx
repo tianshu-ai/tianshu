@@ -1,8 +1,11 @@
 // Data Sources plugin — side panel.
 // Query editor + results table for Neo4j/MySQL data sources.
 
-import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { Database, Play, Clock, Table2, Loader2, ArrowUp, ArrowDown, Filter, X, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, useRef, lazy, Suspense } from "react";
+import {
+  Database, Play, Clock, Table2, Loader2, ArrowUp, ArrowDown, Filter, X, Plus, Trash2,
+  Settings2, ArrowLeft, ChevronDown, ChevronRight, Zap, CheckCircle2, XCircle,
+} from "lucide-react";
 import type { PanelProps, PluginClientExports } from "@tianshu-ai/plugin-sdk/client";
 import { subscribeToWsEvent, usePluginT } from "@tianshu-ai/plugin-sdk/client";
 
@@ -12,6 +15,10 @@ interface Source {
   name: string;
   type: string;
   description: string;
+  /** "tenant" = shared with everyone in the tenant, "user" = this
+   *  account only. Surfaced in the picker so a shared connection is not
+   *  mistaken for one of your own. */
+  scope?: "tenant" | "user";
 }
 
 interface QueryResult {
@@ -38,6 +45,10 @@ function DataSourcePanel(_props: PanelProps) {
   const [showHistory, setShowHistory] = useState(false);
   const [schema, setSchema] = useState<string | null>(null);
   const [showSchema, setShowSchema] = useState(false);
+  // "query" is the normal editor; "connections" swaps the whole body for
+  // the user's own MCP-style connection manager. Same panel, no modal:
+  // the panel is ~320px wide, so a dialog would be more chrome than content.
+  const [view, setView] = useState<"query" | "connections">("query");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Listen for agent-pushed queries via ds_panel_fill WS event
@@ -94,6 +105,19 @@ function DataSourcePanel(_props: PanelProps) {
           .finally(() => setRunning(false));
       }
     });
+  }, []);
+
+  const reloadSources = useCallback(() => {
+    fetch(`${API_BASE}/connections`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { connections?: Source[] } | null) => {
+        const list = d?.connections ?? [];
+        setSources(list);
+        setSelected((prev) =>
+          prev && list.some((s) => s.name === prev) ? prev : (list[0]?.name ?? ""),
+        );
+      })
+      .catch(() => {});
   }, []);
 
   // Load sources
@@ -189,7 +213,7 @@ function DataSourcePanel(_props: PanelProps) {
         >
           {sources.map((s) => (
             <option key={s.name} value={s.name}>
-              {s.name} ({s.type})
+              {s.name} ({s.type}){s.scope === "user" ? " · " + t("panel.scopeUser") : s.scope === "tenant" ? " · " + t("panel.scopeTenant") : ""}
             </option>
           ))}
         </select>
@@ -209,7 +233,23 @@ function DataSourcePanel(_props: PanelProps) {
         >
           <Clock size={12} />
         </button>
+        <button
+          type="button"
+          onClick={() => setView((v) => (v === "query" ? "connections" : "query"))}
+          className={`rounded px-2 py-1 text-xs ${view === "connections" ? "bg-brand-600 text-white" : "text-fg-muted hover:bg-bg-raised"}`}
+          title={t("panel.manageConnections")}
+        >
+          <Settings2 size={12} />
+        </button>
       </div>
+
+      {view === "connections" ? (
+        <MyConnections
+          onBack={() => setView("query")}
+          onChanged={reloadSources}
+        />
+      ) : (
+        <>
 
       {/* Schema panel */}
       {showSchema && schema && (
@@ -302,6 +342,8 @@ function DataSourcePanel(_props: PanelProps) {
           {result.durationMs !== undefined && <span>{result.durationMs}ms</span>}
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -318,6 +360,333 @@ const METHOD_COLORS: Record<string, string> = {
   HEAD: "text-purple-400",
   OPTIONS: "text-fg-muted",
 };
+
+// ─── My Connections (user-scoped manager inside the panel) ───
+//
+// Deliberately a compact inline view rather than a modal: the panel is
+// narrow, connections are few, and the fields are driven by whatever the
+// server reports for each driver — so adding a new driver needs no change
+// here.
+function MyConnections({
+  onBack,
+  onChanged,
+}: {
+  onBack: () => void;
+  onChanged: () => void;
+}) {
+  const t = usePluginT("datasource");
+  const [types, setTypes] = useState<DriverType[]>([]);
+  const [conns, setConns] = useState<Record<string, ConnectionEntry>>({});
+  const [openName, setOpenName] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newType, setNewType] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [test, setTest] = useState<Record<string, { ok: boolean; msg: string }>>({});
+
+  const load = useCallback(() => {
+    fetch(`${API_BASE}/types`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { types?: DriverType[] } | null) => {
+        const list = d?.types ?? [];
+        setTypes(list);
+        setNewType((prev) => prev || (list[0]?.id ?? ""));
+      })
+      .catch(() => {});
+    fetch(`${API_BASE}/user-connections`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { connections?: Record<string, ConnectionEntry> } | null) => {
+        setConns(d?.connections ?? {});
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const save = useCallback(
+    async (next: Record<string, ConnectionEntry>) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const r = await fetch(`${API_BASE}/user-connections`, {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ connections: next }),
+        });
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || "Save failed");
+        setConns(next);
+        onChanged();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onChanged],
+  );
+
+  const remove = useCallback(
+    async (name: string) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const r = await fetch(
+          `${API_BASE}/user-connections/${encodeURIComponent(name)}`,
+          { method: "DELETE", credentials: "include" },
+        );
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || "Delete failed");
+        setConns((prev) => {
+          const next = { ...prev };
+          delete next[name];
+          return next;
+        });
+        onChanged();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onChanged],
+  );
+
+  const runTest = useCallback(async (name: string) => {
+    setTest((prev) => ({ ...prev, [name]: { ok: false, msg: "…" } }));
+    try {
+      const r = await fetch(`${API_BASE}/test/${encodeURIComponent(name)}`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const d = await r.json();
+      setTest((prev) => ({
+        ...prev,
+        [name]: { ok: !!d.ok, msg: d.ok ? t("ds.connected") : d.error || t("ds.failed") },
+      }));
+    } catch (err) {
+      setTest((prev) => ({
+        ...prev,
+        [name]: { ok: false, msg: err instanceof Error ? err.message : String(err) },
+      }));
+    }
+  }, [t]);
+
+  const add = useCallback(() => {
+    const name = newName.trim().replace(/[^a-zA-Z0-9_-]/g, "-");
+    if (!name || conns[name]) {
+      setError(name ? `"${name}" already exists` : "name is required");
+      return;
+    }
+    setError(null);
+    setConns((prev) => ({ ...prev, [name]: { type: newType, description: "" } }));
+    setNewName("");
+    setAdding(false);
+    setOpenName(name);
+  }, [newName, newType, conns]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="rounded p-1 text-fg-muted hover:bg-bg-raised"
+          title={t("panel.backToQuery")}
+        >
+          <ArrowLeft size={13} />
+        </button>
+        <span className="flex-1 text-xs font-medium text-fg-default">
+          {t("panel.myConnections")}
+        </span>
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          disabled={adding}
+          className="inline-flex items-center gap-1 rounded border border-border-default px-2 py-1 text-xs text-fg-muted hover:bg-bg-raised disabled:opacity-50"
+        >
+          <Plus size={11} /> {t("ds.add")}
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-2">
+        {adding && (
+          <div className="space-y-1.5 rounded-md border border-dashed border-border-default p-2">
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder={t("ds.connectionName")}
+              autoFocus
+              autoComplete="off"
+              className="w-full rounded border border-border-default bg-bg-elevated px-2 py-1 text-xs text-fg-default outline-none focus:border-brand-500"
+            />
+            <div className="flex items-center gap-1.5">
+              <select
+                value={newType}
+                onChange={(e) => setNewType(e.target.value)}
+                className="flex-1 rounded border border-border-default bg-bg-elevated px-2 py-1 text-xs text-fg-default"
+              >
+                {types.map((dt) => (
+                  <option key={dt.id} value={dt.id}>{dt.name}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={add}
+                className="rounded bg-brand-600 px-2 py-1 text-xs font-medium text-white hover:bg-brand-500"
+              >
+                {t("ds.add")}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setAdding(false); setNewName(""); }}
+                className="rounded px-2 py-1 text-xs text-fg-faint hover:text-fg-default"
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {Object.keys(conns).length === 0 && !adding && (
+          <p className="px-1 py-3 text-xs text-fg-faint">{t("ds.noConnections")}</p>
+        )}
+
+        {Object.entries(conns).map(([name, conn]) => {
+          const driver = types.find((dt) => dt.id === conn.type);
+          const expanded = openName === name;
+          const res = test[name];
+          return (
+            <div key={name} className="rounded-md border border-border-subtle">
+              <div className="flex items-center gap-1.5 px-2 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOpenName(expanded ? null : name)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                >
+                  {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                  <span className="truncate text-xs font-medium text-fg-default">{name}</span>
+                  <span className="rounded bg-bg-raised px-1 py-0.5 text-[10px] text-fg-faint">
+                    {conn.type}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runTest(name)}
+                  title={t("ds.testConnection")}
+                  className="rounded p-1 text-fg-faint hover:bg-bg-raised hover:text-fg-default"
+                >
+                  <Zap size={11} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => remove(name)}
+                  disabled={busy}
+                  title={t("common.delete")}
+                  className="rounded p-1 text-fg-faint hover:bg-rose-950/40 hover:text-danger disabled:opacity-50"
+                >
+                  <Trash2 size={11} />
+                </button>
+              </div>
+
+              {res && (
+                <div className={`flex items-center gap-1 px-2 pb-1 text-[11px] ${res.ok ? "text-success" : "text-danger"}`}>
+                  {res.ok ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
+                  <span className="truncate">{res.msg}</span>
+                </div>
+              )}
+
+              {expanded && (
+                <div className="space-y-1.5 border-t border-border-subtle px-2 py-2">
+                  <input
+                    value={String(conn.description ?? "")}
+                    onChange={(e) =>
+                      setConns((prev) => ({
+                        ...prev,
+                        [name]: { ...prev[name]!, description: e.target.value },
+                      }))
+                    }
+                    placeholder={t("ds.description")}
+                    className="w-full rounded border border-border-default bg-bg-elevated px-2 py-1 text-xs text-fg-default outline-none focus:border-brand-500"
+                  />
+                  {driver?.fields.map((f) => {
+                    if (f.showWhen) {
+                      const visible = Object.entries(f.showWhen).every(
+                        ([k, v]) => String((conn as Record<string, unknown>)[k] ?? "") === v,
+                      );
+                      if (!visible) return null;
+                    }
+                    return (
+                      <input
+                        key={f.key}
+                        type={f.secret ? "password" : "text"}
+                        value={String((conn as Record<string, unknown>)[f.key] ?? "")}
+                        onChange={(e) =>
+                          setConns((prev) => ({
+                            ...prev,
+                            [name]: { ...prev[name]!, [f.key]: e.target.value },
+                          }))
+                        }
+                        placeholder={`${t(f.label)}${f.placeholder ? ` — ${f.placeholder}` : ""}`}
+                        autoComplete="off"
+                        data-1p-ignore
+                        className="w-full rounded border border-border-default bg-bg-elevated px-2 py-1 text-xs text-fg-default outline-none focus:border-brand-500"
+                      />
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => save(conns)}
+                    disabled={busy}
+                    className="inline-flex items-center gap-1 rounded bg-brand-600 px-2 py-1 text-xs font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+                  >
+                    {busy && <Loader2 size={11} className="animate-spin" />}
+                    {t("common.save")}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {error && (
+        <div className="border-t border-border-subtle px-3 py-1.5 text-[11px] text-danger">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Driver field types (mirrors /types payload) ─────────────
+
+interface DriverField {
+  key: string;
+  label: string;
+  placeholder?: string;
+  secret?: boolean;
+  required?: boolean;
+  fieldType?: "text" | "select";
+  options?: Array<{ value: string; label: string }>;
+  showWhen?: Record<string, string>;
+}
+
+interface DriverType {
+  id: string;
+  name: string;
+  fields: DriverField[];
+}
+
+interface ConnectionEntry {
+  type: string;
+  description?: string;
+  [key: string]: unknown;
+}
 
 function RestQueryEditor({
   method, onMethodChange, path, onPathChange,
