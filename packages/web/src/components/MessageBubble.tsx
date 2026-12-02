@@ -143,8 +143,8 @@ function A2aMessageCard({
 
 function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSessionId?: string | null }) {
   const isUser = m.role === "user";
-  const { MarkdownBlock } = useUiPrimitives();
   const t = useT();
+  const { MarkdownBlock } = useUiPrimitives();
   const isDark = useThemeStore((s) => s.resolved === "dark");  // classical resolves as light-family
   const proseInvert = isDark ? " prose-invert" : "";
 
@@ -398,23 +398,24 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
                   {(hasText || hasPins) && (
                     <div className={`group/msg relative ${isUser ? 'user-bubble' : 'ai-bubble'}`}>
                       {hasPins && (
-                        <div className="flex flex-wrap items-center gap-1.5 rounded-t-xl border-b border-accent/10 bg-accent/5 px-4 py-2">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-t-xl border-b border-border-subtle/50 px-4 py-1.5">
                           {pins.map((p, i) =>
                             p.kind === "contact" ? (
-                              /* Addressee, not reference. Rendered as a
-                                 quiet inline header line — "发送给 · 名字"
-                                 with no chip chrome — so it reads as "who
-                                 this message is for" rather than as
-                                 another item in a list. */
+                              /* Recipient, not reference. A line like
+                                 "发送给 Alex 的技术参谋" is the same
+                                 information a mail header gives — it
+                                 belongs above the message, in normal
+                                 reading order, not boxed like an
+                                 attachment. */
                               <span
                                 key={i}
-                                className="inline-flex max-w-full items-baseline gap-1.5"
+                                className="inline-flex min-w-0 items-baseline gap-1.5"
                                 title={p.label}
                               >
-                                <span className="flex-shrink-0 text-[10px] uppercase tracking-wide text-fg-fainter">
+                                <span className="flex-shrink-0 text-[10px] uppercase tracking-wider text-fg-fainter">
                                   {t("mention.to")}
                                 </span>
-                                <span className="min-w-0 truncate text-[12px] font-medium text-accent">
+                                <span className="min-w-0 truncate text-[12px] font-medium text-fg-default">
                                   {p.label.replace(/^@/, "")}
                                 </span>
                               </span>

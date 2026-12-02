@@ -109,6 +109,17 @@ export async function buildReloadingBuiltinResolver(
   };
 }
 
+/** Package name of a plugin dir, for a runnable build hint. */
+function readPackageName(pluginDir: string): string | null {
+  try {
+    const raw = fs.readFileSync(path.join(pluginDir, "package.json"), "utf8");
+    const name = (JSON.parse(raw) as { name?: unknown }).name;
+    return typeof name === "string" && name.length > 0 ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 async function scanPlugins(
   opts: BuiltinLoaderOpts,
 ): Promise<Record<string, PluginServerModule>> {
@@ -150,9 +161,20 @@ async function scanPlugins(
     try {
       stat = fs.statSync(distFile);
     } catch {
+      // Name the exact command. The previous message ("run npm run
+      // build") left the operator to work out which workspace, and the
+      // symptom downstream is a plugin that reports
+      // "server.entry … not registered" — a message that says nothing
+      // about a missing build. Someone hit this on a fresh clone where
+      // a single plugin had never been compiled.
+      const pkg = readPackageName(pluginDir);
+      const hint = pkg
+        ? `npm run build --workspace=${pkg}`
+        : `npm run build --workspace=${path.relative(path.resolve(pluginDir, "..", ".."), pluginDir)}`;
       log(
         "warn",
-        `[builtin-loader] ${id}: ${distFile} missing — run \`npm run build\` to compile builtin plugins`,
+        `[builtin-loader] ${id}: ${distFile} missing — run \`${hint}\` ` +
+          `(or \`npm run build\` at the repo root for everything)`,
       );
       continue;
     }
