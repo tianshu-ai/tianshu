@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.153.0](https://github.com/tianshu-ai/tianshu/compare/v0.152.1...v0.153.0) (2026-12-02)
+
+
+### Features
+
+* **mcp:** platform/tenant scopes, encrypted credentials, header-based auth ([#764](https://github.com/tianshu-ai/tianshu/issues/764)) ([ca08af2](https://github.com/tianshu-ai/tianshu/commit/ca08af2c98d540dd7e2f420a6b8fc0ca2919f388))
+
 ## [0.152.1](https://github.com/tianshu-ai/tianshu/compare/v0.152.0...v0.152.1) (2026-12-02)
 
 
