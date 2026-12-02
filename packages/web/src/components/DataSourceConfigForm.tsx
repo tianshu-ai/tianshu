@@ -64,9 +64,20 @@ const API_BASE = "/api/p/datasource";
 
 // ─── Main form ──────────────────────────────────────────────
 
+/**
+ * Settings page form for the datasource plugin.
+ *
+ * Admin-only surface: it edits the TENANT connection list, which every
+ * user in the tenant shares. Personal connections are managed from the
+ * side panel (plugins/datasource/src/client.tsx), so there is no
+ * user tab here — having both in one place made it ambiguous which list
+ * a Save would write to.
+ *
+ * A non-admin who reaches this form (the plugin page is visible to
+ * members) sees a short explanation instead of an empty editor.
+ */
 export function DataSourceConfigForm({ plugin }: { plugin: PluginListEntry }) {
   const t = useT();
-  const [tab, setTab] = useState<"tenant" | "user">("user");
   const [isAdmin, setIsAdmin] = useState(false);
   const [types, setTypes] = useState<DriverType[]>(DRIVER_TYPES);
 
@@ -91,39 +102,15 @@ export function DataSourceConfigForm({ plugin }: { plugin: PluginListEntry }) {
       .catch(() => {});
   }, []);
 
+  if (!isAdmin) {
+    return (
+      <p className="text-xs text-fg-faint">{t("ds.tenantAdminOnly")}</p>
+    );
+  }
+
   return (
     <div className="space-y-4">
-      {/* Tabs */}
-      <div className="flex items-center gap-0 border-b border-border-subtle">
-        <button
-          type="button"
-          onClick={() => setTab("user")}
-          className={tab === "user" ? TAB_ACTIVE : TAB_INACTIVE}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <User size={12} />
-            {t("ds.myConnections")}
-          </span>
-        </button>
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setTab("tenant")}
-            className={tab === "tenant" ? TAB_ACTIVE : TAB_INACTIVE}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Building2 size={12} />
-              {t("ds.tenantConnections")}
-            </span>
-          </button>
-        )}
-      </div>
-
-      {tab === "tenant" && isAdmin ? (
-        <TenantConnectionsForm plugin={plugin} types={types} />
-      ) : (
-        <UserConnectionsForm types={types} />
-      )}
+      <TenantConnectionsForm plugin={plugin} types={types} />
     </div>
   );
 }
@@ -222,7 +209,15 @@ function TenantConnectionsForm({ plugin, types }: { plugin: PluginListEntry; typ
 
 // ─── User connections ───────────────────────────────────────
 
-function UserConnectionsForm({ types }: { types: DriverType[] }) {
+export function UserConnectionsForm({
+  types,
+  onSaved,
+}: {
+  types: DriverType[];
+  /** Called after a successful save/delete so a host (e.g. the side
+   *  panel) can refresh whatever it derived from these connections. */
+  onSaved?: () => void;
+}) {
   const t = useT();
   const [connections, setConnections] = useState<Record<string, ConnectionEntry>>({});
   const [dirty, setDirty] = useState(false);
@@ -260,6 +255,7 @@ function UserConnectionsForm({ types }: { types: DriverType[] }) {
       });
       const data = await res.json();
       if (!data.ok) setError(data.error || "Delete failed");
+      else onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -284,12 +280,13 @@ function UserConnectionsForm({ types }: { types: DriverType[] }) {
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "Save failed");
       setDirty(false);
+      onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
-  }, [connections]);
+  }, [connections, onSaved]);
 
   async function testConnection(name: string) {
     setTestResults((prev) => ({ ...prev, [name]: { ok: false, msg: t("ds.testing") } }));

@@ -3,7 +3,6 @@
   "manifest.description": "Connect agents to databases: Neo4j, MySQL, and more. Query, write, and inspect schema across multiple data sources.",
   "manifest.topBarButtons.toggle": "Data Sources",
   "manifest.rightPanels.main": "Data Sources",
-
   "panel.schemaTitle": "Schema",
   "panel.historyTitle": "History",
   "panel.hintRun": "⌘+Enter to run",
@@ -18,5 +17,21 @@
   "panel.nullCell": "NULL",
   "panel.placeholderNeo4j": "MATCH (n) RETURN n LIMIT 10",
   "panel.placeholderRest": "GET /endpoint?param=value",
-  "panel.placeholderSql": "SELECT * FROM table_name LIMIT 10"
+  "panel.placeholderSql": "SELECT * FROM table_name LIMIT 10",
+  "panel.manageConnections": "My connections",
+  "panel.myConnections": "My connections",
+  "panel.backToQuery": "Back to query",
+  "panel.connectionsHint": "Connections you add here are private to you.",
+  "panel.scopeTenant": "tenant-level",
+  "panel.scopeUser": "user-level",
+  "common.cancel": "Cancel",
+  "common.delete": "Delete",
+  "common.save": "Save",
+  "ds.add": "Add",
+  "ds.connected": "Connected",
+  "ds.connectionName": "Connection name",
+  "ds.description": "Description",
+  "ds.failed": "Failed",
+  "ds.noConnections": "No connections yet.",
+  "ds.testConnection": "Test connection"
 }

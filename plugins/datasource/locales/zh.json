@@ -3,7 +3,6 @@
   "manifest.description": "将 Agent 连接到数据库：Neo4j、MySQL 等。跨多个数据源查询、写入和查看 Schema。",
   "manifest.topBarButtons.toggle": "数据源",
   "manifest.rightPanels.main": "数据源",
-
   "panel.schemaTitle": "Schema",
   "panel.historyTitle": "历史",
   "panel.hintRun": "⌘+Enter 执行",
@@ -18,5 +17,21 @@
   "panel.nullCell": "NULL",
   "panel.placeholderNeo4j": "MATCH (n) RETURN n LIMIT 10",
   "panel.placeholderRest": "GET /endpoint?param=value",
-  "panel.placeholderSql": "SELECT * FROM table_name LIMIT 10"
+  "panel.placeholderSql": "SELECT * FROM table_name LIMIT 10",
+  "panel.manageConnections": "我的连接",
+  "panel.myConnections": "我的连接",
+  "panel.backToQuery": "返回查询",
+  "panel.connectionsHint": "这里添加的连接只有你自己能用。",
+  "panel.scopeTenant": "租户级",
+  "panel.scopeUser": "用户级",
+  "common.cancel": "取消",
+  "common.delete": "删除",
+  "common.save": "保存",
+  "ds.add": "添加",
+  "ds.connected": "连接成功",
+  "ds.connectionName": "连接名称",
+  "ds.description": "说明",
+  "ds.failed": "连接失败",
+  "ds.noConnections": "还没有配置连接。",
+  "ds.testConnection": "测试连接"
 }

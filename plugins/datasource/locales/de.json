@@ -3,7 +3,6 @@
   "manifest.description": "Agents mit Datenbanken verbinden: Neo4j, MySQL und mehr. Abfragen, Schreiben und Schema-Inspektion über mehrere Datenquellen.",
   "manifest.topBarButtons.toggle": "Datenquellen",
   "manifest.rightPanels.main": "Datenquellen",
-
   "panel.schemaTitle": "Schema",
   "panel.historyTitle": "Verlauf",
   "panel.hintRun": "⌘+Enter zum Ausführen",
@@ -18,5 +17,21 @@
   "panel.nullCell": "NULL",
   "panel.placeholderNeo4j": "MATCH (n) RETURN n LIMIT 10",
   "panel.placeholderRest": "GET /endpoint?param=value",
-  "panel.placeholderSql": "SELECT * FROM table_name LIMIT 10"
+  "panel.placeholderSql": "SELECT * FROM table_name LIMIT 10",
+  "panel.manageConnections": "Meine Verbindungen",
+  "panel.myConnections": "Meine Verbindungen",
+  "panel.backToQuery": "Zurück zur Abfrage",
+  "panel.connectionsHint": "Hier hinzugefügte Verbindungen sind nur für Sie sichtbar.",
+  "panel.scopeTenant": "Tenant-Ebene",
+  "panel.scopeUser": "Benutzer-Ebene",
+  "common.cancel": "Abbrechen",
+  "common.delete": "Löschen",
+  "common.save": "Speichern",
+  "ds.add": "Hinzufügen",
+  "ds.connected": "Verbunden",
+  "ds.connectionName": "Verbindungsname",
+  "ds.description": "Beschreibung",
+  "ds.failed": "Fehlgeschlagen",
+  "ds.noConnections": "Noch keine Verbindungen.",
+  "ds.testConnection": "Verbindung testen"
 }
