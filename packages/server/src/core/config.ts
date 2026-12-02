@@ -114,6 +114,15 @@ export interface MossLiveConfig {
 
 export interface McpUserConfig {
   servers?: McpServerEntry[];
+  /**
+   * Ids switched off at this layer. A tenant uses this to disable a
+   * platform-provided server without copying it: the platform keeps
+   * owning url/credentials, so later platform edits still take effect.
+   *
+   * Ignored at the platform layer (nothing above it to inherit from) but
+   * stored symmetrically so the same shape works for nested layers.
+   */
+  disabled?: string[];
 }
 
 export interface McpServerEntry {
@@ -128,10 +137,23 @@ export interface McpServerEntry {
   /** Optional Host header override (when fronting an upstream that
    *  validates Host — e.g. Playwright MCP behind a port forward). */
   upstreamHost?: string;
+  /** Extra HTTP headers for every request to this server. Hosted MCP
+   *  servers usually authenticate with `Authorization: Bearer <token>`
+   *  instead of embedding a secret in the URL. Masked on read by the
+   *  `/api/mcp` surface; see `maskMcpSecrets`. */
+  headers?: Record<string, string>;
   /** Whether the server is currently active. Stored on the entry
    *  rather than as a separate map so `mcp.servers[]` is a single
    *  source of truth. Default true. */
   enabled?: boolean;
+  /**
+   * Set by mergeMcpConfig() on entries inherited from the platform
+   * layer. Not persisted — it exists so the runtime knows which secrets
+   * bucket to read: a platform entry's credentials live under the
+   * reserved `_platform` scope, not under whichever tenant happens to
+   * be resolving it.
+   */
+  inheritedFrom?: "platform";
 }
 
 /** Fields that ONLY the global config controls. Tenant config attempting these is rejected. */
@@ -757,9 +779,63 @@ export function mergeConfigs(global: GlobalConfig, tenant: TenantConfig): Resolv
     apiKeys: { ...global.apiKeys, ...tenant.apiKeys },
     outputLanguage: tenant.outputLanguage ?? global.outputLanguage,
     plugins: { ...global.plugins, ...tenant.plugins },
-    mcp: tenant.mcp ?? global.mcp,
+    mcp: mergeMcpConfig(global.mcp, tenant.mcp),
     mossLive: tenant.mossLive ?? global.mossLive,
   };
+}
+
+/**
+ * Layer platform and tenant MCP servers.
+ *
+ * Same id in both layers means the tenant shadows the platform entry —
+ * that is the whole point of allowing a tenant to configure MCP at all:
+ * it should be able to point an inherited server at a different URL, or
+ * swap in its own credentials, without losing every other server the
+ * platform provides.
+ *
+ * Order is preserved: platform entries first (in their configured
+ * order), then tenant-only additions. A shadowed entry keeps the
+ * platform's position so the UI doesn't reshuffle when a tenant
+ * overrides one field.
+ */
+function mergeMcpConfig(
+  platform: McpUserConfig | undefined,
+  tenant: McpUserConfig | undefined,
+): McpUserConfig | undefined {
+  const base = platform?.servers ?? [];
+  const over = tenant?.servers ?? [];
+  if (base.length === 0 && over.length === 0) {
+    return tenant ?? platform;
+  }
+  const byId = new Map<string, McpServerEntry>();
+  const order: string[] = [];
+  for (const e of base) {
+    if (!byId.has(e.id)) order.push(e.id);
+    byId.set(e.id, e);
+  }
+  for (const e of over) {
+    if (!byId.has(e.id)) order.push(e.id);
+    byId.set(e.id, e);
+  }
+  // A tenant turns a platform server off by listing its id, not by
+  // copying the entry, so `enabled` here is the merged view of that
+  // decision: platform default, unless this layer switched it off.
+  const off = new Set(tenant?.disabled ?? []);
+  const platformIds = new Set(base.map((e) => e.id));
+  const tenantIds = new Set(over.map((e) => e.id));
+  const servers = order.map((id) => {
+    const e = byId.get(id)!;
+    // Tag which layer owns the entry. A tenant override of a platform id
+    // owns its own credentials (they were saved into the tenant's
+    // bucket); an untouched platform entry keeps reading from
+    // `_platform`.
+    const inheritedFrom =
+      platformIds.has(id) && !tenantIds.has(id) ? ("platform" as const) : undefined;
+    const tagged = inheritedFrom ? { ...e, inheritedFrom } : e;
+    if (!off.has(id)) return tagged;
+    return { ...tagged, enabled: false };
+  });
+  return { ...(tenant ?? platform ?? {}), servers };
 }
 
 /** Atomic write. Writes to a temp file first, then rename. */

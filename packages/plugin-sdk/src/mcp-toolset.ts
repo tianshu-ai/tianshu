@@ -85,6 +85,12 @@ export interface McpToolsetOptions {
    *  here. Defaults to undefined (use whatever the URL implies,
    *  i.e. trust Node fetch). */
   upstreamHost?: string;
+  /** Extra HTTP headers sent on every request to the upstream MCP
+   *  server — `Authorization` is the common case (hosted MCP servers
+   *  hand out a bearer token rather than a shared URL). Spread into
+   *  the transport's `requestInit`, so it applies to the handshake,
+   *  `tools/list` and `tools/call` alike. */
+  headers?: Record<string, string>;
   /** Optional name allowlist/denylist/predicate. Applied to the
    *  raw MCP tool list before reflection. */
   filter?: McpToolFilter;
@@ -141,6 +147,7 @@ export class McpToolset implements ToolsetProvider {
   readonly prefix: string;
   private readonly resolve: McpEndpointResolver;
   private readonly upstreamHost: string | undefined;
+  private readonly headers: Record<string, string> | undefined;
   private readonly filter: McpToolFilter | undefined;
   private readonly describe:
     | ((t: McpToolDescriptor) => string | undefined)
@@ -159,6 +166,7 @@ export class McpToolset implements ToolsetProvider {
     this.prefix = opts.prefix ?? `${opts.name}_`;
     this.resolve = opts.resolve;
     this.upstreamHost = opts.upstreamHost;
+    this.headers = opts.headers;
     this.filter = opts.filter;
     this.describe = opts.describe;
     this.callTimeoutMs = opts.callTimeoutMs ?? 60_000;
@@ -320,8 +328,38 @@ export class McpToolset implements ToolsetProvider {
     const fetchImpl = this.upstreamHost
       ? makeNodeHttpFetch(this.upstreamHost)
       : undefined;
+
+    // Static headers must be injected through `fetch`, not through the
+    // transport's `requestInit.headers`.
+    //
+    // StreamableHTTPClientTransport.send() builds its headers from
+    // _commonHeaders() (session id, protocol version, OAuth token)
+    // and then assigns that object over the spread of requestInit:
+    //
+    //   const init = { ...this._requestInit, method: 'POST', headers, ... }
+    //
+    // so a `headers` key inside requestInit is silently replaced on
+    // every request — the handshake and tools/list both go out
+    // unauthenticated while the config looks correct. Merging at the
+    // fetch layer keeps them, and still lets the transport add its own.
+    const baseFetch = fetchImpl ?? fetch;
+    const fetchWithAuth = this.headers
+      ? (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const merged = new Headers(init?.headers);
+          for (const [k, v] of Object.entries(this.headers!)) {
+            // Don't clobber anything the transport set deliberately
+            // (content-type, accept, mcp-session-id).
+            if (!merged.has(k)) merged.set(k, v);
+          }
+          // makeNodeHttpFetch takes string | URL; plain fetch takes
+          // either, so narrow to the narrower of the two signatures.
+          const href = input instanceof Request ? input.url : input;
+          return baseFetch(href, { ...init, headers: merged });
+        }) as typeof fetch
+      : baseFetch;
+
     const transport = new StreamableHTTPClientTransport(url, {
-      ...(fetchImpl ? { fetch: fetchImpl } : {}),
+      fetch: fetchWithAuth,
     });
     const client = new Client(this.clientInfo, {
       // We don't need server-initiated requests for tools-only use.

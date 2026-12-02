@@ -29,9 +29,15 @@ import {
   XCircle,
 } from "lucide-react";
 import { useT } from "../../hooks/useT";
+import { useChatStore } from "../../stores/chat-store";
+
+/** Runtime origin of an entry. `platform` and `tenant` are both
+ *  host-configured; they differ only in which config file owns them,
+ *  which is what the admin pages split on. */
+type McpSource = "plugin" | "platform" | "tenant" | "user";
 
 interface ServerEntry {
-  source: "plugin" | "user";
+  source: McpSource;
   sourceId: string;
   id: string;
   displayName: string;
@@ -49,6 +55,11 @@ interface UserEntryShape {
   prefix?: string;
   upstreamHost?: string;
   enabled: boolean;
+  /** Sent on every upstream request. Secret values come back masked. */
+  headers?: Record<string, string>;
+  /** Set on the tenant page for entries that come from the platform
+   *  layer: read-only except for the enable/disable toggle. */
+  inherited?: boolean;
 }
 
 interface McpToolsetSnapshot {
@@ -61,15 +72,48 @@ interface McpToolsetSnapshot {
 }
 
 interface ApiResponse {
+  /** Merged runtime view the agent sees. */
   servers: ServerEntry[];
+  /** `~/.tianshu/config.json` → mcp.servers[]. */
+  platformServers?: UserEntryShape[];
+  /** This tenant's own overrides, `<tenant>/config.json` → mcp.servers[]. */
+  overrides?: UserEntryShape[];
+  /** Platform ids this tenant switched off via `mcp.disabled[]`. */
+  disabled?: string[];
 }
 
-export default function McpServersPage() {
+/**
+ * One MCP admin page, two scopes.
+ *
+ * `platform` edits `~/.tianshu/config.json` → mcp.servers[]: the set every
+ * tenant inherits. `tenant` edits `<tenant>/config.json` → mcp.servers[]:
+ * this tenant's overrides, matched by id. They are separate pages on
+ * purpose — a single page listing both layers left the operator guessing
+ * which one a Save would touch (same split as platform vs tenant models).
+ *
+ * Plugin-contributed servers stay visible on the platform page: they are
+ * process-wide, not per-tenant, and read-only from here either way.
+ */
+export default function McpServersPage({
+  scope = "platform",
+}: {
+  scope?: "platform" | "tenant";
+}) {
   const t = useT();
+  const tenantId = useChatStore((s) => s.me?.tenantId ?? "");
+
   const [servers, setServers] = useState<ServerEntry[] | null>(null);
+  const [pluginServers, setPluginServers] = useState<ServerEntry[]>([]);
+  const [platformIds, setPlatformIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [editing, setEditing] = useState<UserEntryShape | "new" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [own, setOwn] = useState<UserEntryShape[]>([]);
+
+  const isTenant = scope === "tenant";
+  const ownUrl = isTenant
+    ? `/api/admin/tenants/${encodeURIComponent(tenantId)}/mcp`
+    : "/api/admin/mcp/servers";
 
   const fetchServers = useCallback(async () => {
     setLoading(true);
@@ -81,28 +125,196 @@ export default function McpServersPage() {
         throw new Error(`HTTP ${r.status}: ${text.slice(0, 200)}`);
       }
       const j = (await r.json()) as ApiResponse;
-      setServers(j.servers ?? []);
+      const all = j.servers ?? [];
+      const platform = j.platformServers ?? [];
+      const overrides = j.overrides ?? [];
+      const disabled = new Set(j.disabled ?? []);
+
+      setOwn(
+        (isTenant ? overrides : platform).map((e) => ({
+          id: e.id,
+          displayName: e.displayName,
+          url: e.url,
+          prefix: e.prefix,
+          upstreamHost: e.upstreamHost,
+          enabled: e.enabled !== false,
+          headers: e.headers,
+        })),
+      );
+      setPlatformIds(new Set(platform.map((e) => e.id)));
+      setPluginServers(all.filter((s) => s.source === "plugin"));
+
+      // Render from config, not from the merged runtime view: a server
+      // that was just added has no toolset until McpManager rebuilds and
+      // its first tools/list completes, so the runtime view lags by a
+      // moment — filtering by it made a successful save look like
+      // nothing happened.
+      //
+      // Scope decides WHICH config:
+      //   platform page -> only platform entries (it edits that file)
+      //   tenant page   -> platform entries PLUS this tenant's own,
+      //                    because a tenant inherits everything the
+      //                    platform defines and can only switch those
+      //                    inherited ones on/off. Showing only the
+      //                    overrides left the tenant page looking empty
+      //                    whenever the platform supplied the servers.
+      const ownList = isTenant
+        ? [
+            ...platform.map((e) => ({ ...e, inherited: true })),
+            ...overrides.map((e) => ({ ...e, inherited: false })),
+          ]
+        : platform;
+      const runtimeById = new Map(all.map((s) => [s.id, s]));
+      setServers(
+        ownList.map((e) => {
+          // A tenant's `disabled[]` beats whatever the platform entry
+          // says — that list IS the tenant's decision about inheritance.
+          const effectiveEnabled =
+            e.inherited === true && disabled.has(e.id)
+              ? false
+              : e.enabled !== false;
+          const runtime = runtimeById.get(e.id);
+          return runtime
+            ? { ...runtime, userEntry: e, enabled: effectiveEnabled }
+            : {
+                source: isTenant ? "tenant" : "platform",
+                sourceId: "core",
+                id: e.id,
+                displayName: e.displayName ?? e.id,
+                enabled: effectiveEnabled,
+                providerName: e.displayName ?? e.id,
+                toolCount: 0,
+                snapshot: null,
+                userEntry: e,
+              };
+        }),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isTenant]);
 
   useEffect(() => {
     void fetchServers();
   }, [fetchServers]);
 
-  const grouped = useMemo(() => {
-    const out: { source: "plugin" | "user"; items: ServerEntry[] }[] = [
-      { source: "plugin", items: [] },
-      { source: "user", items: [] },
-    ];
-    for (const s of servers ?? []) {
-      out.find((g) => g.source === s.source)?.items.push(s);
-    }
-    return out;
-  }, [servers]);
+  const onSaveEntry = useCallback(
+    async (entry: UserEntryShape) => {
+      setSaving(true);
+      setError(null);
+      try {
+        // `own` is the writable half of the scope: every platform entry
+        // on the platform page, only the tenant's own entries on the
+        // tenant page. Inherited entries are never copied into the
+        // tenant file — a toggle on one of them records an override.
+        const next = [...own];
+        const idx = next.findIndex((e) => e.id === entry.id);
+        if (idx === -1) next.push(entry);
+        else next[idx] = entry;
+        const r = await fetch(ownUrl, {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ servers: next }),
+        });
+        if (!r.ok) {
+          const j = await r.json().catch(() => ({}));
+          throw new Error(j.message ?? `HTTP ${r.status}`);
+        }
+        await fetchServers();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [own, ownUrl, fetchServers],
+  );
+
+  /**
+   * Enable/disable exactly one entry.
+   *
+   * The mechanism depends on who owns it, and every branch writes only
+   * this entry:
+   *  - inherited platform entry (tenant page) -> POST .../mcp/disabled,
+   *    which records the id instead of copying the platform config
+   *  - entry owned by this scope -> PATCH .../mcp/servers/:id
+   *
+   * Deliberately NOT routed through onSaveEntry: that re-sends the whole
+   * list, so a stale array in this tab would revert any entry changed
+   * elsewhere in the meantime.
+   */
+  const onSetEnabled = useCallback(
+    async (id: string, enabled: boolean) => {
+      setSaving(true);
+      setError(null);
+      try {
+        const inherited = isTenant && platformIds.has(id);
+        const url = inherited
+          ? `/api/admin/tenants/${encodeURIComponent(tenantId)}/mcp/disabled`
+          : isTenant
+            ? `/api/admin/tenants/${encodeURIComponent(tenantId)}/mcp/servers/${encodeURIComponent(id)}`
+            : `/api/admin/mcp/servers/${encodeURIComponent(id)}`;
+        const r = await fetch(url, {
+          method: inherited ? "POST" : "PATCH",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, enabled }),
+        });
+        if (!r.ok) {
+          const j = await r.json().catch(() => ({}));
+          throw new Error(j.message ?? `HTTP ${r.status}`);
+        }
+        // Enabling rebuilds the toolset server-side but its first
+        // tools/list is async, so the immediate re-read still sees an
+        // empty snapshot. Probe it explicitly and wait for the result
+        // before refreshing the list — otherwise the card stays at
+        // "0 tools" until the page is reloaded.
+        if (enabled) {
+          await fetch(
+            `/api/mcp/servers/${encodeURIComponent(id)}/refresh`,
+            { method: "POST", credentials: "include" },
+          ).catch(() => undefined);
+        }
+        await fetchServers();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [isTenant, tenantId, platformIds, fetchServers],
+  );
+
+  const onRemoveEntry = useCallback(
+    async (id: string) => {
+      setSaving(true);
+      setError(null);
+      try {
+        const next = own.filter((e) => e.id !== id);
+        const r = await fetch(ownUrl, {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ servers: next }),
+        });
+        if (!r.ok) {
+          const j = await r.json().catch(() => ({}));
+          throw new Error(j.message ?? `HTTP ${r.status}`);
+        }
+        await fetchServers();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [own, ownUrl, fetchServers],
+  );
+
+  const [editing, setEditing] = useState<UserEntryShape | "new" | null>(null);
 
   return (
     <div className="mx-auto max-w-5xl p-6">
@@ -110,15 +322,28 @@ export default function McpServersPage() {
         <div className="min-w-0 flex-1">
           <h1 className="flex items-center gap-2 text-xl font-semibold text-fg-default">
             <Server size={18} className="text-brand-400" />
-            {t("mcp.title")}
+            {isTenant ? t("mcp.title.tenant") : t("mcp.title")}
           </h1>
           <p className="mt-1 text-sm text-fg-faint">
-            {t("mcp.description")}
+            {isTenant ? t("mcp.description.tenant") : t("mcp.description")}
           </p>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            <span
+              className={`rounded-full border px-2 py-0.5 font-medium ${
+                isTenant
+                  ? "border-amber-600/40 bg-amber-500/10 text-amber-300"
+                  : "border-link/40 bg-link/10 text-link"
+              }`}
+            >
+              {isTenant ? t("mcp.scope.tenant") : t("mcp.scope.platform")}
+            </span>
+            <span className="text-fg-fainter">
+              {isTenant
+                ? t("mcp.scope.tenantHint")
+                : t("mcp.scope.platformHint")}
+            </span>
+          </div>
         </div>
-        {/* flex-shrink-0 + whitespace-nowrap on each button so the
-         *  header description can wrap freely without compressing
-         *  the action buttons into 2-line boxes. */}
         <div className="flex flex-shrink-0 items-center gap-2">
           <button
             type="button"
@@ -132,7 +357,8 @@ export default function McpServersPage() {
           <button
             type="button"
             onClick={() => setEditing("new")}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-500"
+            disabled={saving || (isTenant && !tenantId)}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-500 disabled:opacity-50"
           >
             <Plus size={12} />
             {t("mcp.addServer")}
@@ -149,16 +375,29 @@ export default function McpServersPage() {
 
       {servers && (
         <div className="space-y-6">
-          {grouped.map((g) => (
+          <SourceGroup
+            source={isTenant ? "tenant" : "platform"}
+            items={servers}
+            onEdit={(entry) => setEditing(entry)}
+            onSave={onSaveEntry}
+            onSetEnabled={onSetEnabled}
+            onRemove={onRemoveEntry}
+            onChanged={fetchServers}
+            inheritedIds={isTenant ? platformIds : undefined}
+            busy={saving}
+          />
+          {!isTenant && pluginServers.length > 0 && (
             <SourceGroup
-              key={g.source}
-              source={g.source}
-              items={g.items}
-              onEdit={(entry) => setEditing(entry)}
+              source="plugin"
+              items={pluginServers}
+              onEdit={() => {}}
+              onSave={async () => {}}
+              onSetEnabled={async () => {}}
+              onRemove={async () => {}}
               onChanged={fetchServers}
-              onError={setError}
+              busy={saving}
             />
-          ))}
+          )}
         </div>
       )}
 
@@ -167,10 +406,7 @@ export default function McpServersPage() {
           mode={editing === "new" ? "create" : "edit"}
           initial={editing === "new" ? null : editing}
           onClose={() => setEditing(null)}
-          onSaved={async () => {
-            setEditing(null);
-            await fetchServers();
-          }}
+          onSave={onSaveEntry}
           onError={setError}
         />
       )}
@@ -182,22 +418,44 @@ function SourceGroup({
   source,
   items,
   onEdit,
+  onSave,
+  onSetEnabled,
+  onRemove,
   onChanged,
-  onError,
+  inheritedIds,
+  busy,
 }: {
-  source: "plugin" | "user";
+  source: McpSource;
   items: ServerEntry[];
   onEdit: (entry: UserEntryShape) => void;
+  onSave: (entry: UserEntryShape) => Promise<void>;
+  onSetEnabled: (id: string, enabled: boolean) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
   onChanged: () => Promise<void>;
-  onError: (err: string) => void;
+  /** Ids that come from the platform layer while viewing a tenant
+   *  scope — shown as inherited rather than as this tenant's own. */
+  inheritedIds?: Set<string>;
+  busy: boolean;
 }) {
   const t = useT();
-  const title =
-    source === "plugin" ? t("mcp.group.plugin.title") : t("mcp.group.user.title");
-  const subtitle =
+  const title = t(
     source === "plugin"
-      ? t("mcp.group.plugin.subtitle")
-      : t("mcp.group.user.subtitle");
+      ? "mcp.group.plugin.title"
+      : source === "platform"
+        ? "mcp.group.platform.title"
+        : source === "tenant"
+          ? "mcp.group.tenant.title"
+          : "mcp.group.user.title",
+  );
+  const subtitle = t(
+    source === "plugin"
+      ? "mcp.group.plugin.subtitle"
+      : source === "platform"
+        ? "mcp.group.platform.subtitle"
+        : source === "tenant"
+          ? "mcp.group.tenant.subtitle"
+          : "mcp.group.user.subtitle",
+  );
   return (
     <section>
       <div className="mb-2 flex items-end justify-between">
@@ -217,8 +475,10 @@ function SourceGroup({
               key={`${s.source}.${s.sourceId}.${s.id}`}
               server={s}
               onEdit={onEdit}
+              onSetEnabled={onSetEnabled}
+              onRemove={onRemove}
               onChanged={onChanged}
-              onError={onError}
+              inherited={inheritedIds?.has(s.id) ?? false}
             />
           ))}
         </div>
@@ -227,7 +487,7 @@ function SourceGroup({
   );
 }
 
-function EmptyGroup({ source }: { source: "plugin" | "user" }) {
+function EmptyGroup({ source }: { source: McpSource }) {
   const t = useT();
   if (source === "plugin") {
     return (
@@ -238,9 +498,9 @@ function EmptyGroup({ source }: { source: "plugin" | "user" }) {
   }
   return (
     <div className="rounded-md border border-dashed border-border-subtle px-4 py-6 text-center text-sm text-fg-faint">
-      {t("mcp.empty.userBefore")}{" "}
+      {t("mcp.empty.ownBefore")}{" "}
       <span className="text-fg-muted">{t("mcp.addServer")}</span>{" "}
-      {t("mcp.empty.userAfter")}
+      {t("mcp.empty.ownAfter")}
     </div>
   );
 }
@@ -248,17 +508,25 @@ function EmptyGroup({ source }: { source: "plugin" | "user" }) {
 function ServerCard({
   server,
   onEdit,
+  onSetEnabled,
+  onRemove,
   onChanged,
-  onError,
+  inherited,
 }: {
   server: ServerEntry;
-  onEdit: (entry: UserEntryShape) => void;
+  /** Re-read the list after a mutation so the card reflects server state. */
   onChanged: () => Promise<void>;
-  onError: (err: string) => void;
+  onEdit: (entry: UserEntryShape) => void;
+  /** Enable/disable exactly this entry. The parent picks the right
+   *  mechanism (disabled[] for inherited, PATCH for owned). */
+  onSetEnabled: (id: string, enabled: boolean) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  inherited: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const snap = server.snapshot;
   const tools = snap?.tools ?? [];
   const lastErr = snap?.lastError;
@@ -281,10 +549,17 @@ function ServerCard({
   }
 
   const healthy = server.enabled && !lastErr && tools.length > 0;
-  const isUser = server.source === "user";
+  // Plugin entries are read-only here; platform/tenant/user entries are
+  // all host-owned and edited as a whole list.
+  const isEditable = server.userEntry !== undefined;
 
+  // The POST re-probes upstream and rebuilds the toolset, but the
+  // snapshot in this component is a prop — without re-reading the list
+  // the card kept showing the pre-refresh tools until a full page
+  // reload, which made the button look broken.
   const onRefresh = useCallback(async () => {
     setBusy(true);
+    setError(null);
     try {
       const r = await fetch(
         `/api/mcp/servers/${encodeURIComponent(server.id)}/refresh`,
@@ -293,48 +568,54 @@ function ServerCard({
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       await onChanged();
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }, [server.id, onChanged, onError]);
+  }, [server.id, onChanged]);
 
+  // Toggling is a save, not an edit: it must not open the dialog.
+  // `onEdit` only sets the dialog's editing state, so routing the
+  // toggle through it made the button look like it did nothing.
+  //
+  // An INHERITED entry is never written into the tenant file. The
+  // platform owns its url and credentials; copying the whole entry to
+  // flip one boolean would freeze this tenant on today's platform
+  // values forever. Toggling it records the id in the scope's
+  // `disabled` list instead.
   const onToggle = useCallback(async () => {
-    if (!isUser || !server.userEntry) return;
+    if (!server.userEntry) return;
     setBusy(true);
+    setError(null);
     try {
-      const r = await fetch(`/api/mcp/servers/${encodeURIComponent(server.id)}`, {
-        method: "PATCH",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: !server.enabled }),
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      // Every path flips exactly one entry: an inherited platform entry
+      // goes to the tenant's disabled[], a tenated/platform-owned one
+      // to its own PATCH route. Never the whole list — a PUT here would
+      // rewrite servers this toggle has nothing to do with.
+      await onSetEnabled(server.id, !server.enabled);
+      // Config changed and the toolset was reloaded server-side, but this
+      // card still holds the pre-toggle props. Re-read so the label,
+      // status dot and tool count flip immediately.
       await onChanged();
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }, [isUser, server.userEntry, server.id, server.enabled, onChanged, onError]);
+  }, [server.userEntry, server.id, server.enabled, onSetEnabled, onChanged]);
 
   const onDelete = useCallback(async () => {
-    if (!isUser) return;
     if (!confirm(t("mcp.confirmDelete", { name: server.displayName }))) return;
     setBusy(true);
     try {
-      const r = await fetch(`/api/mcp/servers/${encodeURIComponent(server.id)}`, {
-        method: "DELETE",
-        credentials: "include",
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      await onRemove(server.id);
       await onChanged();
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }, [isUser, server.displayName, server.id, onChanged, onError, t]);
+  }, [server.displayName, server.id, onRemove, onChanged, t]);
 
   return (
     <div className="overflow-hidden rounded-md border border-border-subtle bg-bg-elevated/60">
@@ -364,12 +645,22 @@ function ServerCard({
             </span>
             <span
               className={`rounded-sm px-1.5 py-0.5 text-xs ${
-                isUser ? "bg-blue-950 text-link" : "bg-bg-raised text-fg-muted"
+                server.source === "plugin"
+                  ? "bg-bg-raised text-fg-muted"
+                  : inherited
+                    ? "bg-bg-raised text-fg-muted"
+                    : server.source === "tenant"
+                      ? "bg-amber-950 text-amber-300"
+                      : "bg-blue-950 text-link"
               }`}
             >
-              {isUser
-                ? t("mcp.badge.user")
-                : t("mcp.badge.plugin", { id: server.sourceId })}
+              {server.source === "plugin"
+                ? t("mcp.badge.plugin", { id: server.sourceId })
+                : inherited
+                  ? t("mcp.badge.inherited")
+                  : server.source === "tenant"
+                    ? t("mcp.badge.tenant")
+                    : t("mcp.badge.user")}
             </span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-faint">
@@ -407,17 +698,23 @@ function ServerCard({
           >
             <RefreshCw size={12} className={busy ? "animate-spin" : undefined} />
           </button>
-          {isUser && server.userEntry && (
+          {isEditable && server.userEntry && (
             <>
-              <button
-                type="button"
-                onClick={() => onEdit(server.userEntry!)}
-                disabled={busy}
-                title={t("common.edit")}
-                className="rounded p-1.5 text-fg-muted hover:bg-bg-raised/60 hover:text-fg-default disabled:opacity-50"
-              >
-                <Pencil size={12} />
-              </button>
+              {/* An inherited entry belongs to the platform layer: the
+               *  tenant may only switch it on or off, never edit or
+               *  delete it — doing so would fork the platform's config
+               *  into a copy that stops tracking platform updates. */}
+              {!inherited && (
+                <button
+                  type="button"
+                  onClick={() => onEdit(server.userEntry!)}
+                  disabled={busy}
+                  title={t("common.edit")}
+                  className="rounded p-1.5 text-fg-muted hover:bg-bg-raised/60 hover:text-fg-default disabled:opacity-50"
+                >
+                  <Pencil size={12} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onToggle}
@@ -426,15 +723,17 @@ function ServerCard({
               >
                 {server.enabled ? t("common.disable") : t("common.enable")}
               </button>
-              <button
-                type="button"
-                onClick={onDelete}
-                disabled={busy}
-                title={t("common.delete")}
-                className="rounded p-1.5 text-danger hover:bg-rose-950/40 disabled:opacity-50"
-              >
-                <Trash2 size={12} />
-              </button>
+              {!inherited && (
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  disabled={busy}
+                  title={t("common.delete")}
+                  className="rounded p-1.5 text-danger hover:bg-rose-950/40 disabled:opacity-50"
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -495,13 +794,15 @@ function EditDialog({
   mode,
   initial,
   onClose,
-  onSaved,
+  onSave,
   onError,
 }: {
   mode: "create" | "edit";
   initial: UserEntryShape | null;
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  /** The page owns persistence: it re-sends the whole list for the
+   *  scope, so the dialog only has to hand back one entry. */
+  onSave: (entry: UserEntryShape) => Promise<void>;
   onError: (err: string) => void;
 }) {
   const t = useT();
@@ -510,6 +811,28 @@ function EditDialog({
   const [url, setUrl] = useState(initial?.url ?? "");
   const [prefix, setPrefix] = useState(initial?.prefix ?? "");
   const [upstreamHost, setUpstreamHost] = useState(initial?.upstreamHost ?? "");
+  // One "Name: value" per line. Kept as free text rather than a row
+  // editor: most servers need exactly one Authorization header, and a
+  // textarea paste of `Authorization: Bearer ...` is the fastest path.
+  // Authentication is chosen, not typed.
+  //
+  // Every hosted MCP server we care about authenticates the same way: an
+  // Authorization header carrying a bearer token. Asking the operator to
+  // remember "Authorization" and the "Bearer " prefix is asking them to
+  // get one detail wrong and then debug a 401. A mode picker plus a token
+  // field writes the header for them.
+  //
+  // A value shown as MCP_HEADER_MASK is a credential the server keeps
+  // encrypted on disk; sending the sentinel back means "keep it".
+  const initialAuth = initial?.headers?.["Authorization"];
+  const [authMode, setAuthMode] = useState<"none" | "bearer" | "apikey">(
+    !initialAuth ? "none" : initialAuth === MCP_HEADER_MASK ? "bearer" : "bearer",
+  );
+  const [authToken, setAuthToken] = useState(
+    initialAuth && initialAuth !== MCP_HEADER_MASK
+      ? initialAuth.replace(/^Bearer\s+/i, "")
+      : initialAuth ?? "",
+  );
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [busy, setBusy] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -528,21 +851,26 @@ function EditDialog({
       if (prefix !== initial?.prefix) body.prefix = prefix; // preserve "" → empty prefix
       if (upstreamHost) body.upstreamHost = upstreamHost;
 
-      const path =
-        mode === "create"
-          ? "/api/mcp/servers"
-          : `/api/mcp/servers/${encodeURIComponent(id)}`;
-      const r = await fetch(path, {
-        method: mode === "create" ? "POST" : "PATCH",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error(j.message ?? `HTTP ${r.status}`);
+      if (authMode !== "none" && !authToken.trim()) {
+        setValidationError(t("mcp.validation.authToken"));
+        setBusy(false);
+        return;
       }
-      await onSaved();
+      // An empty map is meaningful: it clears previously saved headers.
+      // Omitting the field would instead mean "unchanged", so always
+      // send it explicitly.
+      body.headers =
+        authMode === "bearer"
+          ? { Authorization: `Bearer ${authToken.trim()}` }
+          : {};
+
+      // The page decides the endpoint and sends the whole list for
+      // the scope it is editing; the dialog only normalises one entry.
+      await onSave(body as unknown as UserEntryShape);
+      // Saved successfully — close. Leaving the dialog open read as "the
+      // save did not take", because the list behind it had already
+      // updated. Failures keep it open so the message stays visible.
+      onClose();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -627,6 +955,43 @@ function EditDialog({
           />
         </Field>
 
+        <Field label={t("mcp.form.auth.label")} hint={t("mcp.form.auth.hint")}>
+          <div className="space-y-2">
+            <select
+              value={authMode}
+              onChange={(e) => setAuthMode(e.target.value as "none" | "bearer" | "apikey")}
+              className="w-full rounded-md border border-border-default bg-bg-base px-2 py-1.5 text-[13px] text-fg-default outline-none focus:border-brand-500"
+            >
+              <option value="none">{t("mcp.form.auth.none")}</option>
+              <option value="bearer">{t("mcp.form.auth.bearer")}</option>
+              <option value="apikey">{t("mcp.form.auth.apikey")}</option>
+            </select>
+            {authMode !== "none" && (
+              <>
+                <input
+                  type="password"
+                  value={authToken}
+                  onChange={(e) => setAuthToken(e.target.value)}
+                  placeholder={
+                    authMode === "bearer"
+                      ? t("mcp.form.auth.tokenPlaceholder")
+                      : t("mcp.form.auth.keyPlaceholder")
+                  }
+                  spellCheck={false}
+                  autoComplete="off"
+                  data-1p-ignore
+                  className="w-full rounded-md border border-border-default bg-bg-base px-2 py-1.5 font-mono text-[12px] text-fg-default outline-none focus:border-brand-500"
+                />
+                <p className="text-xs text-fg-faint">
+                  {authMode === "bearer"
+                    ? t("mcp.form.auth.bearerHint")
+                    : t("mcp.form.auth.apikeyHint")}
+                </p>
+              </>
+            )}
+          </div>
+        </Field>
+
         <label className="flex items-center gap-2 text-xs text-fg-muted">
           <input
             type="checkbox"
@@ -687,3 +1052,21 @@ function Field({
     </div>
   );
 }
+
+/**
+ * Parse the header textarea — one `Name: value` per line, blank lines
+ * and `#` comments skipped. Returns a user-facing message on the first
+ * malformed line so the dialog can show it inline rather than letting
+ * the server reject the whole form.
+ */
+/** Mirrors MCP_HEADER_VALUE_MASK on the server: the placeholder that
+ *  stands in for a stored credential value. */
+const MCP_HEADER_MASK = "***";
+
+/**
+ * Reject rows the server would otherwise bounce with a generic 400, so
+ * the message points at the offending row instead of the whole form.
+ * Blank rows are ignored (the user may have clicked "Add" and changed
+ * their mind); duplicate names are an error because only one value would
+ * survive serialization.
+ */
