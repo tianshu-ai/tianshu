@@ -370,8 +370,8 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
   const uq = getUserQueue(ctx.tenantId, userId);
   const pendingQueue = uq.entries;
 
-  function enqueueMessage(content: string, attachments?: any[]) {
-    const entryId = enqueueToUserQueue(ctx.tenantId, userId, content, undefined, attachments);
+  function enqueueMessage(content: string, attachments?: any[], displayText?: string) {
+    const entryId = enqueueToUserQueue(ctx.tenantId, userId, content, undefined, attachments, displayText);
     sendDirect({ type: "follow_up_ack", status: "queued" });
     log.info(`queue_add id=${entryId} depth=${pendingQueue.length}`);
   }
@@ -408,6 +408,11 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
           role: "user",
           content: [{ type: "text", text: content }],
           timestamp: entry.createdAt,
+          // The bubble shows what the user typed; `content` above is
+          // what the model sees. Without this the queued message
+          // renders its scaffolding (<send-to …>, [pinned …]) until the
+          // next reload.
+          ...(entry.displayText ? { displayText: entry.displayText } : {}),
         };
         if (entry.attachments?.length) {
           piMsgObj.attachments = entry.attachments.map(a => ({
@@ -623,7 +628,18 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
         // The queue drains automatically when the current turn ends.
         // The user can force-send via queue_send_now if they want
         // to interrupt the current turn (old follow_up behavior).
-        enqueueMessage(parsed.content, (parsed as any).attachments);
+        {
+          const fu = parsed as unknown as {
+            content?: string;
+            attachments?: unknown[];
+            displayText?: unknown;
+          };
+          enqueueMessage(
+            parsed.content,
+            fu.attachments,
+            typeof fu.displayText === "string" ? fu.displayText : undefined,
+          );
+        }
         return;
       }
       case "queue_remove": {
