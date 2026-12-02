@@ -18,7 +18,12 @@ import { toWire } from "./ws-protocol.js";
 
 export interface QueueEntry {
   id: string;
+  /** What the model receives — may carry scaffolding (pinned-context
+   *  blocks, <send-to> instructions). */
   content: string;
+  /** What the user typed. Rendered as the chat bubble; defaults to
+   *  `content` when absent (messages queued before this existed). */
+  displayText?: string;
   createdAt: number;
   source?: QueueMessageSource;
   attachments?: Array<{ path: string; mimeType: string; name?: string; size?: number }>;
@@ -209,6 +214,7 @@ export function enqueueToUserQueue(
   content: string,
   source?: QueueMessageSource,
   attachments?: QueueEntry["attachments"],
+  displayText?: string,
 ): string {
   const uq = getUserQueue(tenantId, userId);
   const entry: QueueEntry = {
@@ -217,6 +223,7 @@ export function enqueueToUserQueue(
     createdAt: Date.now(),
     source,
     ...(attachments?.length ? { attachments } : {}),
+    ...(displayText ? { displayText } : {}),
   };
   uq.entries.push(entry);
   broadcastQueue(tenantId, userId);

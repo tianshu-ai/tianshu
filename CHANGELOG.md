@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.152.0](https://github.com/tianshu-ai/tianshu/compare/v0.151.1...v0.152.0) (2026-12-01)
+
+
+### Features
+
+* A2A conversation topic + @-mention contact rendering ([#759](https://github.com/tianshu-ai/tianshu/issues/759)) ([8d6fd48](https://github.com/tianshu-ai/tianshu/commit/8d6fd48879440ee97b400bebd92aab93dff74b2b))
+
 ## [0.151.1](https://github.com/tianshu-ai/tianshu/compare/v0.151.0...v0.151.1) (2026-12-01)
 
 

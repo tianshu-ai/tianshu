@@ -236,7 +236,18 @@ export default function ChatInput() {
       const wireFU: WireAttachment[] = readyFU.map((a) => ({
         path: a.path!, mimeType: a.mimeType ?? "application/octet-stream", name: a.name, size: a.size,
       }));
-      tianshuWs.send({ type: "follow_up", content: contextPrefix + trimmed, ...(wireFU.length > 0 ? { attachments: wireFU } : {}) } as any);
+      // Same split as the normal send path: `content` carries the
+      // scaffolding the model needs, `displayText` is what the user
+      // typed. Without it the queued bubble renders "<send-to …>"
+      // verbatim until the server's echo replaces it.
+      const fuDisplayPrefix = useComposerStore.getState().buildDisplayPrefix();
+      const fuDisplayText = (fuDisplayPrefix + trimmed).trim();
+      tianshuWs.send({
+        type: "follow_up",
+        content: contextPrefix + trimmed,
+        ...(fuDisplayText ? { displayText: fuDisplayText } : {}),
+        ...(wireFU.length > 0 ? { attachments: wireFU } : {}),
+      } as any);
       setDraft("");
       useComposerStore.getState().clearPinnedContexts();
       useComposerStore.getState().clearAll();
