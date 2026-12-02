@@ -17,10 +17,14 @@
     },
     "./manifest.json": "./manifest.json"
   },
-  "files": ["dist", "src", "manifest.json"],
+  "files": [
+    "dist",
+    "src",
+    "manifest.json"
+  ],
   "scripts": {
-    "build": "tsc",
-    "dev": "tsc --watch"
+    "build": "node ../../scripts/build-plugin.mjs",
+    "dev": "node ../../scripts/build-plugin.mjs --watch"
   },
   "dependencies": {
     "@tianshu-ai/plugin-sdk": "*",
