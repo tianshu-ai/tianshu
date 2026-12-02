@@ -1144,6 +1144,7 @@ export class PluginRegistry {
     }
     // TEMP DEBUG — plugin activation diagnosis.
     console.log("[plugin-activate-debug]", {
+      tenantId: ctx.tenantId,
       pluginId: p.manifest.id,
       entry: p.manifest.server.entry,
       resolved: !!mod,
