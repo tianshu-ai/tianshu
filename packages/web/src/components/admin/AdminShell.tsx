@@ -158,7 +158,11 @@ const CORE_PAGES: FlatAdminPage[] = [
     icon: "Server",
     kind: "core",
     component: "McpServersPage",
-    coreComponent: McpServersPage as unknown as React.ComponentType<AdminPageProps>,
+    // Platform scope: edits ~/.tianshu/config.json. The per-tenant
+    // overrides live in the Tenant group below.
+    coreComponent: ((props: AdminPageProps) => (
+      <McpServersPage {...props} scope="platform" />
+    )) as unknown as React.ComponentType<AdminPageProps>,
     group: "Platform",
     order: 6,
     clientEntry: null,
@@ -200,6 +204,23 @@ const CORE_PAGES: FlatAdminPage[] = [
     coreComponent: TenantModelsPage as unknown as React.ComponentType<AdminPageProps>,
     group: "Tenant",
     order: 3,
+    clientEntry: null,
+  },
+  {
+    pluginId: "core",
+    pluginDisplayName: "Tianshu",
+    pageId: "tenant-mcp",
+    displayName: "MCP 服务器",
+    icon: "Server",
+    kind: "core",
+    component: "McpServersPage",
+    // Tenant scope: edits <tenant>/config.json → mcp.servers[]. Shadows
+    // platform entries by id; everything else is inherited.
+    coreComponent: ((props: AdminPageProps) => (
+      <McpServersPage {...props} scope="tenant" />
+    )) as unknown as React.ComponentType<AdminPageProps>,
+    group: "Tenant",
+    order: 4,
     clientEntry: null,
   },
   {
@@ -427,6 +448,10 @@ function localizeCorePageLabel(
       return t("admin.nav.tenantModels");
     case "mcp":
       return t("admin.nav.mcp");
+    case "tenant-mcp":
+      return t("admin.nav.tenantMcp");
+    case "moss-live":
+      return t("admin.nav.mossLive");
     case "asr":
       return t("admin.nav.asr");
     case "tts":

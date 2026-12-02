@@ -36,7 +36,12 @@ import {
   McpToolset,
   type ToolsetProvider,
 } from "@tianshu-ai/plugin-sdk";
-import { loadTenantConfig, type McpServerEntry } from "./config.js";
+import {
+  loadTenantConfig,
+  resolveTenantConfig,
+  type McpServerEntry,
+} from "./config.js";
+import { resolveHeaders } from "./mcp-secrets.js";
 import { getTianshuHome } from "./paths.js";
 import type { Database } from "better-sqlite3";
 
@@ -87,25 +92,57 @@ export class McpManager {
 
   constructor(private readonly home: string = getTianshuHome()) {}
 
-  /** Build (or rebuild) the toolset map for one tenant from disk. */
+  /** Build (or rebuild) the toolset map for one tenant from disk.
+   *
+   *  Reads the RESOLVED config, not the tenant file: `mcp.servers[]` is
+   *  layered platform → tenant by id in mergeMcpConfig(). Reading the
+   *  raw tenant file here silently dropped every platform server the
+   *  moment a tenant configured one of its own — the tenant file wins
+   *  wholesale, so inherited servers never got a toolset and vanished
+   *  from the merged view.
+   */
   reload(tenantId: string): void {
-    const cfg = loadTenantConfig(tenantId, this.home);
+    const cfg = resolveTenantConfig(tenantId, this.home);
     const entries = (cfg.mcp?.servers ?? []).filter(isValidEntry);
+    const prev = this.state.get(tenantId);
     const next: TenantState = {
       tenantId,
       toolsets: new Map(),
       entries: new Map(),
     };
+
+    // Carry over toolsets whose (id, url, headers) did not change.
+    //
+    // rebuild-everything-then-refresh was a double whammy: every reload —
+    // including a toggle on one unrelated entry — dropped every toolset
+    // back to an empty snapshot, and the refill is asynchronous, so the
+    // admin UI briefly reported 0 tools for every server. Reusing the
+    // existing toolset when nothing about it changed keeps tool lists
+    // stable across edits and still rebuilds whatever actually moved.
+    const sameShape = (a: McpServerEntry, b: McpServerEntry): boolean =>
+      a.url === b.url &&
+      a.prefix === b.prefix &&
+      a.upstreamHost === b.upstreamHost &&
+      JSON.stringify(a.headers ?? {}) === JSON.stringify(b.headers ?? {});
+
+    const toRefresh: McpToolset[] = [];
     for (const e of entries) {
       next.entries.set(e.id, e);
       if (e.enabled === false) continue;
-      next.toolsets.set(e.id, this.makeToolset(e));
+      const oldEntry = prev?.entries.get(e.id);
+      const oldToolset = prev?.toolsets.get(e.id);
+      if (oldEntry && oldToolset && sameShape(oldEntry, e)) {
+        next.toolsets.set(e.id, oldToolset);
+        continue;
+      }
+      const ts = this.makeToolset(e, tenantId);
+      next.toolsets.set(e.id, ts);
+      toRefresh.push(ts);
     }
     this.state.set(tenantId, next);
-    // Best-effort initial refresh so first call to listTools() has
-    // something. Failures don't fault the manager; the toolset
-    // self-records lastError.
-    for (const ts of next.toolsets.values()) {
+    // Only probe what was actually rebuilt. Failures don't fault the
+    // manager; the toolset self-records lastError.
+    for (const ts of toRefresh) {
       void ts.refresh();
     }
   }
@@ -193,7 +230,7 @@ export class McpManager {
       }
       if (!entry.url || entry.enabled === false) continue;
       entry.id = row.id; // ensure id matches the PK
-      toolsets.set(row.id, this.makeToolset(entry));
+      toolsets.set(row.id, this.makeToolset(entry, tenantId));
     }
     this.userState.set(k, toolsets);
     for (const ts of toolsets.values()) {
@@ -262,16 +299,37 @@ export class McpManager {
   }
 
   /** Build an McpToolset from one config entry. Pure factory \u2014 no
-   *  side effects beyond instantiating the SDK toolset. */
-  private makeToolset(e: McpServerEntry): McpToolset {
+   *  side effects beyond instantiating the SDK toolset.
+   *
+   *  Credential headers (Authorization and friends) live encrypted on
+   *  disk, not in config.json; resolveHeaders() splices the decrypted
+   *  values back in here so callers above never have to know. */
+  private makeToolset(e: McpServerEntry, tenantId: string): McpToolset {
+    // A platform-provided entry stores its credentials under the reserved
+    // `_platform` scope, because the entry belongs to every tenant. An
+    // entry the tenant overrode was saved into the tenant's own bucket.
+    const secretsScope = e.inheritedFrom === "platform" ? "_platform" : tenantId;
     return new McpToolset({
       name: e.displayName ?? e.id,
-      prefix: e.prefix ?? `${e.id}_`,
+      // Default to "<id>_" so two MCP servers can never collide on a bare
+      // upstream tool name. Two WeKnora-backed servers both advertising
+      // `search` used to leave the agent with only the first toolset's
+      // copy: buildToolset() skips the later one on a name clash, so half
+      // the configured tools silently disappeared.
+      //
+      // An explicitly configured prefix still wins, including when it is
+      // written with no trailing separator — the admin dialog shows what
+      // will be prepended, so the operator's string is used verbatim.
+      prefix:
+        typeof e.prefix === "string" && e.prefix.length > 0
+          ? e.prefix
+          : `${e.id}_`,
       // User entries are static URLs; if the server is down we want
       // the toolset's lastError to surface, not for refresh() to
       // return undefined and look like a config-not-resolved case.
       resolve: () => e.url,
       upstreamHost: e.upstreamHost,
+      headers: resolveHeaders(this.home, secretsScope, e.id, e.headers),
     });
   }
 }

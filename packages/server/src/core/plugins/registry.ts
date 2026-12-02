@@ -126,9 +126,12 @@ export interface ProvidedCapability {
  * decides what to do with that distinction.
  */
 export interface ToolsetSummary {
-  /** Where the toolset came from. */
-  source: "plugin" | "user";
-  /** Plugin id when source==plugin; literal `"core"` when source==user. */
+  /** Where the toolset came from. Three sources because they carry
+   *  different scopes: a plugin ships it, the tenant config declares
+   *  it (shared by every user in the tenant), or one user registered
+   *  it privately. */
+  source: "plugin" | "tenant" | "user";
+  /** Plugin id when source==plugin; literal `"core"` for tenant/user. */
   sourceId: string;
   /** Local id within the source. */
   id: string;
@@ -179,10 +182,34 @@ function summariseToolset(args: {
       }`,
     );
   }
-  let toolCount = snapshot?.tools.length ?? 0;
-  if (toolCount === 0) {
+
+  // Providers that register tools from the client side (the Local Bridge
+  // is the main one) expose listTools() but no snapshot(): there is no
+  // upstream endpoint to probe, so there is nothing for a snapshot to
+  // describe. Synthesize one from listTools() so the admin UI can still
+  // show what the toolset offers, and so health is judged on tools
+  // rather than on a missing endpoint.
+  let tools: import("@tianshu-ai/plugin-sdk").McpToolsetEntry[] =
+    snapshot?.tools ?? [];
+  let toolCount = tools.length;
+  if (!snapshot || toolCount === 0) {
     try {
-      toolCount = args.provider.listTools().length;
+      const live = args.provider.listTools();
+      toolCount = live.length;
+      if (!snapshot && live.length > 0) {
+        tools = live.map((t) => ({ toolName: t.schema.name, upstream: {
+          name: t.schema.name,
+          description: t.schema.description,
+        } }));
+        snapshot = {
+          name: args.provider.name,
+          prefix: "",
+          endpoint: undefined,
+          tools,
+          lastRefreshAt: Date.now(),
+          lastError: undefined,
+        };
+      }
     } catch {
       toolCount = 0;
     }
@@ -595,6 +622,13 @@ export class PluginRegistry {
    * pool eviction) ignore the promise and that's fine — the host
    * just won't wait for slow shutdowns to land.
    */
+  /** Tenants whose registry cache is currently populated. Used by
+   *  operations that change a platform-wide default (e.g. MCP servers)
+   *  and therefore have to rebuild every tenant that may inherit it. */
+  tenantsWithCache(): string[] {
+    return [...this.cache.keys()];
+  }
+
   invalidate(tenantId: string): Promise<void> {
     const cached = this.cache.get(tenantId);
     this.cache.delete(tenantId);
@@ -864,10 +898,10 @@ export class PluginRegistry {
    * summary was generated.
    */
   toolsetProviderFor(
-    summary: { source: "plugin" | "user"; sourceId: string; id: string },
+    summary: { source: "plugin" | "tenant" | "user"; sourceId: string; id: string },
     tenantId: string,
   ): import("@tianshu-ai/plugin-sdk").ToolsetProvider | null {
-    if (summary.source === "user") {
+    if (summary.source === "tenant" || summary.source === "user") {
       if (!this.opts.mcpManager) return null;
       const snaps = this.opts.mcpManager.snapshotsForTenant(tenantId);
       return snaps.find((s) => s.id === summary.id)?.provider ?? null;
@@ -994,11 +1028,14 @@ export class PluginRegistry {
       }
     }
 
-    // (2) User-configured toolsets (host-owned). Source: `"user"`.
+    // (2) Tenant-configured toolsets (host-owned, from
+    // `config.mcp.servers[]`). Source: `"tenant"` — every user in the
+    // tenant shares these, which is why they must not be rendered as
+    // private entries in the admin UI.
     if (this.opts.mcpManager) {
       for (const snap of this.opts.mcpManager.snapshotsForTenant(tenantId)) {
         out.push({
-          source: "user",
+          source: "tenant",
           sourceId: "core",
           id: snap.id,
           displayName: snap.displayName,

@@ -11,10 +11,12 @@ import express, { Router } from "express";
 import {
   GlobalOps,
   listEmbeddingModels,
+  loadGlobalConfig,
   loadTenantConfig,
   type McpServerEntry,
   McpManager,
   TenantConfigForbiddenFieldError,
+  writeGlobalConfig,
   writeTenantConfig,
   type TenantContext,
 } from "./core/index.js";
@@ -30,6 +32,13 @@ import {
   PluginRegistry,
   redactSecretsInConfig,
 } from "./core/plugins/index.js";
+import {
+  deleteMcpHeaders,
+  isSensitiveHeader,
+  readMcpHeaders,
+  splitHeaders,
+  writeMcpHeaders,
+} from "./core/mcp-secrets.js";
 import { CatalogClient } from "./catalog.js";
 import { requireAdmin, requireSuperAdmin, isAdminRequest } from "./boot/routes-auth.js";
 
@@ -291,11 +300,313 @@ export function buildPluginsRouter(opts: PluginsRouterOpts): Router {
       // fails again surfaces with `lastError`.
       const refreshed = await registry.refreshStaleToolsets(tenantId, 4000);
       void refreshed;
-      res.json({ servers: registry.toolsetsForTenant(tenantId) });
+      // Two halves with different scopes, returned side by side so the
+      // admin UI never has to infer which layer an entry came from:
+      // `platform` lives in ~/.tianshu/config.json (all tenants),
+      // `overrides` in this tenant's config.json. The merged effect on
+      // the agent is the tenant list layered over the platform one,
+      // matching id winning — see resolveMcpServers().
+      const tenantCfg = loadTenantConfig(tenantId, ops.homeDir);
+      res.json({
+        servers: registry.toolsetsForTenant(tenantId),
+        // Credential headers are stored encrypted (see core/mcp-secrets.ts)
+        // and are never echoed: the browser gets the mask sentinel, which
+        // the PUT handlers translate back to "keep the stored value".
+        platformServers: maskEntryHeaders(
+          loadGlobalConfig(ops.homeDir).mcp?.servers ?? [],
+          ops.homeDir,
+          PLATFORM_SECRETS_SCOPE,
+        ),
+        overrides: maskEntryHeaders(
+          tenantCfg.mcp?.servers ?? [],
+          ops.homeDir,
+          tenantId,
+        ),
+        disabled: tenantCfg.mcp?.disabled ?? [],
+      });
     } catch (err) {
       next(err);
     }
   });
+
+  // ─── Platform-scope MCP servers ─────────────────────────────
+  // Writes `~/.tianshu/config.json` → mcp.servers[]. Shared by every
+  // tenant; a tenant entry with the same id shadows it.
+  r.put(
+    "/admin/mcp/servers",
+    requireSuperAdmin,
+    express.json(),
+    async (req, res, next) => {
+      if (!req.ctx) {
+        res.status(500).json({ error: "no_ctx" });
+        return;
+      }
+      try {
+        const raw = (req.body as { servers?: unknown } | undefined)?.servers;
+        if (!Array.isArray(raw)) {
+          res.status(400).json({ error: "bad_body", message: "servers must be an array" });
+          return;
+        }
+        const servers: McpServerEntry[] = [];
+        const secrets = new Map<string, Record<string, string>>();
+        const seen = new Set<string>();
+        const priorPlatform = new Map(
+          (loadGlobalConfig(ops.homeDir).mcp?.servers ?? []).map((e) => [e.id, e]),
+        );
+        for (const item of raw) {
+          const parsed = parseUserEntry(item, { existingId: undefined });
+          if ("error" in parsed) {
+            res.status(400).json(parsed);
+            return;
+          }
+          if (seen.has(parsed.value.id)) {
+            res.status(400).json({ error: "duplicate_id", id: parsed.value.id });
+            return;
+          }
+          seen.add(parsed.value.id);
+          servers.push(parsed.value);
+          // A masked value means "unchanged" — reuse the stored plaintext
+          // from the encrypted file rather than writing the sentinel.
+          secrets.set(parsed.value.id, resolveMaskedHeaders(
+            parsed.secretHeaders,
+            ops.homeDir,
+            UNASSIGNED_TENANT,
+            priorPlatform.get(parsed.value.id),
+          ));
+        }
+        const cfg = loadGlobalConfig(ops.homeDir);
+        writeGlobalConfig({ ...cfg, mcp: { ...(cfg.mcp ?? {}), servers } }, ops.homeDir);
+        for (const [id, map] of secrets) {
+          // Platform entries are shared, so their credentials live under
+          // the reserved tenant bucket and are mirrored into every tenant
+          // that inherits the entry. Writing them per-tenant at resolve
+          // time would duplicate secrets and go stale on rotation.
+          writeMcpHeaders(ops.homeDir, PLATFORM_SECRETS_SCOPE, id, map);
+        }
+        // Every tenant that inherits this id must rebuild its toolsets.
+        for (const tenantId of registry.tenantsWithCache()) {
+          opts.mcpManager?.reload(tenantId);
+        }
+        res.json({ servers });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Flip one tenant-owned entry. Same reasoning as the platform PATCH
+  // above: the toggle must not rewrite the list.
+  r.patch(
+    "/admin/tenants/:tenantId/mcp/servers/:id",
+    requireAdmin,
+    express.json(),
+    async (req, res, next) => {
+      if (!req.ctx) {
+        res.status(500).json({ error: "no_ctx" });
+        return;
+      }
+      const tenantId = String(req.params.tenantId);
+      if (tenantId !== req.ctx.tenant.tenantId) {
+        res.status(403).json({ error: "cross_tenant" });
+        return;
+      }
+      try {
+        const id = String(req.params.id);
+        const body = req.body as { enabled?: unknown };
+        if (typeof body.enabled !== "boolean") {
+          res.status(400).json({ error: "bad_body", message: "enabled must be a boolean" });
+          return;
+        }
+        const cfg = loadTenantConfig(tenantId, ops.homeDir);
+        const servers = [...(cfg.mcp?.servers ?? [])];
+        const idx = servers.findIndex((e) => e.id === id);
+        if (idx === -1) {
+          res.status(404).json({ error: "server_not_found", id });
+          return;
+        }
+        servers[idx] = { ...servers[idx]!, enabled: body.enabled };
+        // Turning a tenant entry back on must also drop it from
+        // disabled[] if an older toggle left it there.
+        const disabled = (cfg.mcp?.disabled ?? []).filter((d) => d !== id);
+        writeTenantConfig(
+          tenantId,
+          { ...cfg, mcp: { ...(cfg.mcp ?? {}), servers, disabled } },
+          ops.homeDir,
+        );
+        opts.mcpManager?.reload(tenantId);
+        res.json({ servers });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Switch a platform-provided server on/off from the tenant scope.
+  //
+  // Records the id in `<tenant>/config.json` → mcp.disabled[] instead of
+  // copying the entry. The tenant never owns the url or credentials of a
+  // platform server, so a platform edit still reaches every tenant that
+  // did not override it.
+  r.post(
+    "/admin/tenants/:tenantId/mcp/disabled",
+    requireAdmin,
+    express.json(),
+    async (req, res, next) => {
+      if (!req.ctx) {
+        res.status(500).json({ error: "no_ctx" });
+        return;
+      }
+      const tenantId = String(req.params.tenantId);
+      if (tenantId !== req.ctx.tenant.tenantId) {
+        res.status(403).json({ error: "cross_tenant" });
+        return;
+      }
+      try {
+        const body = req.body as { id?: unknown; enabled?: unknown };
+        const id = typeof body.id === "string" ? body.id : "";
+        if (!id) {
+          res.status(400).json({ error: "bad_body", message: "id is required" });
+          return;
+        }
+        if (typeof body.enabled !== "boolean") {
+          res.status(400).json({ error: "bad_body", message: "enabled must be a boolean" });
+          return;
+        }
+        // Only a platform entry can be toggled this way; a tenant-owned
+        // one is edited in place through the normal PUT.
+        const platformIds = new Set(
+          (loadGlobalConfig(ops.homeDir).mcp?.servers ?? []).map((e) => e.id),
+        );
+        if (!platformIds.has(id)) {
+          res.status(404).json({ error: "not_inherited", id });
+          return;
+        }
+        const cfg = loadTenantConfig(tenantId, ops.homeDir);
+        const current = new Set(cfg.mcp?.disabled ?? []);
+        if (body.enabled) current.delete(id);
+        else current.add(id);
+        writeTenantConfig(
+          tenantId,
+          { ...cfg, mcp: { ...(cfg.mcp ?? {}), disabled: [...current].sort() } },
+          ops.homeDir,
+        );
+        opts.mcpManager?.reload(tenantId);
+        const servers = loadTenantConfig(tenantId, ops.homeDir).mcp?.servers ?? [];
+        res.json({ disabled: [...current].sort(), servers });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Flip one platform entry.
+  //
+  // A dedicated route rather than reusing PUT: the toggle changes a
+  // single boolean, and PUT replaces the whole list — a stale `servers`
+  // array in the browser would silently revert unrelated entries that
+  // someone else (or another tab) had just changed.
+  r.patch(
+    "/admin/mcp/servers/:id",
+    requireSuperAdmin,
+    express.json(),
+    async (req, res, next) => {
+      if (!req.ctx) {
+        res.status(500).json({ error: "no_ctx" });
+        return;
+      }
+      try {
+        const id = String(req.params.id);
+        const body = req.body as { enabled?: unknown };
+        if (typeof body.enabled !== "boolean") {
+          res.status(400).json({ error: "bad_body", message: "enabled must be a boolean" });
+          return;
+        }
+        const cfg = loadGlobalConfig(ops.homeDir);
+        const servers = [...(cfg.mcp?.servers ?? [])];
+        const idx = servers.findIndex((e) => e.id === id);
+        if (idx === -1) {
+          res.status(404).json({ error: "server_not_found", id });
+          return;
+        }
+        servers[idx] = { ...servers[idx]!, enabled: body.enabled };
+        writeGlobalConfig({ ...cfg, mcp: { ...(cfg.mcp ?? {}), servers } }, ops.homeDir);
+        for (const tenantId of registry.tenantsWithCache()) {
+          opts.mcpManager?.reload(tenantId);
+        }
+        res.json({ servers });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // ─── Tenant-scope MCP overrides ─────────────────────────────
+  // Writes `<tenant>/config.json` → mcp.servers[]. Only entries that
+  // DIFFER from the platform layer are stored, so a later platform edit
+  // still reaches tenants that never overrode that id.
+  r.put(
+    "/admin/tenants/:tenantId/mcp",
+    requireAdmin,
+    express.json(),
+    async (req, res, next) => {
+      if (!req.ctx) {
+        res.status(500).json({ error: "no_ctx" });
+        return;
+      }
+      const tenantId = String(req.params.tenantId);
+      if (tenantId !== req.ctx.tenant.tenantId) {
+        res.status(403).json({ error: "cross_tenant" });
+        return;
+      }
+      try {
+        const raw = (req.body as { servers?: unknown } | undefined)?.servers;
+        if (!Array.isArray(raw)) {
+          res.status(400).json({ error: "bad_body", message: "servers must be an array" });
+          return;
+        }
+        const servers: McpServerEntry[] = [];
+        const secrets = new Map<string, Record<string, string>>();
+        const seen = new Set<string>();
+        const priorTenant = new Map(
+          (loadTenantConfig(tenantId, ops.homeDir).mcp?.servers ?? []).map((e) => [e.id, e]),
+        );
+        for (const item of raw) {
+          const parsed = parseUserEntry(item, { existingId: undefined });
+          if ("error" in parsed) {
+            res.status(400).json(parsed);
+            return;
+          }
+          if (seen.has(parsed.value.id)) {
+            res.status(400).json({ error: "duplicate_id", id: parsed.value.id });
+            return;
+          }
+          seen.add(parsed.value.id);
+          servers.push(parsed.value);
+          secrets.set(parsed.value.id, resolveMaskedHeaders(
+            parsed.secretHeaders,
+            ops.homeDir,
+            tenantId,
+            priorTenant.get(parsed.value.id),
+          ));
+        }
+        // Entries dropped from the list take their credentials with them.
+        for (const oldId of priorTenant.keys()) {
+          if (!servers.some((e) => e.id === oldId)) {
+            deleteMcpHeaders(ops.homeDir, tenantId, oldId);
+          }
+        }
+        const cfg = loadTenantConfig(tenantId, ops.homeDir);
+        writeTenantConfig(tenantId, { ...cfg, mcp: { ...(cfg.mcp ?? {}), servers } }, ops.homeDir);
+        for (const [id, map] of secrets) {
+          writeMcpHeaders(ops.homeDir, tenantId, id, map);
+        }
+        opts.mcpManager?.reload(tenantId);
+        res.json({ servers });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   r.post("/mcp/servers", requireSuperAdmin, express.json(), async (req, res, next) => {
     if (!req.ctx) {
@@ -409,7 +720,16 @@ export function buildPluginsRouter(opts: PluginsRouterOpts): Router {
   // both user-configured and plugin-contributed servers — the
   // admin UI doesn't know (or care) which is which, only that a
   // "Refresh" click should re-probe the upstream.
-  r.post("/mcp/servers/:id/refresh", requireSuperAdmin, async (req, res, next) => {
+  // Re-probe one server and rebuild its tool list.
+  //
+  // Looked up in McpManager directly rather than in the merged
+  // `toolsetsForTenant()` view: that view only contains entries that
+  // produced a live toolset, so a server that is disabled, or that has
+  // never completed a successful probe, 404'd here — exactly the ones
+  // an operator wants to refresh. Plugin-contributed toolsets have no
+  // stored config to rebuild from; for those the handler falls through
+  // to the registry lookup below.
+  r.post("/mcp/servers/:id/refresh", async (req, res, next) => {
     if (!req.ctx) {
       res.status(500).json({ error: "no_ctx" });
       return;
@@ -418,20 +738,34 @@ export function buildPluginsRouter(opts: PluginsRouterOpts): Router {
       await registry.ensureForTenant(req.ctx.tenant);
       const id = String(req.params.id);
       const tenantId = req.ctx.tenant.tenantId;
-      const tsets = registry.toolsetsForTenant(tenantId);
-      const target = tsets.find((t) => t.id === id);
-      if (!target) {
-        res.status(404).json({ error: "server_not_found", id });
-        return;
+
+      const snap = opts.mcpManager
+        ?.snapshotsForTenant(tenantId)
+        .find((s) => s.id === id);
+      if (snap?.provider) {
+        // reload() rebuilds the toolset from config; the initial
+        // refresh() it fires is fire-and-forget, so wait on our own.
+        opts.mcpManager?.reload(tenantId);
+        const rebuilt = opts.mcpManager
+          ?.snapshotsForTenant(tenantId)
+          .find((s) => s.id === id)?.provider;
+        const refreshFn = (rebuilt as { refresh?: () => Promise<void> } | null)
+          ?.refresh;
+        if (typeof refreshFn === "function") await refreshFn.call(rebuilt);
+      } else {
+        const target = registry
+          .toolsetsForTenant(tenantId)
+          .find((t) => t.id === id);
+        if (!target) {
+          res.status(404).json({ error: "server_not_found", id });
+          return;
+        }
+        const provider = registry.toolsetProviderFor(target, tenantId);
+        const refreshFn = (provider as { refresh?: () => Promise<void> } | null)
+          ?.refresh;
+        if (typeof refreshFn === "function") await refreshFn.call(provider);
       }
-      const provider = registry.toolsetProviderFor(target, tenantId);
-      const refreshFn = (provider as { refresh?: () => Promise<void> } | null)
-        ?.refresh;
-      if (typeof refreshFn === "function") {
-        await refreshFn.call(provider);
-      }
-      const fresh = registry.toolsetsForTenant(tenantId);
-      res.json({ servers: fresh });
+      res.json({ servers: registry.toolsetsForTenant(tenantId) });
     } catch (err) {
       next(err);
     }
@@ -954,10 +1288,71 @@ function enrichConfigSchema(
 // Validation for the body of POST/PATCH /mcp/servers. Returns either
 // `{ value: <entry> }` or `{ error: <code>, message: ... }` so the
 // caller can hand the latter straight to `res.json`.
+/**
+ * Replace credential header values with the mask sentinel on the way out.
+ *
+ * The browser only needs to know that a header exists so the form can
+ * show "(stored)" — sending the plaintext back would defeat the point of
+ * encrypting it on disk. A header present in the encrypted store but
+ * absent from config.json is added to the map, because the UI edits one
+ * flat list.
+ */
+function maskEntryHeaders(
+  servers: McpServerEntry[],
+  home: string,
+  scope: string,
+): McpServerEntry[] {
+  return servers.map((e) => {
+    const stored = readMcpHeaders(home, scope, e.id);
+    const headers: Record<string, string> = { ...(e.headers ?? {}) };
+    for (const k of Object.keys(stored)) headers[k] = MCP_HEADER_VALUE_MASK;
+    return Object.keys(headers).length > 0 ? { ...e, headers } : e;
+  });
+}
+
+/**
+ * Reserved bucket for platform-scoped MCP credentials.
+ *
+ * Platform entries belong to every tenant, so their secrets cannot live
+ * under any one of them. They get a pseudo-tenant directory instead, and
+ * the resolver falls back to it when a tenant has no value of its own.
+ */
+const PLATFORM_SECRETS_SCOPE = "_platform";
+
+/** Placeholder tenant used when the caller does not have one (platform writes). */
+const UNASSIGNED_TENANT = "_platform";
+
+/**
+ * Turn a parsed secret-header map into the values to store.
+ *
+ * A value equal to MCP_HEADER_VALUE_MASK means the operator left the
+ * field untouched in a form that only ever received a mask. In that case
+ * the caller is expected to have supplied the previous stored value; if
+ * it did not, the header is dropped rather than saved as "***".
+ */
+function resolveMaskedHeaders(
+  incoming: Record<string, string>,
+  home: string,
+  tenantId: string,
+  prior: McpServerEntry | undefined,
+): Record<string, string> {
+  const stored = prior ? readMcpHeaders(home, tenantId, prior.id) : {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v === MCP_HEADER_VALUE_MASK) {
+      const prev = Object.entries(stored).find(([sk]) => sk.toLowerCase() === k.toLowerCase());
+      if (prev) out[prev[0]] = prev[1];
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 function parseUserEntry(
   raw: unknown,
   ctx: { existingId: string | undefined },
-): { value: McpServerEntry } | { error: string; message: string } {
+): { value: McpServerEntry; secretHeaders: Record<string, string> } | { error: string; message: string } {
   if (!raw || typeof raw !== "object") {
     return { error: "bad_body", message: "expected JSON object" };
   }
@@ -997,5 +1392,60 @@ function parseUserEntry(
     entry.upstreamHost = r.upstreamHost.slice(0, 200);
   }
   if (typeof r.enabled === "boolean") entry.enabled = r.enabled;
-  return { value: entry };
+  const headers = parseMcpHeaders(r.headers);
+  if ("error" in headers) return headers;
+  if (headers.value) {
+    // Credential headers never reach config.json. Split them out here so
+    // every caller (platform PUT, tenant PUT, dish routes) gets the same
+    // treatment; the secret half is written to the encrypted store by
+    // the route that knows the tenant.
+    const { plain, secret } = splitHeaders(headers.value);
+    if (Object.keys(plain).length > 0) entry.headers = plain;
+    return { value: entry, secretHeaders: secret };
+  }
+  return { value: entry, secretHeaders: {} };
+}
+
+/**
+ * Validate the optional `headers` map on an MCP entry.
+ *
+ * Keys and values are handed to fetch verbatim, so both are length
+ * capped and CR/LF is rejected — a newline in a value is header
+ * injection. At most 20 headers, values up to 4 KB, which covers bearer
+ * tokens comfortably while keeping one entry from turning into a blob.
+ */
+export const MCP_HEADER_VALUE_MASK = "***";
+
+function parseMcpHeaders(
+  raw: unknown,
+): { value?: Record<string, string> } | { error: string; message: string } {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "bad_headers", message: "headers must be an object" };
+  }
+  const pairs = Object.entries(raw as Record<string, unknown>);
+  if (pairs.length > 20) {
+    return { error: "bad_headers", message: "at most 20 headers" };
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of pairs) {
+    if (typeof v !== "string") {
+      return { error: "bad_headers", message: `header "${k}" must be a string` };
+    }
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(k)) {
+      return { error: "bad_headers", message: `header name "${k}" is not a token` };
+    }
+    if (v.length > 4096) {
+      return { error: "bad_headers", message: `header "${k}" exceeds 4096 chars` };
+    }
+    if (/[\r\n]/.test(v)) {
+      return { error: "bad_headers", message: `header "${k}" contains CR/LF` };
+    }
+    // A masked value coming back from the UI means "unchanged"; the
+    // caller re-merges from the stored entry before this point, so
+    // dropping it here would silently erase the secret. Keep whatever
+    // the merge already supplied.
+    out[k] = v;
+  }
+  return { value: out };
 }
