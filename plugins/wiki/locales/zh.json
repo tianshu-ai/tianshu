@@ -85,7 +85,7 @@
   "indexing.enabled": "已启用",
   "indexing.notConfigured": "未配置",
   "indexing.pages": "{n} 页面",
-  "indexing.pendingPages": "{n} 待索引",
+  "indexing.pendingPages": "{n} 页未索引",
   "indexing.embNotConfigured": "在设置 → 插件 → Wiki 中配置 Embedding 模型",
   "indexing.audit": "审查关联",
   "indexing.auditing": "审查中…",
@@ -145,5 +145,8 @@
   "indexing.aborting": "正在中断…",
   "indexing.nothingToStop": "当前没有运行中的索引任务",
   "indexing.stopFailed": "中断失败，请重试",
-  "panel.refreshTitle": "刷新页面列表"
+  "panel.refreshTitle": "刷新页面列表",
+  "indexing.fillGaps": "补齐 {n} 页",
+  "indexing.filling": "补齐中…",
+  "indexing.fillDone": "已索引 {indexed} 页"
 }

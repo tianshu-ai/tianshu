@@ -85,7 +85,7 @@
   "indexing.enabled": "aktiviert",
   "indexing.notConfigured": "nicht konfiguriert",
   "indexing.pages": "{n} Seiten",
-  "indexing.pendingPages": "{n} ausstehend",
+  "indexing.pendingPages": "{n} nicht indexiert",
   "indexing.embNotConfigured": "Gehen Sie zu Einstellungen → Plugins → Wiki, um ein Embedding-Modell zu konfigurieren",
   "indexing.audit": "Audit & Querverweise",
   "indexing.auditing": "Audit läuft…",
@@ -108,5 +108,8 @@
   "indexing.aborting": "Wird abgebrochen…",
   "indexing.nothingToStop": "Derzeit läuft nichts",
   "indexing.stopFailed": "Abbrechen fehlgeschlagen — bitte erneut versuchen",
-  "panel.refreshTitle": "Seitenliste aktualisieren"
+  "panel.refreshTitle": "Seitenliste aktualisieren",
+  "indexing.fillGaps": "{n} Lücken füllen",
+  "indexing.filling": "Wird gefüllt…",
+  "indexing.fillDone": "{indexed} Seite(n) indexiert"
 }
