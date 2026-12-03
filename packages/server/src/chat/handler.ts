@@ -365,6 +365,17 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
 
   let aborter: AbortController | null = null;
   let currentRunPromise: Promise<void> | null = null;
+  /**
+   * Bumped by every user abort. Anything that can start a new turn
+   * (queue drain, follow-up, retry) captures the value it began under and
+   * refuses to start once it changed.
+   *
+   * Without this, `aborter?.abort(); aborter = null` only stopped the
+   * turn that was running at that instant: a queued message drained one
+   * tick later built a fresh AbortController and immediately continued
+   * calling tools, which read as "stop did nothing".
+   */
+  let abortEpoch = 0;
 
   // ── Pending message queue (module-level, survives reconnect) ───
   const uq = getUserQueue(ctx.tenantId, userId);
@@ -381,6 +392,7 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
   async function drainQueue() {
     log.info(`[handler-drain] called: draining=${uq.draining} bgDrain=${isDrainingInBackground(ctx.tenantId, userId)} qLen=${pendingQueue.length}`);
     if (uq.draining || isDrainingInBackground(ctx.tenantId, userId)) return;
+    const startEpoch = abortEpoch;
     uq.draining = true;
     log.info(`[handler-drain] STARTING drain`);
     try {
@@ -433,6 +445,17 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
       // are already in the DB and visible in the agent's context.
       const last = batch[batch.length - 1]!;
       const lastContent = buildQueuePromptContent(last);
+      // The user may have hit Stop while this drain was persisting the
+      // batch. Starting a new controller here would silently resurrect
+      // the turn they just cancelled.
+      if (abortEpoch !== startEpoch) {
+        log.warn(
+          `[handler-drain] aborted before turn start (epoch ${startEpoch} -> ${abortEpoch}); leaving ${batch.length} message(s) queued`,
+        );
+        pendingQueue.unshift(...batch);
+        broadcastQueue(ctx.tenantId, userId);
+        return;
+      }
       aborter = new AbortController();
       currentRunPromise = runPrompt({
         ctx,
@@ -841,6 +864,7 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
       }
       case "abort": {
         const hadAborter = aborter != null;
+        abortEpoch++;
         aborter?.abort();
         aborter = null;
         // Also abort any idle-runner (inbox-triggered) turn for
@@ -3189,12 +3213,33 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
       continuations++;
       turnLog.info(`auto-continue ${continuations}/${MAX_CONTINUATIONS} (stopReason=length)`);
       await lane.prompt("Continue from where you left off. Do not repeat what you already said.", undefined, piContext);
-      await Promise.race([
-        lane.waitForIdle(piContext),
-        new Promise<void>((_, reject) =>
-          setTimeout(() => reject(new Error("waitForIdle-timeout")), 120_000),
+      // Race the wait against the user's stop so a continuation does not
+      // pin the turn for up to two minutes: waitForIdle only resolves
+      // once the lane is idle again, which never happens if the model
+      // keeps emitting tool calls.
+      const abortWait = new Promise<"aborted">((resolve) => {
+        if (signal.aborted) return resolve("aborted");
+        signal.addEventListener("abort", () => resolve("aborted"), { once: true });
+      });
+      const outcome = await Promise.race([
+        lane.waitForIdle(piContext).then(() => "idle" as const),
+        abortWait,
+        new Promise<"timeout">((resolve) =>
+          setTimeout(() => resolve("timeout"), 120_000),
         ),
       ]);
+      if (outcome !== "idle") {
+        if (outcome === "timeout") {
+          turnLog.warn("auto-continue: waitForIdle timed out, aborting lane");
+        } else {
+          turnLog.info("auto-continue: user stopped, aborting lane");
+        }
+        try { await lane.abort(piContext); } catch { /* best effort */ }
+        break;
+      }
+      // Belt and braces: a stop that landed while waitForIdle was already
+      // resolving must still end the loop before the next prompt.
+      if (signal.aborted) break;
     }
 
     // Auto-recover from transient errors (abort, stalled).
