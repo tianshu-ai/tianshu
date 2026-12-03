@@ -24,13 +24,13 @@ export default function AgentWorkStatus() {
   if (!effectiveActive) return null;
 
   // Determine what the agent is doing by looking at the last message
-  let statusText = "天枢正在思考...";
+  let statusText = t("agent.status.thinking");
   let statusDetail = "";
 
   if (isCompacting) {
-    statusText = "正在整理上下文...";
+    statusText = t("agent.status.compacting");
   } else if (awaiting && !isStreaming) {
-    statusText = "正在连接...";
+    statusText = t("agent.status.connecting");
   } else {
     // Walk backwards to find the latest tool call context
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -39,17 +39,17 @@ export default function AgentWorkStatus() {
         const lastTool = msg.toolCalls[msg.toolCalls.length - 1];
         const humanized = humanizeToolCall(lastTool.name, lastTool.arguments ?? {}, t);
         if (lastTool._pending) {
-          statusText = "正在调用";
+          statusText = t("agent.status.calling");
           statusDetail = humanized || lastTool.name;
         } else {
           // Tool finished, agent is processing result
-          statusText = "正在分析结果";
+          statusText = t("agent.status.analyzing");
           statusDetail = humanized || lastTool.name;
         }
         break;
       }
       if (msg.role === "tool") {
-        statusText = "正在分析结果...";
+        statusText = t("agent.status.analyzingLong");
         break;
       }
       if (msg.role === "user") break; // don't look past user messages
