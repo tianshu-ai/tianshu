@@ -105,15 +105,15 @@ const TOOL_MAP: Record<string, Humanizer> = {
   },
 
   // Messenger — show recipient and type
-  send_message: (_t, a) => {
+  send_message: (t, a) => {
     const to = str(a.to);
-    if (!to) return "发送消息";
+    if (!to) return t("tool.sendMessage");
     const parts: string[] = [];
     if (a.voice) parts.push("🔊");
     if (a.file) parts.push("📎");
     if (a.message) parts.push("💬");
     const icon = parts.length > 0 ? parts.join("") + " " : "";
-    return `${icon}发送给 ${to}`;
+    return `${icon}${t("tool.sendTo", { to })}`;
   },
 
   // Search & web — query/host is meaningful
@@ -372,14 +372,14 @@ const ARGS_MAP: Record<string, ArgsFormatter> = {
     return parts.join(" \xb7 ");
   },
   ask_user: (t, a) => t("toolDetail.askUser", { question: str(a.question) || str(a.message) || "…" }),
-  send_message: (_t, a) => {
+  send_message: (t, a) => {
     const to = str(a.to);
     const parts: string[] = [];
-    if (to) parts.push(`收件人: ${to}`);
-    if (a.message) parts.push(`消息: ${shorten(String(a.message), 80)}`);
-    if (a.voice) parts.push(`语音: ${shorten(String(a.voice), 80)}`);
-    if (a.file) parts.push(`文件: ${basename(String(a.file))}`);
-    return parts.join("\n") || "发送消息";
+    if (to) parts.push(t("toolDetail.recipient", { to }));
+    if (a.message) parts.push(t("toolDetail.messageBody", { text: shorten(String(a.message), 80) }));
+    if (a.voice) parts.push(t("toolDetail.voiceBody", { text: shorten(String(a.voice), 80) }));
+    if (a.file) parts.push(t("toolDetail.fileBody", { name: basename(String(a.file)) }));
+    return parts.join("\n") || t("tool.sendMessage");
   },
   channel_send_file: (t, a) => t("toolDetail.sendFile", { name: str(a.path) ? basename(str(a.path)) : t("toolDetail.unknown") }),
   recall_tool_call: (t, a) => t("toolDetail.recallToolCall", { id: str(a.callId) || "…" }),
