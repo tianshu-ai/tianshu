@@ -512,11 +512,19 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
           `${title}\n\n${body}`,
         );
         if (!emb.ok) {
+          ctx.log.warn(
+            `[wiki/embed] write_page ${section}/${slug} FAILED: ${emb.reason}`,
+          );
           return {
             ok: true,
             text: `wrote ${section}/${slug} — ⚠️ semantic index NOT updated (embedding failed: ${emb.reason}). The page is saved but won't be semantically searchable until the embedding model is reachable.`,
           };
         }
+        ctx.log.info(`[wiki/embed] write_page ${section}/${slug} → indexed`);
+      } else {
+        ctx.log.warn(
+          `[wiki/embed] write_page ${section}/${slug} SKIPPED — no embedding config in this context`,
+        );
       }
       // Audit progress log (best-effort; no-op when not auditing).
       const rk = runKey(ctx.tenantId, ctx.userId);
@@ -910,11 +918,19 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           `${title}\n\n${body}`,
         );
         if (!emb.ok) {
+          ctx.log.warn(
+            `[wiki/embed] journal_write ${section}/${period} FAILED: ${emb.reason}`,
+          );
           return {
             ok: true,
             text: `wrote ${section}/${period} — ⚠️ semantic index NOT updated (embedding failed: ${emb.reason}). The page is saved but won't be semantically searchable until the embedding model is reachable.`,
           };
         }
+        ctx.log.info(`[wiki/embed] journal_write ${section}/${period} → indexed`);
+      } else {
+        ctx.log.warn(
+          `[wiki/embed] journal_write ${section}/${period} SKIPPED — no embedding config in this context`,
+        );
       }
       return { ok: true, text: `wrote ${section}/${period}` };
     },
@@ -1174,10 +1190,24 @@ function buildKbSaveKnowledgeTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Ag
       });
       saveIndex(toolCtx.userHomeDir, index);
 
-      // Index for semantic search if configured
+      // Index for semantic search if configured. This used to be
+      // `void ....catch(() => {})`: a broken endpoint produced no log and
+      // no index entry, which is indistinguishable from "embedding never
+      // ran". toolCtx.log is the logger available inside a tool.
       if (cfg && embeddingEnabled(cfg)) {
         const fullContent = `# ${p.title}\n\nSource: ${p.sourceRelPath}\n\n${p.content}`;
-        void indexPage(new WikiIndex(db, toolCtx.userId), cfg, wikiPath, fullContent).catch(() => {});
+        void indexPage(new WikiIndex(db, toolCtx.userId), cfg, wikiPath, fullContent)
+          .then((r) => {
+            if (r.ok) toolCtx.log.info(`[wiki/embed] kb_import ${wikiPath} → indexed`);
+            else toolCtx.log.warn(`[wiki/embed] kb_import ${wikiPath} FAILED: ${r.reason}`);
+          })
+          .catch((err) => {
+            toolCtx.log.warn(
+              `[wiki/embed] kb_import ${wikiPath} threw: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+      } else {
+        toolCtx.log.warn(`[wiki/embed] kb_import ${wikiPath} SKIPPED — no embedding config`);
       }
 
       return { ok: true, text: `✅ Saved knowledge page: ${wikiPath}` };
