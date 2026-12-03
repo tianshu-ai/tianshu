@@ -85,7 +85,7 @@
   "indexing.enabled": "enabled",
   "indexing.notConfigured": "not configured",
   "indexing.pages": "{n} pages",
-  "indexing.pendingPages": "{n} pending",
+  "indexing.pendingPages": "{n} not indexed",
   "indexing.embNotConfigured": "Go to Settings → Plugins → Wiki to configure an Embedding model",
   "indexing.audit": "Audit & Cross-link",
   "indexing.auditing": "Auditing…",
@@ -145,5 +145,8 @@
   "indexing.aborting": "Aborting…",
   "indexing.nothingToStop": "Nothing is running right now",
   "indexing.stopFailed": "Could not stop — please retry",
-  "panel.refreshTitle": "Refresh page list"
+  "panel.refreshTitle": "Refresh page list",
+  "indexing.fillGaps": "Fill {n} gaps",
+  "indexing.filling": "Filling…",
+  "indexing.fillDone": "Indexed {indexed} page(s)"
 }

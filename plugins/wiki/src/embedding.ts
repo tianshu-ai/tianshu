@@ -435,6 +435,33 @@ export class WikiIndex {
   }
 
   /** Wipe this user's rows from both tables (used by reset/reindex). */
+  /**
+   * Page keys this user already has indexed.
+   *
+   * Reads the vector table when sqlite-vec is available, otherwise falls
+   * back to the FTS table — an FTS row is written for every page on every
+   * successful indexPage(), so it is the honest "we have seen this page"
+   * record in FTS-only mode.
+   *
+   * Returns an empty set when the tables do not exist yet; callers treat
+   * that as "nothing indexed".
+   */
+  indexedKeys(): Set<string> {
+    const out = new Set<string>();
+    const table = this.vecAvailable ? VEC_TABLE : FTS_TABLE;
+    try {
+      const rows = this.db
+        .prepare<[string], { page_key: string }>(
+          `SELECT DISTINCT page_key FROM ${table} WHERE user_id = ?`,
+        )
+        .all(this.userId);
+      for (const r of rows) out.add(r.page_key);
+    } catch {
+      /* table not created yet */
+    }
+    return out;
+  }
+
   clear(): void {
     try {
       this.db.prepare(`DELETE FROM ${FTS_TABLE} WHERE user_id=?`).run(this.userId);
@@ -538,6 +565,80 @@ export async function indexPage(
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/**
+ * Embed the pages that are not in the index yet.
+ *
+ * Deliberately NOT index.clear() + full rebuild: the old behaviour wiped
+ * every vector first and returned early on the first failure, so one bad
+ * page left the index missing everything after it — and any page already
+ * embedded had to be paid for again.
+ *
+ * `pages` is the full page list; the ones already indexed are skipped. An
+ * optional `force` rebuilds the given paths regardless (used when the
+ * model changed and every vector is stale).
+ */
+export async function reindexMissing(
+  index: WikiIndex,
+  cfg: EmbeddingConfig,
+  pages: Array<{ path: string; text: string }>,
+  opts: { signal?: AbortSignal; force?: string[] } = {},
+): Promise<{
+  ok: boolean;
+  indexed: number;
+  skipped: number;
+  total: number;
+  pending: number;
+  reason?: string;
+}> {
+  if (!embeddingEnabled(cfg)) {
+    return {
+      ok: false,
+      indexed: 0,
+      skipped: 0,
+      total: pages.length,
+      pending: pages.length,
+      reason: "no embedding model configured",
+    };
+  }
+  const already = index.indexedKeys();
+  const forced = new Set(opts.force ?? []);
+  const todo = pages.filter((p) => forced.has(p.path) || !already.has(p.path));
+  const skipped = pages.length - todo.length;
+
+  let indexed = 0;
+  for (const p of todo) {
+    if (opts.signal?.aborted) {
+      return {
+        ok: false,
+        indexed,
+        skipped,
+        total: pages.length,
+        pending: todo.length - indexed,
+        reason: "aborted",
+      };
+    }
+    const r = await indexPage(index, cfg, p.path, p.text, opts.signal);
+    if (!r.ok) {
+      return {
+        ok: false,
+        indexed,
+        skipped,
+        total: pages.length,
+        pending: todo.length - indexed,
+        reason: r.reason,
+      };
+    }
+    indexed++;
+  }
+  return {
+    ok: true,
+    indexed,
+    skipped,
+    total: pages.length,
+    pending: 0,
+  };
 }
 
 /** Rebuild the WHOLE index from scratch: clear this user's rows, then
