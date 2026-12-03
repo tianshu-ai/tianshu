@@ -260,6 +260,16 @@
         "method": "GET",
         "path": "/embedding-status",
         "handler": "embedding-status"
+      },
+      {
+        "method": "GET",
+        "path": "/coverage",
+        "handler": "coverage"
+      },
+      {
+        "method": "POST",
+        "path": "/fill-gaps",
+        "handler": "fill-gaps"
       }
     ]
   }

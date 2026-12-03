@@ -1177,10 +1177,10 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
               <span className="text-green-500 font-medium">{coverage?.indexed ?? embStatus.indexed}</span>
               <span className="text-fg-fainter">/</span>
               <span className="text-fg-muted">{t("indexing.pages", { n: coverage?.total ?? embStatus.totalPages })}</span>
-              {(coverage?.missing.length ?? 0) > 0 && (
-                <span className="text-amber-500 ml-1">{t("indexing.pendingPages", { n: coverage!.missing.length })}</span>
+              {(coverage?.missing?.length ?? 0) > 0 && (
+                <span className="text-amber-500 ml-1">{t("indexing.pendingPages", { n: coverage!.missing!.length })}</span>
               )}
-              {(coverage?.missing.length ?? 0) > 0 && (
+              {(coverage?.missing?.length ?? 0) > 0 && (
                 <button
                   onClick={() => {
                     setFilling(true);
@@ -1204,7 +1204,7 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
                   }
                 >
                   <Plus size={10} className={filling ? "animate-spin" : ""} />
-                  {filling ? t("indexing.filling") : t("indexing.fillGaps", { n: coverage!.missing.length })}
+                  {filling ? t("indexing.filling") : t("indexing.fillGaps", { n: coverage!.missing!.length })}
                 </button>
               )}
             </div>
