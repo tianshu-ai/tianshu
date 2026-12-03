@@ -6,7 +6,7 @@
 // GET /api/p/wiki/{list,read,search}. Refreshes on workspace changes.
 
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square } from "lucide-react";
+import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus } from "lucide-react";
 
 // react-force-graph-2d pulls in the whole d3-force / canvas stack, so
 // load it lazily — it only ships in a separate chunk fetched when the
@@ -766,6 +766,15 @@ interface EmbeddingStatus {
   totalPages: number;
 }
 
+interface CoverageStatus {
+  total: number;
+  indexed: number;
+  missing: string[];
+  embeddingEnabled: boolean;
+  model: string | null;
+  vecAvailable: boolean;
+}
+
 
 
 // ─── Knowledge Base tab ───────────────────────────────────────────
@@ -781,7 +790,9 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
   const [kbStatus, setKbStatus] = useState<KbStatus | null>(null);
   const [sessionStatus, setSessionStatus] = useState<{ running: boolean; progress: number; indexedDays: number; totalDays: number; pendingDays: number } | null>(null);
   const [embStatus, setEmbStatus] = useState<EmbeddingStatus | null>(null);
+  const [coverage, setCoverage] = useState<CoverageStatus | null>(null);
   const [reindexing, setReindexing] = useState(false);
+  const [filling, setFilling] = useState(false);
   const [reindexMsg, setReindexMsg] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -797,10 +808,12 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
       fetch(`${API_BASE}/kb/status`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
       fetch(`${API_BASE}/status`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
       fetch(`${API_BASE}/embedding-status`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
-    ]).then(([kb, wiki, emb]: [KbStatus | null, { running?: boolean; auditing?: boolean; auditLog?: string[]; progress?: number; indexedDays?: number; totalDays?: number; pendingDays?: number } | null, EmbeddingStatus | null]) => {
+      fetch(`${API_BASE}/coverage`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
+    ]).then(([kb, wiki, emb, cov]: [KbStatus | null, { running?: boolean; auditing?: boolean; auditLog?: string[]; progress?: number; indexedDays?: number; totalDays?: number; pendingDays?: number } | null, EmbeddingStatus | null, CoverageStatus | null]) => {
       setKbStatus(kb);
       setSessionStatus(wiki ? { running: !!wiki.running, progress: wiki.progress ?? 0, indexedDays: wiki.indexedDays ?? 0, totalDays: wiki.totalDays ?? 0, pendingDays: wiki.pendingDays ?? 0 } : null);
       setEmbStatus(emb);
+      setCoverage(cov);
       const isRunning = !!wiki?.running || false;
       const isAuditing = !!wiki?.auditing || false;
       setRunning(isRunning);
@@ -1161,14 +1174,41 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
           </div>
           {embStatus?.enabled ? (<>
             <div className="flex items-center gap-2 text-xs">
-              <span className="text-green-500 font-medium">{embStatus.indexed}</span>
+              <span className="text-green-500 font-medium">{coverage?.indexed ?? embStatus.indexed}</span>
               <span className="text-fg-fainter">/</span>
-              <span className="text-fg-muted">{t("indexing.pages", { n: embStatus.totalPages })}</span>
-              {embStatus.indexed < embStatus.totalPages && (
-                <span className="text-amber-500 ml-1">{t("indexing.pendingPages", { n: embStatus.totalPages - embStatus.indexed })}</span>
+              <span className="text-fg-muted">{t("indexing.pages", { n: coverage?.total ?? embStatus.totalPages })}</span>
+              {(coverage?.missing.length ?? 0) > 0 && (
+                <span className="text-amber-500 ml-1">{t("indexing.pendingPages", { n: coverage!.missing.length })}</span>
+              )}
+              {(coverage?.missing.length ?? 0) > 0 && (
+                <button
+                  onClick={() => {
+                    setFilling(true);
+                    setReindexMsg(null);
+                    fetch(`${API_BASE}/fill-gaps`, { method: "POST", credentials: "include" })
+                      .then((r) => r.json())
+                      .then((body: { indexed?: number; skipped?: number; pending?: number; error?: string }) => {
+                        setReindexMsg(body.error
+                          ? `❌ ${body.error}`
+                          : t("indexing.fillDone", { indexed: body.indexed ?? 0 }));
+                        fetchStatus();
+                        onIndexed?.();
+                      })
+                      .catch((e: unknown) => setReindexMsg(`❌ ${e instanceof Error ? e.message : String(e)}`))
+                      .finally(() => setFilling(false));
+                  }}
+                  disabled={filling || reindexing}
+                  className={
+                    "ml-auto inline-flex items-center gap-1 text-xs transition-colors " +
+                    (filling ? "text-brand-400 cursor-wait" : "text-fg-muted hover:text-fg-default")
+                  }
+                >
+                  <Plus size={10} className={filling ? "animate-spin" : ""} />
+                  {filling ? t("indexing.filling") : t("indexing.fillGaps", { n: coverage!.missing.length })}
+                </button>
               )}
             </div>
-            {embStatus.totalPages > 0 && (
+            {(coverage?.total ?? embStatus.totalPages) > 0 && (
               <div className="h-1.5 rounded-full bg-bg-default overflow-hidden">
                 <div className="h-full bg-green-500 rounded-full transition-all duration-700" style={{ width: `${embPct}%` }} />
               </div>

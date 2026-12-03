@@ -64,6 +64,7 @@ import {
   embeddingEnabled,
   indexPage,
   reindexAll,
+  reindexMissing,
   semanticSearch,
   WikiIndex,
   type EmbeddingConfig,
@@ -1546,6 +1547,89 @@ function buildRoutes(
     }
   };
 
+  // ─── embedding coverage ─────────────────────────────────────
+  //
+  // Answers "how many pages exist vs how many carry a vector". The wiki
+  // update loop only advances the timeline cursor, so a page written by
+  // an older build (or a KB import whose fire-and-forget embed failed)
+  // stays unindexed forever and there was no way to see that.
+  const coverage: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const home = ctx.userHomeDir(userId);
+    const pages = listPages(home);
+    const index = new WikiIndex(ctx.db, userId);
+    let indexed: Set<string>;
+    try {
+      indexed = index.indexedKeys();
+    } catch {
+      indexed = new Set();
+    }
+    const missing = pages
+      .map((p) => p.path)
+      .filter((path) => !indexed.has(path));
+    res.json({
+      total: pages.length,
+      indexed: pages.length - missing.length,
+      missing,
+      embeddingEnabled: embeddingEnabled(cfg),
+      model: embeddingEnabled(cfg) ? cfg.model : null,
+      vecAvailable: ctx.db.vecAvailable === true,
+    });
+  };
+
+  // Embed only the pages with no index entry. Unlike /reindex this never
+  // clears anything, so a failure part-way through keeps the work that
+  // already landed.
+  const fillGaps: PluginRouteHandler = async (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    if (!embeddingEnabled(cfg)) {
+      return void res.status(400).json({ error: "no embedding model configured" });
+    }
+    const key = runKey(ctx.tenantId, userId);
+    if (running.has(key)) {
+      return void res.status(409).json({ error: "a wiki update is running; wait for it to finish" });
+    }
+    if (running.has(key + ":fill")) {
+      return void res.status(409).json({ error: "a gap fill is already running" });
+    }
+    const home = ctx.userHomeDir(userId);
+    const pages = listPages(home)
+      .map((p) => {
+        const md = readPage(home, p.section, p.slug);
+        return md ? { path: p.path, text: md } : null;
+      })
+      .filter((x): x is { path: string; text: string } => x !== null);
+
+    running.add(key + ":fill");
+    const ac = new AbortController();
+    wikiRunAborts.set(key + ":fill", ac);
+    try {
+      const index = new WikiIndex(ctx.db, userId);
+      const before = index.indexedKeys();
+      const todo = pages.filter((p) => !before.has(p.path));
+      ctx.log.info(
+        `[wiki/fill] start: ${todo.length} of ${pages.length} page(s) unindexed`,
+      );
+      const r = await reindexMissing(index, cfg, pages, { signal: ac.signal });
+      if (!r.ok) {
+        ctx.log.warn(`[wiki/fill] failed after ${r.indexed}/${r.pending}: ${r.reason}`);
+        return void res.status(502).json({
+          error: `embedding failed after ${r.indexed} of ${r.pending}: ${r.reason}`,
+          ...r,
+        });
+      }
+      ctx.log.info(`[wiki/fill] done: indexed ${r.indexed}, already had ${r.skipped}`);
+      res.json(r);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      running.delete(key + ":fill");
+      wikiRunAborts.delete(key + ":fill");
+    }
+  };
+
   const kbStatus: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) { res.status(401).json({ error: "no_user" }); return; }
@@ -1737,7 +1821,7 @@ function buildRoutes(
     });
   };
 
-  return { list, read, search, "semantic-search": semanticSearchRoute, status, record, audit, reset, graph, reindex, "embedding-status": embeddingStatus, kbStatus, kbScan, kbScanAbort };
+  return { list, read, search, "semantic-search": semanticSearchRoute, status, record, audit, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, kbStatus, kbScan, kbScanAbort };
 }
 
 // ─── wiki.ingest capability (host compaction hook calls this) ────
