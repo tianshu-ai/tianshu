@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.154.1](https://github.com/tianshu-ai/tianshu/compare/v0.154.0...v0.154.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* stop actually stops; wiki embedding coverage and gap fill ([#769](https://github.com/tianshu-ai/tianshu/issues/769)) ([ca53983](https://github.com/tianshu-ai/tianshu/commit/ca53983abb8bb77886580c5e7314df055479cfde))
+
 ## [0.154.0](https://github.com/tianshu-ai/tianshu/compare/v0.153.0...v0.154.0) (2026-12-02)
 
 
