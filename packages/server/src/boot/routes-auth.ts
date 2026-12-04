@@ -677,59 +677,6 @@ export function mountAdminAuthRoutes(app: Express, deps: RoutesAuthDeps): void {
     res.json({ users, tenantId: currentTenant });
   });
 
-  // Users who exist globally but are NOT in the current tenant.
-  //
-  // Super-admin only: the response reveals usernames and which other
-  // tenants a person belongs to, which is cross-tenant information a
-  // tenant admin has no business seeing.
-  app.get("/api/admin/users/assignable", requireSuperAdmin, (req: Request, res: Response) => {
-    const store = getUserStore();
-    const currentTenant = req.ctx!.tenant.tenantId;
-    const cfg = currentAuth();
-    const users = store.list()
-      .map((u) => {
-        const roles = store.rolesForUser(u.id);
-        return {
-          id: u.id,
-          username: u.username,
-          email: u.email,
-          createdAt: u.createdAt,
-          superAdmin: isSuperAdmin(cfg, { username: u.username, email: u.email }),
-          tenants: roles.map((r) => ({ tenantId: r.tenantId, role: r.role })),
-        };
-      })
-      .filter((u) => !u.tenants.some((t) => t.tenantId === currentTenant))
-      .sort((a, b) => a.username.localeCompare(b.username));
-    res.json({ users, tenantId: currentTenant });
-  });
-
-  // Add an EXISTING user to the current tenant.
-  //
-  // Distinct from POST /api/admin/users, which mints a new account: a
-  // username is unique across the whole install, so "let bob into demo
-  // too" must extend bob's memberships, not create a second bob.
-  app.post("/api/admin/users/:id/tenants", requireSuperAdmin, (req: Request, res: Response) => {
-    const userId = String(req.params.id);
-    const currentTenant = req.ctx!.tenant.tenantId;
-    const role = ((req.body as { role?: string }).role ?? "member") as TenantRole;
-    if (role !== "admin" && role !== "member") {
-      res.status(400).json({ error: "invalid_role" });
-      return;
-    }
-    const store = getUserStore();
-    const user = store.getById(userId);
-    if (!user) {
-      res.status(404).json({ error: "user_not_found", id: userId });
-      return;
-    }
-    if (store.rolesForUser(userId).some((r) => r.tenantId === currentTenant)) {
-      res.status(409).json({ error: "already_member", tenantId: currentTenant });
-      return;
-    }
-    store.setRole(userId, currentTenant, role);
-    res.json({ ok: true, id: userId, tenantId: currentTenant, role });
-  });
-
   // Create a local user and assign to the current tenant.
   app.post("/api/admin/users", requireAdmin, (req: Request, res: Response) => {
     const body = req.body as { username?: string; password?: string; email?: string };
@@ -816,4 +763,84 @@ export function mountAdminAuthRoutes(app: Express, deps: RoutesAuthDeps): void {
     getUserStore().setRole(userId, currentTenant, role as TenantRole);
     res.json({ ok: true, tenantId: currentTenant });
   });
+
+  // ─── Platform-level user management (super-admin) ─────────────
+  //
+  // The routes above are tenant-scoped: they list and mutate a user's
+  // membership in the CURRENT tenant. These three operate on the account
+  // itself and on its whole membership set, which is a platform concern —
+  // a tenant admin must not be able to delete an account that belongs to
+  // someone else's tenant.
+
+  /** Every account, with all of its tenant memberships. */
+  app.get("/api/admin/platform/users", requireSuperAdmin, (_req: Request, res: Response) => {
+    const cfg = currentAuth();
+    const store = getUserStore();
+    const tenants = deps.listTenants();
+    const users = store.list().map((u) => ({
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      createdAt: u.createdAt,
+      superAdmin: isSuperAdmin(cfg, { username: u.username, email: u.email }),
+      tenants: store
+        .rolesForUser(u.id)
+        .filter((r) => tenants.includes(r.tenantId))
+        .map((r) => ({ tenantId: r.tenantId, role: r.role })),
+    }));
+    res.json({ users, tenants });
+  });
+
+  /** Delete an account outright, across every tenant. */
+  app.delete("/api/admin/platform/users/:id", requireSuperAdmin, (req: Request, res: Response) => {
+    const userId = String(req.params.id);
+    const store = getUserStore();
+    const user = store.getById(userId);
+    if (!user) {
+      res.status(404).json({ error: "user_not_found", id: userId });
+      return;
+    }
+    const cfg = currentAuth();
+    if (isSuperAdmin(cfg, { username: user.username, email: user.email })) {
+      res.status(400).json({ error: "cannot_delete_super_admin" });
+      return;
+    }
+    store.deleteUser(userId);
+    res.json({ ok: true, id: userId });
+  });
+
+  /** Grant or revoke membership in one tenant. */
+  app.put(
+    "/api/admin/platform/users/:id/tenants/:tenantId",
+    requireSuperAdmin,
+    (req: Request, res: Response) => {
+      const userId = String(req.params.id);
+      const tenantId = String(req.params.tenantId);
+      const store = getUserStore();
+      if (!store.getById(userId)) {
+        res.status(404).json({ error: "user_not_found", id: userId });
+        return;
+      }
+      if (!deps.listTenants().includes(tenantId)) {
+        res.status(404).json({ error: "tenant_not_found", tenantId });
+        return;
+      }
+      const enabled = (req.body as { enabled?: boolean }).enabled;
+      if (typeof enabled !== "boolean") {
+        res.status(400).json({ error: "missing_enabled_flag" });
+        return;
+      }
+      if (enabled) {
+        const role = ((req.body as { role?: string }).role ?? "member") as TenantRole;
+        if (role !== "admin" && role !== "member") {
+          res.status(400).json({ error: "invalid_role" });
+          return;
+        }
+        store.setRole(userId, tenantId, role);
+      } else {
+        store.removeRole(userId, tenantId);
+      }
+      res.json({ ok: true, id: userId, tenantId, enabled });
+    },
+  );
 }

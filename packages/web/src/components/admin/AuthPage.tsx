@@ -30,6 +30,7 @@ import {
   ShieldPlus,
   UserCog,
   Users,
+  X,
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import {
@@ -428,6 +429,359 @@ export function AuthUsersPage() {
   return <LocalUsersSection />;
 }
 
+// ── Platform users — super-admin only. ──
+//
+// Distinct from the tenant-scoped page below: this one lists every
+// account on the install and manages its membership set. Deleting here
+// removes the account everywhere; the tenant page can only take someone
+// out of the tenant you are currently in.
+export function AuthPlatformUsersPage() {
+  const t = useT();
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .adminAuth()
+      .then((c) => {
+        if (!cancelled) setAllowed(c.viewerIsSuperAdmin);
+      })
+      .catch(() => {
+        if (!cancelled) setAllowed(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  if (allowed === null) return <div className="p-6 text-sm text-fg-faint">{t("common.loading")}</div>;
+  return (
+    <PageShell title={t("auth.platformUsers.title")}>
+      {allowed ? (
+        <PlatformUsersSection />
+      ) : (
+        <div className="rounded-md border border-amber-700/40 bg-amber-950/30 px-3 py-3 text-sm text-amber-200">
+          {t("auth.platformUsers.restricted")}
+        </div>
+      )}
+    </PageShell>
+  );
+}
+
+function PlatformUsersSection() {
+  const t = useT();
+  const [users, setUsers] = useState<import("../../lib/api").AdminPlatformUser[]>([]);
+  const [tenants, setTenants] = useState<string[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [assignFor, setAssignFor] = useState<import("../../lib/api").AdminPlatformUser | null>(null);
+
+  const load = useCallback(async () => {
+    setErr(null);
+    try {
+      const r = await api.adminPlatformUsers();
+      setUsers(r.users);
+      setTenants(r.tenants);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const removeUser = async (u: import("../../lib/api").AdminPlatformUser) => {
+    if (!window.confirm(t("auth.platformUsers.confirmDelete", { name: u.username }))) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.adminPlatformDeleteUser(u.id);
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="mb-6">
+      <div className="mb-3 flex items-end justify-between gap-4">
+        <div>
+          <div className="text-sm font-medium text-fg-default">{t("auth.platformUsers.sectionTitle")}</div>
+          <div className="mt-0.5 text-xs text-fg-faint">
+            {t("auth.platformUsers.sectionHelp")}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-3 text-xs text-fg-faint">
+          <span>{t("auth.platformUsers.summary", { users: users.length, tenants: tenants.length })}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex items-center gap-1 rounded-md border border-border-default px-2 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+          >
+            <RefreshCw size={11} /> {t("common.reload")}
+          </button>
+        </div>
+      </div>
+
+      {err && (
+        <div className="mb-3 rounded-md border border-rose-700/50 bg-rose-950/40 px-3 py-2 text-sm text-danger">
+          {err}
+        </div>
+      )}
+
+      <div className="overflow-hidden rounded-lg border border-border-subtle bg-bg-elevated">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr className="border-b border-border-subtle bg-bg-raised/40 text-xs uppercase tracking-wide text-fg-faint">
+              <th className="px-4 py-2 font-medium">{t("auth.platformUsers.colUser")}</th>
+              <th className="px-4 py-2 font-medium">{t("auth.platformUsers.colType")}</th>
+              <th className="px-4 py-2 font-medium">{t("auth.platformUsers.colTenants")}</th>
+              <th className="px-4 py-2 text-right font-medium">{t("auth.platformUsers.colActions")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="px-4 py-8 text-center text-fg-fainter">
+                  {t("auth.platformUsers.empty")}
+                </td>
+              </tr>
+            ) : (
+              users.map((u, idx) => (
+                <tr
+                  key={u.id}
+                  className={
+                    "border-b border-border-subtle last:border-b-0 hover:bg-bg-hover/40 " +
+                    (idx % 2 === 1 ? "bg-bg-surface/40" : "")
+                  }
+                >
+                  <td className="px-4 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <UserCog size={14} className="shrink-0 text-fg-fainter" />
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-fg-default">{u.username}</div>
+                        {u.email && (
+                          <div className="truncate text-xs text-fg-faint">{u.email}</div>
+                        )}
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {u.superAdmin ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-link/15 px-1.5 py-0.5 text-xs text-link">
+                        <ShieldCheck size={11} />
+                        {t("auth.platformUsers.superAdmin")}
+                      </span>
+                    ) : (
+                      <span className="rounded bg-bg-raised px-1.5 py-0.5 text-xs text-fg-faint">
+                        {t("auth.platformUsers.account")}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {u.superAdmin && u.tenants.length === 0 ? (
+                      /* A super admin reaches every tenant by identity, so
+                       * an empty tenant_roles row is the normal state, not
+                       * an account that cannot sign in. */
+                      <span className="text-xs text-fg-fainter">
+                        {t("auth.platformUsers.allAccess")}
+                      </span>
+                    ) : u.tenants.length === 0 ? (
+                      <span className="text-xs text-fg-fainter">{t("auth.platformUsers.noTenants")}</span>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {u.tenants.map((m) => (
+                          <span
+                            key={m.tenantId}
+                            className="group inline-flex items-center gap-1 rounded border border-border-subtle bg-bg-base px-1.5 py-0.5 text-xs text-fg-muted"
+                          >
+                            <span className="text-fg-default">{m.tenantId}</span>
+                            <span className="text-fg-fainter">
+                              {m.role === "admin" ? t("user.role.admin") : t("user.role.member")}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                try {
+                                  await api.adminPlatformSetMembership(u.id, m.tenantId, false);
+                                  await load();
+                                } catch (e) {
+                                  setErr(e instanceof Error ? e.message : String(e));
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                              className="ml-0.5 rounded text-fg-fainter opacity-0 transition-opacity hover:text-danger group-hover:opacity-100 disabled:opacity-50"
+                              title={t("auth.platformUsers.removeFromTenant")}
+                            >
+                              <X size={10} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center justify-end gap-1">
+                      {/* A super admin reaches every tenant by identity
+                          (tenantsForUser short-circuits), so assigning one
+                          to a tenant would write a row that changes
+                          nothing. Show the reason instead of a dead
+                          control. */}
+                      {u.superAdmin ? (
+                        <span className="px-1.5 text-xs text-fg-fainter">
+                          {t("auth.platformUsers.allAccess")}
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setAssignFor(u)}
+                            className="inline-flex items-center gap-1 rounded-md border border-border-default px-2 py-1 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+                          >
+                            <Plus size={11} /> {t("auth.platformUsers.assign")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void removeUser(u)}
+                            className="rounded-md p-1.5 text-fg-faint hover:bg-danger/10 hover:text-danger disabled:opacity-50"
+                            title={t("auth.platformUsers.delete")}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {assignFor && (
+        <AssignTenantModal
+          user={assignFor}
+          tenants={tenants}
+          onClose={() => setAssignFor(null)}
+          onDone={() => {
+            setAssignFor(null);
+            void load();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function AssignTenantModal({
+  user,
+  tenants,
+  onClose,
+  onDone,
+}: {
+  user: import("../../lib/api").AdminPlatformUser;
+  tenants: string[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const t = useT();
+  const [role, setRole] = useState<"admin" | "member">("member");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const already = new Set(user.tenants.map((m) => m.tenantId));
+  const available = tenants.filter((id) => !already.has(id));
+
+  const toggle = (id: string) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const submit = async () => {
+    if (picked.size === 0) return;
+    setBusy(true);
+    setErr(null);
+    const failed: string[] = [];
+    for (const tenantId of picked) {
+      try {
+        await api.adminPlatformSetMembership(user.id, tenantId, true, role);
+      } catch (e) {
+        failed.push(`${tenantId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setBusy(false);
+    if (failed.length > 0) {
+      setErr(failed.join(" · "));
+      return;
+    }
+    onDone();
+  };
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={t("auth.platformUsers.assignTitle", { name: user.username })}
+      size="sm"
+      allowMaximize={false}
+    >
+      <div className="flex flex-col gap-3 p-1">
+        {err && (
+          <div className="rounded-md border border-rose-700/50 bg-rose-950/40 px-3 py-1.5 text-xs text-danger">
+            {err}
+          </div>
+        )}
+        {available.length === 0 ? (
+          <p className="text-xs text-fg-faint">{t("auth.platformUsers.allTenants")}</p>
+        ) : (
+          <div className="max-h-[40vh] overflow-y-auto rounded-md border border-border-subtle">
+            {available.map((id) => (
+              <label
+                key={id}
+                className="flex cursor-pointer items-center gap-2 border-b border-border-subtle px-3 py-2 last:border-b-0 hover:bg-bg-hover"
+              >
+                <input
+                  type="checkbox"
+                  checked={picked.has(id)}
+                  onChange={() => toggle(id)}
+                  className="rounded border-border-default bg-bg-base"
+                />
+                <span className="text-sm text-fg-default">{id}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <label className="flex items-center gap-2 text-xs text-fg-muted">
+          {t("auth.users.roleLabel")}
+          <select
+            value={role}
+            onChange={(e) => setRole(e.target.value as "admin" | "member")}
+            className="rounded-md border border-border-default bg-bg-base px-2 py-1 text-xs text-fg-default"
+          >
+            <option value="member">{t("user.role.member")}</option>
+            <option value="admin">{t("user.role.admin")}</option>
+          </select>
+        </label>
+        <div className="mt-1 flex justify-end gap-2">
+          <ModalBtn kind="ghost" onClick={onClose}>{t("common.cancel")}</ModalBtn>
+          <ModalBtn kind="primary" disabled={picked.size === 0 || busy} onClick={() => void submit()}>
+            {busy ? t("common.saving") : t("auth.users.addExistingConfirm", { n: picked.size })}
+          </ModalBtn>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 // ── Tab 4: Tenants — super-admin only. ──
 export function AuthTenantsPage() {
   const t = useT();
@@ -596,11 +950,8 @@ function LocalUsersSection() {
   const [err, setErr] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [pwUser, setPwUser] = useState<AdminLocalUser | null>(null);
-  const [addingExisting, setAddingExisting] = useState(false);
-  // Whether this viewer may pull accounts in from other tenants. The
-  // server enforces it too (requireSuperAdmin); this only decides whether
-  // to show a button that would 403.
-  const [canAssignExisting, setCanAssignExisting] = useState(false);
+  // Personal-account provisioning lives on the platform Users page; this
+  // page only manages membership in the tenant you are signed into.
 
   const load = useCallback(async () => {
     setErr(null);
@@ -614,21 +965,6 @@ function LocalUsersSection() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .adminAuth()
-      .then((c) => {
-        if (!cancelled) setCanAssignExisting(c.viewerIsSuperAdmin);
-      })
-      .catch(() => {
-        if (!cancelled) setCanAssignExisting(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const del = async (u: AdminLocalUser) => {
     if (!window.confirm(t("auth.users.confirmDelete", { name: u.username }))) return;
@@ -657,24 +993,13 @@ function LocalUsersSection() {
             <span className="text-fg-muted">{users.length} {t("auth.users.count")}</span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          {canAssignExisting && (
-            <button
-              type="button"
-              onClick={() => setAddingExisting(true)}
-              className="flex items-center gap-1.5 rounded-md border border-border-default px-3 py-1.5 text-xs font-medium text-fg-muted hover:bg-bg-hover hover:text-fg-default"
-            >
-              <Users size={13} /> {t("auth.users.addExisting")}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setCreating(true)}
-            className="flex items-center gap-1.5 rounded-md bg-link px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
-          >
-            <UserPlus size={13} /> {t("auth.users.add")}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setCreating(true)}
+          className="flex items-center gap-1.5 rounded-md bg-link px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+        >
+          <UserPlus size={13} /> {t("auth.users.add")}
+        </button>
       </div>
 
       {err && (
@@ -757,16 +1082,6 @@ function LocalUsersSection() {
           }}
         />
       )}
-      {/* Add-existing-user modal (super-admin only) */}
-      {addingExisting && (
-        <AddExistingUserModal
-          onClose={() => setAddingExisting(false)}
-          onAdded={() => {
-            setAddingExisting(false);
-            void load();
-          }}
-        />
-      )}
       {/* Reset-password modal */}
       {pwUser && (
         <SetPasswordModal
@@ -777,151 +1092,6 @@ function LocalUsersSection() {
       )}
 
     </div>
-  );
-}
-
-function AddExistingUserModal({
-  onClose,
-  onAdded,
-}: {
-  onClose: () => void;
-  onAdded: () => void;
-}) {
-  const t = useT();
-  const [users, setUsers] = useState<import("../../lib/api").AdminAssignableUser[]>([]);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [role, setRole] = useState<"admin" | "member">("member");
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .adminAssignableUsers()
-      .then((r) => {
-        if (!cancelled) setUsers(r.users);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setErr(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const toggle = (id: string) => {
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const submit = async () => {
-    if (picked.size === 0) return;
-    setBusy(true);
-    setErr(null);
-    // Sequential on purpose: each call writes a tenant_roles row and the
-    // server rejects duplicates, so a failure should stop at that account
-    // rather than fire the rest against a broken state.
-    const failed: string[] = [];
-    for (const id of picked) {
-      try {
-        await api.adminAddUserToTenant(id, role);
-      } catch (e) {
-        failed.push(
-          `${users.find((u) => u.id === id)?.username ?? id}: ${e instanceof Error ? e.message : String(e)}`,
-        );
-      }
-    }
-    setBusy(false);
-    if (failed.length > 0) {
-      setErr(failed.join(" · "));
-      return;
-    }
-    onAdded();
-  };
-
-  return (
-    <Modal isOpen onClose={onClose} title={t("auth.users.addExistingTitle")} size="md" allowMaximize={false}>
-      <div className="flex max-h-[60vh] flex-col gap-3 overflow-hidden p-1">
-        {err && (
-          <div className="rounded-md border border-rose-700/50 bg-rose-950/40 px-3 py-1.5 text-xs text-danger">
-            {err}
-          </div>
-        )}
-        <p className="text-xs text-fg-faint">{t("auth.users.addExistingHelp")}</p>
-
-        <div className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border-subtle">
-          {loading ? (
-            <div className="px-3 py-6 text-center text-xs text-fg-faint">{t("common.loading")}</div>
-          ) : users.length === 0 ? (
-            <div className="px-3 py-6 text-center text-xs text-fg-faint">
-              {t("auth.users.addExistingEmpty")}
-            </div>
-          ) : (
-            users.map((u) => (
-              <label
-                key={u.id}
-                className="flex cursor-pointer items-center gap-2.5 border-b border-border-subtle px-3 py-2 last:border-b-0 hover:bg-bg-hover"
-              >
-                <input
-                  type="checkbox"
-                  checked={picked.has(u.id)}
-                  onChange={() => toggle(u.id)}
-                  className="rounded border-border-default bg-bg-base"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5">
-                    <span className="text-sm text-fg-default">{u.username}</span>
-                    {u.email && <span className="truncate text-xs text-fg-faint">{u.email}</span>}
-                    {u.superAdmin && (
-                      <span className="rounded bg-link/20 px-1.5 py-0.5 text-xs text-link">
-                        {t("auth.users.superAdminBadge")}
-                      </span>
-                    )}
-                  </span>
-                  {u.tenants.length > 0 && (
-                    <span className="mt-0.5 block text-xs text-fg-fainter">
-                      {t("auth.users.belongsTo", {
-                        tenants: u.tenants.map((x) => x.tenantId).join(", "),
-                      })}
-                    </span>
-                  )}
-                </span>
-              </label>
-            ))
-          )}
-        </div>
-
-        <div className="flex items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-xs text-fg-muted">
-            {t("auth.users.roleLabel")}
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value as "admin" | "member")}
-              className="rounded-md border border-border-default bg-bg-base px-2 py-1 text-xs text-fg-default"
-            >
-              <option value="member">{t("user.role.member")}</option>
-              <option value="admin">{t("user.role.admin")}</option>
-            </select>
-          </label>
-          <div className="flex gap-2">
-            <ModalBtn kind="ghost" onClick={onClose}>
-              {t("common.cancel")}
-            </ModalBtn>
-            <ModalBtn kind="primary" disabled={picked.size === 0 || busy} onClick={() => void submit()}>
-              {busy ? t("common.saving") : t("auth.users.addExistingConfirm", { n: picked.size })}
-            </ModalBtn>
-          </div>
-        </div>
-      </div>
-    </Modal>
   );
 }
 

@@ -48,6 +48,7 @@ import {
   AuthProvidersPage,
   AuthUsersPage,
   AuthTenantsPage,
+  AuthPlatformUsersPage,
 } from "./AuthPage";
 import { PluginConfigForm } from "../PluginConfigForm";
 
@@ -135,6 +136,22 @@ const CORE_PAGES: FlatAdminPage[] = [
     coreComponent: AuthTenantsPage as unknown as React.ComponentType<AdminPageProps>,
     group: "Platform",
     order: 4,
+    clientEntry: null,
+  },
+  {
+    pluginId: "core",
+    pluginDisplayName: "Tianshu",
+    pageId: "auth-platform-users",
+    displayName: "Users",
+    icon: "Users",
+    kind: "core",
+    component: "AuthPlatformUsersPage",
+    // Platform scope: every account on the install, with its membership
+    // set. The Tenant-group "Users" page only manages the tenant you are
+    // currently signed into.
+    coreComponent: AuthPlatformUsersPage as unknown as React.ComponentType<AdminPageProps>,
+    group: "Platform",
+    order: 5,
     clientEntry: null,
   },
   {
@@ -440,6 +457,8 @@ function localizeCorePageLabel(
       return t("admin.nav.authProviders");
     case "auth-users":
       return t("admin.nav.authUsers");
+    case "auth-platform-users":
+      return t("admin.nav.platformUsers");
     case "auth-tenants":
       return t("admin.nav.authTenants");
     case "models":
