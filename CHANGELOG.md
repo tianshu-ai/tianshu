@@ -6,6 +6,14 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.155.0](https://github.com/tianshu-ai/tianshu/compare/v0.154.2...v0.155.0) (2026-12-04)
+
+
+### Features
+
+* **admin:** add an existing account to another tenant ([#775](https://github.com/tianshu-ai/tianshu/issues/775)) ([eda2c63](https://github.com/tianshu-ai/tianshu/commit/eda2c63b4976689fb6ac3179c96d7a010edbb1a9))
+* **admin:** platform-level user management ([#777](https://github.com/tianshu-ai/tianshu/issues/777)) ([fd42517](https://github.com/tianshu-ai/tianshu/commit/fd42517e2d22b1b508bb2d9245845bd9588dac93))
+
 ## [0.154.2](https://github.com/tianshu-ai/tianshu/compare/v0.154.1...v0.154.2) (2026-12-04)
 
 
