@@ -82,6 +82,10 @@ function resolvePool(tenantId: string, userId: string | undefined, name: string)
 }
 
 export async function getDriver(tenantId: string, name: string, userId?: string): Promise<DataSourceDriver> {
+  // Same cache-warming as listSources: a tool call can be the first thing
+  // this process does for a user, and an unloaded pool would report
+  // "Unknown data source" for a connection that does exist.
+  ensureUserLoaded(tenantId, userId);
   const pool = resolvePool(tenantId, userId, name);
   if (!pool) {
     const available = Object.keys(mergedConfigs(tenantId, userId));
@@ -95,7 +99,40 @@ export async function getDriver(tenantId: string, name: string, userId?: string)
   return d;
 }
 
+/**
+ * Ensure a user's connections are loaded into the in-memory pool.
+ *
+ * The pools are a cache: configs live in the DB, but `listSources` /
+ * `getDriver` read the cache. HTTP routes have always called this before
+ * serving; the agent tools did NOT, so a tool call in a fresh process saw
+ * an empty pool and reported "No data sources configured" — while the
+ * very next call (after any route had warmed the cache) listed them
+ * correctly. The tools now call it too.
+ *
+ * `loader` is injected by the plugin (it owns the DB read) so this module
+ * stays free of storage concerns.
+ */
+let userLoader: ((tenantId: string, userId: string) => Record<string, ConnectionConfig>) | null = null;
+
+export function setUserConnectionLoader(
+  loader: (tenantId: string, userId: string) => Record<string, ConnectionConfig>,
+): void {
+  userLoader = loader;
+}
+
+export function ensureUserLoaded(tenantId: string, userId?: string): void {
+  if (!userId || !userLoader) return;
+  if (userPools.has(userKey(tenantId, userId))) return;
+  try {
+    const conns = userLoader(tenantId, userId);
+    configureUser(tenantId, userId, conns);
+  } catch {
+    /* leave the pool absent; callers see an empty list rather than throwing */
+  }
+}
+
 export function listSources(tenantId: string, userId?: string): Array<{ name: string; type: string; description: string; scope: "tenant" | "user" }> {
+  ensureUserLoaded(tenantId, userId);
   const tenantCfg = tenantPools.get(tenantId)?.configs ?? {};
   const userCfg = userId ? (userPools.get(userKey(tenantId, userId))?.configs ?? {}) : {};
 

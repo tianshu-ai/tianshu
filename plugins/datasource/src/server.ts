@@ -10,7 +10,7 @@ import type {
   PluginServerExports,
   PluginServerModule,
 } from "@tianshu-ai/plugin-sdk";
-import { configureTenant, configureUser, getUserConnections, pingAll, listSources as poolListSources } from "./connection-pool.js";
+import { configureTenant, configureUser, getUserConnections, pingAll, listSources as poolListSources, setUserConnectionLoader } from "./connection-pool.js";
 import type { ConnectionConfig } from "./drivers/index.js";
 import { DsListTool } from "./tools/list.js";
 import { DsQueryTool } from "./tools/query.js";
@@ -85,6 +85,12 @@ const plugin: PluginServerModule = {
     }
 
     ensureConfigured();
+
+    // The tool path reads the in-memory pools, which only the HTTP routes
+    // used to warm. Without this hook a ds_list call in a fresh process
+    // saw an empty pool and answered "No data sources configured", then
+    // worked on the next call once some route had filled it in.
+    setUserConnectionLoader((_tenantId, userId) => readUserConnections(userId));
 
     return {
       tools: {
