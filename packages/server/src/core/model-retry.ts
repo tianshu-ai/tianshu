@@ -82,8 +82,15 @@ export interface ResolvedResilience {
   rateLimitFloorMs: number;
   retryAfterContent: boolean;
   /** If no SSE event arrives within this many ms, treat as a stall and
-   *  retry (if attempts remain). 0 = disabled. Default 30s. */
+   *  retry (if attempts remain). 0 = disabled. Default 60s. */
   stallTimeoutMs: number;
+  /**
+   * Estimated prompt size in tokens, supplied by the caller. A large
+   * prompt spends a long time in prefill before the first byte, so the
+   * first-token grace period scales with this instead of aborting a
+   * request that was never going to answer in 60s.
+   */
+  contextTokens?: number;
 }
 
 const DEFAULTS: ResolvedResilience = {
@@ -556,6 +563,13 @@ export interface WrapStreamDeps {
   };
   /** Label for logs (model id). */
   label?: string;
+  /**
+   * Estimated prompt size in tokens. Used to widen the first-token
+   * stall window for large prompts (prefill cost scales with it).
+   * Read per call, so a caller that re-renders context each turn can
+   * push a fresh number without rebuilding the wrapper.
+   */
+  contextTokens?: () => number | undefined;
   /** Called once per retry, BEFORE the backoff sleep, so callers can
    *  surface a UI notification ("retrying in Ns…"). Must not throw. */
   onRetry?: (notice: RetryNotice) => void;
@@ -663,30 +677,63 @@ export function wrapStreamFn(fn: StreamFn, deps: WrapStreamDeps): StreamFn {
         attempt += 1;
         let sawContent = false;
         try {
-          // Stall detection: if no event arrives within stallTimeoutMs,
-          // abort this attempt's fetch so the retry loop can re-try.
-          // Once we've seen a toolcall_start/toolcall_delta, the model
-          // is actively generating tool call arguments — it may pause
-          // for extended thinking between tokens. Use a much longer
-          // timeout (5×) to avoid aborting mid-generation, which causes
-          // retry → regenerate → stall → retry death loops.
-          const stallMs = r.stallTimeoutMs;
+          // ─── Stall detection ────────────────────────────────────
+          //
+          // Three different waits, because the three situations are not
+          // comparable:
+          //
+          //   first byte   the request is in prefill. A 130k-token prompt
+          //                legitimately takes 1-3 minutes before the first
+          //                token appears, and a flat 60s timeout aborted
+          //                exactly those calls. Scales with prompt size
+          //                and with the attempt number.
+          //   streaming    events arrive often; a gap means the stream is
+          //                dead. Keep the configured timeout.
+          //   tool call    the model pauses while composing arguments
+          //                (observed up to 128s). Fixed 600s ceiling.
+          //
+          // Retrying is not free — it re-prefills the whole prompt — so
+          // each attempt gets a longer first-byte window instead of
+          // re-running the same doomed 60s wait.
           const attemptAc = new AbortController();
           let stallTimer: ReturnType<typeof setTimeout> | null = null;
           let inToolCall = false;
-          // During tool call argument generation the model may pause
-          // for up to ~2 min while planning output (observed up to 128s
-          // in production). Use a fixed 180s ceiling instead of the
-          // normal stall timeout so truly dead connections are still caught.
+          let sawFirstEvent = false;
+
+          const baseStallMs = r.stallTimeoutMs;
+          // Prefer the live hint: the wrapper is built once per harness,
+          // but the prompt grows/shrinks every turn.
+          const ctxTokens =
+            deps.contextTokens?.() ?? r.contextTokens ?? 0;
+          // Prefill cost grows with prompt size. Below ~50k tokens the
+          // normal timeout is plenty; above it, allow up to 240s.
+          const prefillAllowanceMs =
+            ctxTokens > 50_000
+              ? Math.min(240_000, 120_000 + Math.round(ctxTokens / 1000) * 400)
+              : Math.max(baseStallMs, 120_000);
+          // 1x → 1.5x → 2x → 2.5x across attempts.
+          const attemptScale = Math.min(1 + (attempt - 1) * 0.5, 3);
+          const firstByteMs = Math.min(
+            600_000,
+            Math.round(prefillAllowanceMs * attemptScale),
+          );
           const TOOL_CALL_STALL_MS = 600_000;
+
+          const currentStallMs = () => {
+            if (inToolCall) return TOOL_CALL_STALL_MS;
+            return sawFirstEvent ? baseStallMs : firstByteMs;
+          };
+
           const resetStallTimer = () => {
-            if (stallMs <= 0) return;
+            if (baseStallMs <= 0) return;
             if (stallTimer) clearTimeout(stallTimer);
-            const effectiveMs = inToolCall ? TOOL_CALL_STALL_MS : stallMs;
+            const effectiveMs = currentStallMs();
+            const phase = inToolCall ? ', in tool call' : sawFirstEvent ? '' : ', awaiting first token';
             stallTimer = setTimeout(() => {
               log.warn(
                 `${label} stall detected: no event for ${effectiveMs}ms ` +
-                `(attempt ${attempt}/${r.maxAttempts}${inToolCall ? ', in tool call' : ''})`,
+                `(attempt ${attempt}/${r.maxAttempts}${phase}` +
+                `${!sawFirstEvent ? `, ctx~${ctxTokens} tokens` : ''})`,
               );
               attemptAc.abort(new Error(`stream stall: no event for ${effectiveMs}ms`));
             }, effectiveMs);
@@ -706,6 +753,7 @@ export function wrapStreamFn(fn: StreamFn, deps: WrapStreamDeps): StreamFn {
             } else if (ev.type === "toolcall_end" || ev.type === "done") {
               inToolCall = false;
             }
+            if (!sawFirstEvent) sawFirstEvent = true;
             resetStallTimer();
             if (isContentEvent(ev)) sawContent = true;
             // On a post-content replay, swallow the fresh `start`: the

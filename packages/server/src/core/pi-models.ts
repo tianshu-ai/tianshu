@@ -86,6 +86,12 @@ export interface BuildModelsOptions {
    *  models stored in session state from previous turns. Without this
    *  switching models mid-session fails with `model_unavailable`. */
   additionalModels?: Array<{ model: Model<Api>; apiKey: string }>;
+  /**
+   * Estimated prompt size for the current call. Read lazily per request
+   * because the harness is built once but the conversation grows — the
+   * retry wrapper widens the first-token stall window for large prompts.
+   */
+  contextTokens?: () => number | undefined;
 }
 
 export function buildModels(
@@ -201,8 +207,13 @@ export function buildModels(
   return models;
 }
 
-/** Wrap one api-registry stream function with the resilience policy,
- *  threading through the model label and (optional) apiKey re-resolver.
+/**
+ * Wrap one api-registry stream function with the resilience policy,
+ * threading through the model label and (optional) apiKey re-resolver.
+ *
+ * The prompt-size hint for first-token timeout scaling is injected by the
+ * caller through the Context before dispatch (see setContextTokens), so
+ * the wrapper signature stays (model, context, options).
  *  The cast bridges pi-ai's per-api `StreamFunction` generics to the
  *  untyped dispatch `StreamFn` the retry wrapper operates on — both are
  *  `(model, context, options?) => AssistantMessageEventStream`. */
@@ -217,6 +228,7 @@ function wrapWithRetry(
     resilience,
     reResolveApiKey: options?.reResolveApiKey,
     onRetry: options?.onRetry,
+    contextTokens: options?.contextTokens,
     label: `${piModel.provider}/${piModel.id}`,
   });
   return wrapped as unknown as typeof fn;
