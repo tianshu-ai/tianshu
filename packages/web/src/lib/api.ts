@@ -277,16 +277,28 @@ export const api = {
       "PUT",
       { role },
     ),
-  /** Super-admin: users who exist globally but not in the current tenant. */
-  adminAssignableUsers: () =>
-    getJson<{ users: AdminAssignableUser[]; tenantId: string }>(
-      "/api/admin/users/assignable",
+  /** Super-admin: every account with all of its tenant memberships. */
+  adminPlatformUsers: () =>
+    getJson<{ users: AdminPlatformUser[]; tenants: string[] }>(
+      "/api/admin/platform/users",
     ),
-  /** Super-admin: add an existing account to the current tenant. */
-  adminAddUserToTenant: (id: string, role: "admin" | "member") =>
-    postJson<{ ok: boolean; id: string; tenantId: string; role: string }>(
-      `/api/admin/users/${encodeURIComponent(id)}/tenants`,
-      { role },
+  /** Super-admin: delete an account outright, across every tenant. */
+  adminPlatformDeleteUser: (id: string) =>
+    mutateJson<{ ok: boolean }>(
+      `/api/admin/platform/users/${encodeURIComponent(id)}`,
+      "DELETE",
+    ),
+  /** Super-admin: grant or revoke one tenant membership. */
+  adminPlatformSetMembership: (
+    id: string,
+    tenantId: string,
+    enabled: boolean,
+    role?: "admin" | "member",
+  ) =>
+    mutateJson<{ ok: boolean }>(
+      `/api/admin/platform/users/${encodeURIComponent(id)}/tenants/${encodeURIComponent(tenantId)}`,
+      "PUT",
+      enabled ? { enabled, role: role ?? "member" } : { enabled },
     ),
   /** Admin: full auth config (secrets redacted to *Set booleans). */
   adminAuth: () => getJson<AdminAuthConfig>("/api/admin/auth"),
@@ -323,14 +335,13 @@ export interface AdminLocalUser {
   superAdmin: boolean;
 }
 
-/** A global account that is not yet a member of the current tenant. */
-export interface AdminAssignableUser {
+/** A global account with its full membership set (platform view). */
+export interface AdminPlatformUser {
   id: string;
   username: string;
   email: string | null;
   createdAt: number;
   superAdmin: boolean;
-  /** Tenants this account already belongs to (informational). */
   tenants: Array<{ tenantId: string; role: "admin" | "member" }>;
 }
 
