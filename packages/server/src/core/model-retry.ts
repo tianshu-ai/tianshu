@@ -563,6 +563,13 @@ export interface WrapStreamDeps {
   };
   /** Label for logs (model id). */
   label?: string;
+  /**
+   * Estimated prompt size in tokens. Used to widen the first-token
+   * stall window for large prompts (prefill cost scales with it).
+   * Read per call, so a caller that re-renders context each turn can
+   * push a fresh number without rebuilding the wrapper.
+   */
+  contextTokens?: () => number | undefined;
   /** Called once per retry, BEFORE the backoff sleep, so callers can
    *  surface a UI notification ("retrying in Ns…"). Must not throw. */
   onRetry?: (notice: RetryNotice) => void;
@@ -694,7 +701,10 @@ export function wrapStreamFn(fn: StreamFn, deps: WrapStreamDeps): StreamFn {
           let sawFirstEvent = false;
 
           const baseStallMs = r.stallTimeoutMs;
-          const ctxTokens = r.contextTokens ?? 0;
+          // Prefer the live hint: the wrapper is built once per harness,
+          // but the prompt grows/shrinks every turn.
+          const ctxTokens =
+            deps.contextTokens?.() ?? r.contextTokens ?? 0;
           // Prefill cost grows with prompt size. Below ~50k tokens the
           // normal timeout is plenty; above it, allow up to 240s.
           const prefillAllowanceMs =

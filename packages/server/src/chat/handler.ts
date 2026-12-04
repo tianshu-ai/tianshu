@@ -2263,6 +2263,11 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
           recentTurnsToKeep: progressiveCfg.recentTurnsToKeep ?? 5,
           debug: progressiveCfg.debug === true,
         });
+  // Prompt-size hint for the retry wrapper's first-token stall window.
+  // Lives on the runPrompt scope (not inside toProviderMessages) because
+  // the closure handed to buildModels reads it while the transform writes
+  // it, every provider request.
+  let turnContextTokens = 0;
   const toProviderMessages = async (messages: AgentMessage[]): Promise<Message[]> => {
     // ── History depth truncation ────────────────────────────
     // If the decision model selected a history depth, drop older
@@ -2423,9 +2428,13 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
     if (imageFitCount > 0) {
       turnLog.info(`[handler] fitted ${imageFitCount} oversized image(s) before provider call`);
     }
-    // Estimate token count from serialized message content before sending
+    // Estimate token count from serialized message content before sending.
+    // Hoisted out of this block so the retry wrapper can read it: the
+    // first-token stall window scales with prompt size, and a 130k-token
+    // prompt legitimately needs minutes in prefill.
     const _charCount = stubbed.reduce((n, m) => n + JSON.stringify(m.content).length, 0);
     const _estimatedTokens = Math.ceil(_charCount / 4);
+    turnContextTokens = _estimatedTokens;
     const _contextWindow = modelInfo.contextWindow ?? 0;
     const _maxTokens = modelInfo.maxTokens ?? 0;
     turnLog.info(
@@ -2608,6 +2617,10 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
       models: buildModels(piModel, apiKey, {
         resilience: ctx.config.models?.resilience,
         reResolveApiKey: () => resolveApiKey(modelInfo),
+        // Read lazily: the harness is built once, the prompt changes
+        // every turn. Prefill cost scales with prompt size, so the
+        // first-token stall window needs the current number.
+        contextTokens: () => turnContextTokens || undefined,
         // Register ALL configured models so pi can resolve models
         // stored in session state from previous turns. Without this,
         // switching models mid-session fails with `model_unavailable`.
