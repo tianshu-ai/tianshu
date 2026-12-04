@@ -6,6 +6,15 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.154.2](https://github.com/tianshu-ai/tianshu/compare/v0.154.1...v0.154.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **datasource:** key the user-connection loader by tenant ([#774](https://github.com/tianshu-ai/tianshu/issues/774)) ([ea7489d](https://github.com/tianshu-ai/tianshu/commit/ea7489de4a3c2c593ecb3634853360b883ca2bc1))
+* **datasource:** warm the user connection pool on the tool path ([#771](https://github.com/tianshu-ai/tianshu/issues/771)) ([453269d](https://github.com/tianshu-ai/tianshu/commit/453269daab4a2be063f434acb3a83e789db0b2f6))
+* **model-retry:** scale the first-token wait with prompt size and retry attempt ([#773](https://github.com/tianshu-ai/tianshu/issues/773)) ([ee64d98](https://github.com/tianshu-ai/tianshu/commit/ee64d988b0011c69f61ea88c10319b16db97aee5))
+
 ## [0.154.1](https://github.com/tianshu-ai/tianshu/compare/v0.154.0...v0.154.1) (2026-12-03)
 
 
