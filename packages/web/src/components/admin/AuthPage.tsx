@@ -29,6 +29,7 @@ import {
   UserPlus,
   ShieldPlus,
   UserCog,
+  Users,
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import {
@@ -595,6 +596,11 @@ function LocalUsersSection() {
   const [err, setErr] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [pwUser, setPwUser] = useState<AdminLocalUser | null>(null);
+  const [addingExisting, setAddingExisting] = useState(false);
+  // Whether this viewer may pull accounts in from other tenants. The
+  // server enforces it too (requireSuperAdmin); this only decides whether
+  // to show a button that would 403.
+  const [canAssignExisting, setCanAssignExisting] = useState(false);
 
   const load = useCallback(async () => {
     setErr(null);
@@ -608,6 +614,21 @@ function LocalUsersSection() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .adminAuth()
+      .then((c) => {
+        if (!cancelled) setCanAssignExisting(c.viewerIsSuperAdmin);
+      })
+      .catch(() => {
+        if (!cancelled) setCanAssignExisting(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const del = async (u: AdminLocalUser) => {
     if (!window.confirm(t("auth.users.confirmDelete", { name: u.username }))) return;
@@ -636,13 +657,24 @@ function LocalUsersSection() {
             <span className="text-fg-muted">{users.length} {t("auth.users.count")}</span>
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setCreating(true)}
-          className="flex items-center gap-1.5 rounded-md bg-link px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
-        >
-          <UserPlus size={13} /> {t("auth.users.add")}
-        </button>
+        <div className="flex items-center gap-2">
+          {canAssignExisting && (
+            <button
+              type="button"
+              onClick={() => setAddingExisting(true)}
+              className="flex items-center gap-1.5 rounded-md border border-border-default px-3 py-1.5 text-xs font-medium text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+            >
+              <Users size={13} /> {t("auth.users.addExisting")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setCreating(true)}
+            className="flex items-center gap-1.5 rounded-md bg-link px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+          >
+            <UserPlus size={13} /> {t("auth.users.add")}
+          </button>
+        </div>
       </div>
 
       {err && (
@@ -725,6 +757,16 @@ function LocalUsersSection() {
           }}
         />
       )}
+      {/* Add-existing-user modal (super-admin only) */}
+      {addingExisting && (
+        <AddExistingUserModal
+          onClose={() => setAddingExisting(false)}
+          onAdded={() => {
+            setAddingExisting(false);
+            void load();
+          }}
+        />
+      )}
       {/* Reset-password modal */}
       {pwUser && (
         <SetPasswordModal
@@ -735,6 +777,151 @@ function LocalUsersSection() {
       )}
 
     </div>
+  );
+}
+
+function AddExistingUserModal({
+  onClose,
+  onAdded,
+}: {
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const t = useT();
+  const [users, setUsers] = useState<import("../../lib/api").AdminAssignableUser[]>([]);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [role, setRole] = useState<"admin" | "member">("member");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .adminAssignableUsers()
+      .then((r) => {
+        if (!cancelled) setUsers(r.users);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setErr(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const toggle = (id: string) => {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const submit = async () => {
+    if (picked.size === 0) return;
+    setBusy(true);
+    setErr(null);
+    // Sequential on purpose: each call writes a tenant_roles row and the
+    // server rejects duplicates, so a failure should stop at that account
+    // rather than fire the rest against a broken state.
+    const failed: string[] = [];
+    for (const id of picked) {
+      try {
+        await api.adminAddUserToTenant(id, role);
+      } catch (e) {
+        failed.push(
+          `${users.find((u) => u.id === id)?.username ?? id}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
+    setBusy(false);
+    if (failed.length > 0) {
+      setErr(failed.join(" · "));
+      return;
+    }
+    onAdded();
+  };
+
+  return (
+    <Modal isOpen onClose={onClose} title={t("auth.users.addExistingTitle")} size="md" allowMaximize={false}>
+      <div className="flex max-h-[60vh] flex-col gap-3 overflow-hidden p-1">
+        {err && (
+          <div className="rounded-md border border-rose-700/50 bg-rose-950/40 px-3 py-1.5 text-xs text-danger">
+            {err}
+          </div>
+        )}
+        <p className="text-xs text-fg-faint">{t("auth.users.addExistingHelp")}</p>
+
+        <div className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border-subtle">
+          {loading ? (
+            <div className="px-3 py-6 text-center text-xs text-fg-faint">{t("common.loading")}</div>
+          ) : users.length === 0 ? (
+            <div className="px-3 py-6 text-center text-xs text-fg-faint">
+              {t("auth.users.addExistingEmpty")}
+            </div>
+          ) : (
+            users.map((u) => (
+              <label
+                key={u.id}
+                className="flex cursor-pointer items-center gap-2.5 border-b border-border-subtle px-3 py-2 last:border-b-0 hover:bg-bg-hover"
+              >
+                <input
+                  type="checkbox"
+                  checked={picked.has(u.id)}
+                  onChange={() => toggle(u.id)}
+                  className="rounded border-border-default bg-bg-base"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="text-sm text-fg-default">{u.username}</span>
+                    {u.email && <span className="truncate text-xs text-fg-faint">{u.email}</span>}
+                    {u.superAdmin && (
+                      <span className="rounded bg-link/20 px-1.5 py-0.5 text-xs text-link">
+                        {t("auth.users.superAdminBadge")}
+                      </span>
+                    )}
+                  </span>
+                  {u.tenants.length > 0 && (
+                    <span className="mt-0.5 block text-xs text-fg-fainter">
+                      {t("auth.users.belongsTo", {
+                        tenants: u.tenants.map((x) => x.tenantId).join(", "),
+                      })}
+                    </span>
+                  )}
+                </span>
+              </label>
+            ))
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-xs text-fg-muted">
+            {t("auth.users.roleLabel")}
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as "admin" | "member")}
+              className="rounded-md border border-border-default bg-bg-base px-2 py-1 text-xs text-fg-default"
+            >
+              <option value="member">{t("user.role.member")}</option>
+              <option value="admin">{t("user.role.admin")}</option>
+            </select>
+          </label>
+          <div className="flex gap-2">
+            <ModalBtn kind="ghost" onClick={onClose}>
+              {t("common.cancel")}
+            </ModalBtn>
+            <ModalBtn kind="primary" disabled={picked.size === 0 || busy} onClick={() => void submit()}>
+              {busy ? t("common.saving") : t("auth.users.addExistingConfirm", { n: picked.size })}
+            </ModalBtn>
+          </div>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
