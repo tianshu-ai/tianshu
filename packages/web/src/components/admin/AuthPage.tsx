@@ -993,13 +993,15 @@ function LocalUsersSection() {
             <span className="text-fg-muted">{users.length} {t("auth.users.count")}</span>
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setCreating(true)}
-          className="flex items-center gap-1.5 rounded-md bg-link px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
-        >
-          <UserPlus size={13} /> {t("auth.users.add")}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCreating(true)}
+            className="flex items-center gap-1.5 rounded-md bg-link px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+          >
+            <UserPlus size={13} /> {t("auth.users.add")}
+          </button>
+        </div>
       </div>
 
       {err && (
