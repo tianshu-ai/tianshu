@@ -18,6 +18,16 @@ interface Pool {
 const tenantPools = new Map<string, Pool>();
 // user-level pools keyed by "tenantId::userId"
 const userPools = new Map<string, Pool>();
+/**
+ * Keys whose user pool has been READ FROM STORAGE at least once.
+ *
+ * Distinct from `userPools.has(key)`: a pool can exist because something
+ * called configureUser() with an empty map (a route priming it, or a read
+ * that happened before the row was written). Using presence alone as the
+ * "already loaded" marker then blocked every later load, and a connection
+ * the user had just saved never appeared in ds_list.
+ */
+const userLoaded = new Set<string>();
 
 function getOrCreatePool(map: Map<string, Pool>, key: string): Pool {
   let p = map.get(key);
@@ -54,6 +64,9 @@ export function configureTenant(tenantId: string, conns: Record<string, Connecti
 
 export function configureUser(tenantId: string, userId: string, conns: Record<string, ConnectionConfig>): void {
   syncPool(getOrCreatePool(userPools, userKey(tenantId, userId)), conns);
+  // A caller that supplies configs is authoritative — the pool now
+  // reflects storage, so later lazy loads can be skipped.
+  userLoaded.add(userKey(tenantId, userId));
 }
 
 export function getUserConnections(tenantId: string, userId: string): Record<string, ConnectionConfig> {
@@ -112,23 +125,66 @@ export async function getDriver(tenantId: string, name: string, userId?: string)
  * `loader` is injected by the plugin (it owns the DB read) so this module
  * stays free of storage concerns.
  */
-let userLoader: ((tenantId: string, userId: string) => Record<string, ConnectionConfig>) | null = null;
+/**
+ * Per-tenant loaders.
+ *
+ * activate() runs once per tenant, and each activation closes over ITS
+ * TenantContext (and therefore its DB handle). A single module-level
+ * loader meant the last activation won: opening the panel in tenant B,
+ * then querying from tenant A, read B's database and reported "no
+ * connections" for connections that existed in A.
+ */
+const userLoaders = new Map<
+  string,
+  (tenantId: string, userId: string) => Record<string, ConnectionConfig>
+>();
 
 export function setUserConnectionLoader(
+  tenantId: string,
   loader: (tenantId: string, userId: string) => Record<string, ConnectionConfig>,
 ): void {
-  userLoader = loader;
+  userLoaders.set(tenantId, loader);
 }
 
+export function unsetUserConnectionLoader(tenantId: string): void {
+  userLoaders.delete(tenantId);
+}
+
+/**
+ * Warm the per-user pool once per process.
+ *
+ * The presence of the map entry is the "loaded" marker: absent means the
+ * DB has not been read yet, present-with-zero-configs means it has and the
+ * user genuinely has none. An earlier version keyed off `has()` alone,
+ * which could not tell those apart if a pool had ever been created empty
+ * — the load would be skipped forever and the tool kept answering "no
+ * data sources".
+ *
+ * A failed load removes the half-built entry so the next call retries
+ * instead of caching the failure as "loaded, empty".
+ */
 export function ensureUserLoaded(tenantId: string, userId?: string): void {
-  if (!userId || !userLoader) return;
-  if (userPools.has(userKey(tenantId, userId))) return;
+  if (!userId) return;
+  const key = userKey(tenantId, userId);
+  if (userLoaded.has(key)) return;
+  const loader = userLoaders.get(tenantId);
+  if (!loader) return;
   try {
-    const conns = userLoader(tenantId, userId);
+    const conns = loader(tenantId, userId);
     configureUser(tenantId, userId, conns);
   } catch {
-    /* leave the pool absent; callers see an empty list rather than throwing */
+    // Read failed: stay unloaded so the next call retries instead of
+    // caching the failure as "loaded, empty".
+    userLoaded.delete(key);
+    userPools.delete(key);
   }
+}
+
+/** Force the next ensureUserLoaded() to re-read storage. */
+export function invalidateUser(tenantId: string, userId: string): void {
+  const key = userKey(tenantId, userId);
+  userLoaded.delete(key);
+  userPools.delete(key);
 }
 
 export function listSources(tenantId: string, userId?: string): Array<{ name: string; type: string; description: string; scope: "tenant" | "user" }> {

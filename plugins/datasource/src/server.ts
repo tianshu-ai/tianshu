@@ -62,8 +62,27 @@ const plugin: PluginServerModule = {
         const row = ctx.db.prepare<[string, string], { value: string | null }>(
           "SELECT value FROM user_preferences WHERE user_id = ? AND key = ?",
         ).get(userId, USER_DS_KEY);
+        // Diagnostic: distinguishes "no row" from "row present but the
+        // pool never got it". A missing row and a parse failure used to
+        // both look like an empty object.
+        const keys = row?.value ? Object.keys(JSON.parse(row.value)) : [];
+        // Which file is this handle actually bound to? A user_preferences
+        // row that exists on disk but not through this handle means the
+        // handle belongs to a different tenant database.
+        let dbFile = "?";
+        try {
+          const r = (ctx.db as unknown as { prepare: Function }).prepare("PRAGMA database_list").all() as Array<{ name: string; file: string }>;
+          dbFile = r.find((x) => x.name === "main")?.file ?? "?";
+        } catch { /* ignore */ }
+        ctx.log.info(
+          `datasource: readUserConnections tenant=${ctx.tenantId} user=${userId} db=${dbFile} rows=${keys.length} names=${JSON.stringify(keys)}`,
+        );
         if (row?.value) return JSON.parse(row.value);
-      } catch { /* empty */ }
+      } catch (err) {
+        ctx.log.warn(
+          `datasource: readUserConnections user=${userId} FAILED: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
       return {};
     }
 
@@ -90,7 +109,16 @@ const plugin: PluginServerModule = {
     // used to warm. Without this hook a ds_list call in a fresh process
     // saw an empty pool and answered "No data sources configured", then
     // worked on the next call once some route had filled it in.
-    setUserConnectionLoader((_tenantId, userId) => readUserConnections(userId));
+    // Keyed by tenant: each activation closes over its own TenantContext,
+    // so a single shared loader let the last-activated tenant's DB handle
+    // answer for every tenant.
+    setUserConnectionLoader(tenantId, (_tenantId, userId) => {
+      const conns = readUserConnections(userId);
+      ctx.log.info(
+        `datasource: loader called tenant=${tenantId} user=${userId} found=${Object.keys(conns).length}`,
+      );
+      return conns;
+    });
 
     return {
       tools: {
