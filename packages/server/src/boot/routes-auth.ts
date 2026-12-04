@@ -677,6 +677,59 @@ export function mountAdminAuthRoutes(app: Express, deps: RoutesAuthDeps): void {
     res.json({ users, tenantId: currentTenant });
   });
 
+  // Users who exist globally but are NOT in the current tenant.
+  //
+  // Super-admin only: the response reveals usernames and which other
+  // tenants a person belongs to, which is cross-tenant information a
+  // tenant admin has no business seeing.
+  app.get("/api/admin/users/assignable", requireSuperAdmin, (req: Request, res: Response) => {
+    const store = getUserStore();
+    const currentTenant = req.ctx!.tenant.tenantId;
+    const cfg = currentAuth();
+    const users = store.list()
+      .map((u) => {
+        const roles = store.rolesForUser(u.id);
+        return {
+          id: u.id,
+          username: u.username,
+          email: u.email,
+          createdAt: u.createdAt,
+          superAdmin: isSuperAdmin(cfg, { username: u.username, email: u.email }),
+          tenants: roles.map((r) => ({ tenantId: r.tenantId, role: r.role })),
+        };
+      })
+      .filter((u) => !u.tenants.some((t) => t.tenantId === currentTenant))
+      .sort((a, b) => a.username.localeCompare(b.username));
+    res.json({ users, tenantId: currentTenant });
+  });
+
+  // Add an EXISTING user to the current tenant.
+  //
+  // Distinct from POST /api/admin/users, which mints a new account: a
+  // username is unique across the whole install, so "let bob into demo
+  // too" must extend bob's memberships, not create a second bob.
+  app.post("/api/admin/users/:id/tenants", requireSuperAdmin, (req: Request, res: Response) => {
+    const userId = String(req.params.id);
+    const currentTenant = req.ctx!.tenant.tenantId;
+    const role = ((req.body as { role?: string }).role ?? "member") as TenantRole;
+    if (role !== "admin" && role !== "member") {
+      res.status(400).json({ error: "invalid_role" });
+      return;
+    }
+    const store = getUserStore();
+    const user = store.getById(userId);
+    if (!user) {
+      res.status(404).json({ error: "user_not_found", id: userId });
+      return;
+    }
+    if (store.rolesForUser(userId).some((r) => r.tenantId === currentTenant)) {
+      res.status(409).json({ error: "already_member", tenantId: currentTenant });
+      return;
+    }
+    store.setRole(userId, currentTenant, role);
+    res.json({ ok: true, id: userId, tenantId: currentTenant, role });
+  });
+
   // Create a local user and assign to the current tenant.
   app.post("/api/admin/users", requireAdmin, (req: Request, res: Response) => {
     const body = req.body as { username?: string; password?: string; email?: string };

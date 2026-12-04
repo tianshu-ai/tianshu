@@ -277,6 +277,17 @@ export const api = {
       "PUT",
       { role },
     ),
+  /** Super-admin: users who exist globally but not in the current tenant. */
+  adminAssignableUsers: () =>
+    getJson<{ users: AdminAssignableUser[]; tenantId: string }>(
+      "/api/admin/users/assignable",
+    ),
+  /** Super-admin: add an existing account to the current tenant. */
+  adminAddUserToTenant: (id: string, role: "admin" | "member") =>
+    postJson<{ ok: boolean; id: string; tenantId: string; role: string }>(
+      `/api/admin/users/${encodeURIComponent(id)}/tenants`,
+      { role },
+    ),
   /** Admin: full auth config (secrets redacted to *Set booleans). */
   adminAuth: () => getJson<AdminAuthConfig>("/api/admin/auth"),
   /** Admin: patch auth config; server re-arms the chain on next request. */
@@ -310,6 +321,17 @@ export interface AdminLocalUser {
   role: "admin" | "member";
   /** Config-declared super-admin. */
   superAdmin: boolean;
+}
+
+/** A global account that is not yet a member of the current tenant. */
+export interface AdminAssignableUser {
+  id: string;
+  username: string;
+  email: string | null;
+  createdAt: number;
+  superAdmin: boolean;
+  /** Tenants this account already belongs to (informational). */
+  tenants: Array<{ tenantId: string; role: "admin" | "member" }>;
 }
 
 export interface AdminAuthProvider {
