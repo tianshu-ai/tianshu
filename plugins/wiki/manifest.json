@@ -188,21 +188,24 @@
         "module": "OntologyReadTool",
         "access": "member",
         "tier": "ondemand",
-        "group": "wiki"
+        "group": "wiki",
+        "since": "0.1.0"
       },
       {
         "id": "ontology_propose",
         "module": "OntologyProposeTool",
         "access": "member",
         "tier": "ondemand",
-        "group": "wiki"
+        "group": "wiki",
+        "since": "0.1.0"
       },
       {
         "id": "ontology_infer",
         "module": "OntologyInferTool",
         "access": "member",
         "tier": "ondemand",
-        "group": "wiki"
+        "group": "wiki",
+        "since": "0.1.0"
       }
     ],
     "systemPromptFragments": [
