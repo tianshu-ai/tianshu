@@ -22,7 +22,12 @@ export const WIKI_DIR = "wiki";
 // under wiki/journal/<level>/<period>.md; we treat "journal/<level>"
 // as a section string so the same path-safe read/write/list plumbing
 // serves both.
-export const FLAT_SECTIONS = ["sources", "entities", "concepts", "topics", "knowledge"] as const;
+// Synthesis pages are no longer split into entities/concepts/topics: the
+// ontology decides what a page IS, and a single `pages/` directory holds
+// them all. `sources` stays for raw evidence and `knowledge` for scanned
+// documents (type: Document). Splitting by hand-made categories meant every
+// new class needed a code change, and cross-cutting pages had no home.
+export const FLAT_SECTIONS = ["sources", "pages", "knowledge"] as const;
 export const JOURNAL_LEVELS = ["daily", "weekly", "monthly", "yearly"] as const;
 export const SECTIONS = [
   ...FLAT_SECTIONS,
@@ -305,6 +310,60 @@ export interface IngestCursor {
   updatedAt: string;
 }
 
+// ─── ontology cursor (separate bookkeeping) ─────────────────────
+//
+// The schema pass walks the same timeline as the wiki index, but it must
+// not share that cursor: advancing one would skip material for the other.
+// Two independent progress marks over the same sources, so "has the
+// ontology seen this?" and "has the wiki recorded this?" stay separate
+// questions.
+
+function ontologyCursorFile(userHome: string): string {
+  return path.join(wikiRoot(userHome), ".wiki", "ontology-cursor.json");
+}
+
+export interface OntologyCursor {
+  /** epoch ms of the last timeline message considered for the schema. */
+  timelineMs: number;
+  /** knowledgeBase/ relative paths already considered. */
+  knowledgeFiles: string[];
+  updatedAt: string;
+}
+
+export function readOntologyCursor(userHome: string): OntologyCursor {
+  try {
+    const c = JSON.parse(fs.readFileSync(ontologyCursorFile(userHome), "utf8")) as Partial<OntologyCursor>;
+    return {
+      timelineMs: typeof c.timelineMs === "number" ? c.timelineMs : 0,
+      knowledgeFiles: Array.isArray(c.knowledgeFiles)
+        ? c.knowledgeFiles.filter((x): x is string => typeof x === "string")
+        : [],
+      updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : "",
+    };
+  } catch {
+    return { timelineMs: 0, knowledgeFiles: [], updatedAt: "" };
+  }
+}
+
+export function writeOntologyCursor(userHome: string, next: Partial<OntologyCursor>): void {
+  const cur = readOntologyCursor(userHome);
+  const merged: OntologyCursor = {
+    // Only moves forward, same rule as the index cursor.
+    timelineMs: Math.max(cur.timelineMs, next.timelineMs ?? 0),
+    knowledgeFiles: [...new Set([...cur.knowledgeFiles, ...(next.knowledgeFiles ?? [])])],
+    updatedAt: new Date().toISOString(),
+  };
+  const file = ontologyCursorFile(userHome);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), "utf8");
+  fs.renameSync(tmp, file);
+}
+
+export function resetOntologyCursor(userHome: string): void {
+  try { fs.rmSync(ontologyCursorFile(userHome), { force: true }); } catch { /* ignore */ }
+}
+
 /** Delete a single page by section + slug. Returns true if the file
  *  existed and was removed, false if it was already gone. */
 export function deletePage(userHome: string, section: string, slug: string): boolean {
@@ -349,6 +408,8 @@ export interface GraphNode {
   path: string;
   section: string;
   title: string;
+  /** Ontology class from frontmatter, when the page declares one. */
+  type?: string;
 }
 export interface GraphEdge {
   from: string;
@@ -396,11 +457,21 @@ export function extractLinks(markdown: string): string[] {
 export function buildGraph(userHome: string): WikiGraph {
   const pages = listPages(userHome);
   const known = new Set(pages.map((p) => p.path));
-  const nodes: GraphNode[] = pages.map((p) => ({
-    path: p.path,
-    section: p.section,
-    title: p.title,
-  }));
+  // The browse graph colours by ontology type, not by directory: sections
+  // are an implementation detail now (everything lives in pages/), while
+  // `type` is what the user actually reasons about.
+  const nodes: GraphNode[] = pages.map((p) => {
+    let type: string | undefined;
+    const file = resolvePage(userHome, p.section, p.slug);
+    if (file) {
+      try {
+        const head = fs.readFileSync(file, "utf8").slice(0, 800);
+        const m = head.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m);
+        if (m) type = m[1];
+      } catch { /* unreadable page → no type */ }
+    }
+    return { path: p.path, section: p.section, title: p.title, type };
+  });
   const edges: GraphEdge[] = [];
   const seen = new Set<string>();
   for (const p of pages) {

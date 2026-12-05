@@ -1093,15 +1093,25 @@ export class PluginRegistry {
   }
 
   /**
-   * Static system-prompt fragments contributed by every active
-   * plugin in this tenant. Each entry carries the plugin id +
-   * displayName so the host can wrap fragments in a section
-   * header before injection. Order: stable by plugin id, then
-   * by contribution id, so the resulting prompt is
-   * deterministic across reloads.
+   * System-prompt fragments contributed by every active plugin in
+   * this tenant. Each entry carries the plugin id + displayName so
+   * the host can wrap fragments in a section header before injection.
+   * Order: stable by plugin id, then by contribution id, so the
+   * resulting prompt is deterministic across reloads.
+   *
+   * A fragment is either fixed `text` or the name of a renderer the
+   * plugin registered (`dynamic`). Renderers run per turn against the
+   * per-user home dir so a fragment can describe current data — a wiki
+   * index, a live service list — instead of what was true at build
+   * time. A renderer that throws or returns nothing drops its fragment;
+   * it never breaks the turn.
+   *
+   * `userId` is optional for backwards compatibility: without it,
+   * dynamic fragments are skipped and only fixed text is returned.
    */
   systemPromptFragmentsForTenant(
     tenantId: string,
+    userId?: string,
   ): Array<{
     pluginId: string;
     pluginDisplayName: string;
@@ -1121,11 +1131,35 @@ export class PluginRegistry {
       const fragments = e.manifest.contributes?.systemPromptFragments;
       if (!fragments || fragments.length === 0) continue;
       for (const f of fragments) {
+        let text: string | undefined;
+        if (f.dynamic) {
+          if (!userId) continue;
+          const render = e.exports?.systemPromptRenderers?.[f.dynamic];
+          if (!render) {
+            e.ctx?.log.warn?.(
+              `[plugin:${e.manifest.id}] missing prompt renderer "${f.dynamic}"`,
+            );
+            continue;
+          }
+          try {
+            text = render({ userId, tenantId, homeDir: e.ctx?.userHomeDir(userId) });
+          } catch (err) {
+            e.ctx?.log.warn?.(
+              `[plugin:${e.manifest.id}] prompt renderer "${f.dynamic}" failed: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+            continue;
+          }
+        } else {
+          text = f.text;
+        }
+        if (!text || !text.trim()) continue;
         out.push({
           pluginId: e.manifest.id,
           pluginDisplayName: e.manifest.displayName ?? e.manifest.id,
           fragmentId: f.id,
-          text: f.text,
+          text,
         });
       }
     }

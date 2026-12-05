@@ -1897,7 +1897,7 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
   // separate prompt path).
   let pluginFragments = isSetupTenant
     ? []
-    : pluginRegistry?.systemPromptFragmentsForTenant(ctx.tenantId) ?? [];
+    : pluginRegistry?.systemPromptFragmentsForTenant(ctx.tenantId, userId) ?? [];
   // Filter plugin fragments by selected tool groups (same logic as pluginTools)
   if (decisionToolsMeta) {
     const selectedGroupIds = new Set(decisionToolsMeta.groups.map(g => g.id));
