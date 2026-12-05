@@ -699,12 +699,30 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       // inference pass had just written across 40+ pages.
       const parsed = parseOntology(loadOntologyTtl(ctx.userHomeDir));
       const declared = classIdSet(parsed);
+      // A class with children exists to group them. Typing a page with it
+      // loses the distinction the hierarchy was created to express, and
+      // no query for the leaves will find the page.
+      const childrenOf = new Map<string, string[]>();
+      for (const c of parsed.classes.values()) {
+        for (const sup of c.subClassOf ?? []) {
+          childrenOf.set(sup, [...(childrenOf.get(sup) ?? []), c.id]);
+        }
+      }
       let declaredType: string | undefined;
       if (p.type) {
         if (!declared.has(p.type)) {
           return {
             ok: false,
             text: `Unknown type "${p.type}". Declared classes: ${[...declared].sort().join(", ")}`,
+          };
+        }
+        const kids = childrenOf.get(p.type) ?? [];
+        if (kids.length > 0) {
+          return {
+            ok: false,
+            text:
+              `"${p.type}" is abstract — it groups ${kids.sort().join(", ")}. ` +
+              `Use one of those concrete classes so the page stays findable by its specific kind.`,
           };
         }
         declaredType = p.type;
