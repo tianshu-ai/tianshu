@@ -90,6 +90,78 @@ async function bundleServer() {
   });
 }
 
+// Collect the stylesheets the client entry pulls in.
+//
+// tsc transpiles imports but has nowhere to put a CSS file, so a bare
+// `import "some-lib/style.css"` disappears and the component renders
+// unstyled — React Flow is the case that surfaced this: its nodes are
+// absolutely positioned by CSS, so without it they collapse into a flat
+// row with no edges.
+//
+// Walking the import graph rather than bundling by esbuild keeps this
+// cheap and predictable: only literal .css specifiers are followed, and
+// node_modules paths resolve through require.resolve so the package's
+// own copy is used.
+function collectClientCss(entry, seen = new Set()) {
+  const out = [];
+  if (!entry || seen.has(entry) || !fs.existsSync(entry)) return out;
+  seen.add(entry);
+  const src = fs.readFileSync(entry, "utf8");
+  const dir = path.dirname(entry);
+  const re = /(?:import|require)\s*(?:\(\s*)?["']([^"']+\.css)["']\s*\)?/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const spec = m[1];
+    let file = null;
+    if (spec.startsWith(".")) {
+      file = path.resolve(dir, spec);
+    } else {
+      try {
+        file = path.dirname(require.resolve(spec, { paths: [pluginDir] })) + path.sep +
+          path.basename(spec);
+      } catch {
+        file = null;
+      }
+    }
+    if (file && fs.existsSync(file)) out.push(file);
+  }
+  // Follow local .ts/.tsx imports so a stylesheet imported one level deep
+  // (client.tsx → SchemaFlow.tsx → lib.css) is still found.
+  // Both static and dynamic local imports: a component pulled in through
+  // `lazy(() => import("./SchemaFlow"))` still contributes its stylesheet,
+  // and that is exactly how the client entry loads most of its views.
+  const tsRe = /(?:from\s+|import\s*\(\s*)["'](\.[^"']+)["']/g;
+  let t;
+  while ((t = tsRe.exec(src))) {
+    const base = path.resolve(dir, t[1]);
+    for (const cand of [base + ".tsx", base + ".ts", path.join(base, "index.tsx"), path.join(base, "index.ts")]) {
+      if (fs.existsSync(cand)) {
+        out.push(...collectClientCss(cand, seen));
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+async function bundleClientCss() {
+  if (!hasClient) return;
+  const files = [...new Set(collectClientCss(clientEntryTsx))];
+  if (files.length === 0) return;
+  const result = await build({
+    entryPoints: files,
+    bundle: true,
+    write: false,
+    outdir: path.join(pluginDir, "dist"),
+    allowOverwrite: true,
+    loader: { ".css": "css" },
+    logLevel: "silent",
+  });
+  const css = result.outputFiles.map((f) => f.text).join("\n");
+  fs.writeFileSync(path.join(pluginDir, "dist", "client.css"), css, "utf8");
+  console.log(`[build-plugin] ${label}: bundled ${files.length} stylesheet(s) → dist/client.css`);
+}
+
 // Types-only tsc pass: emits .d.ts (+ maps) for both entries without
 // re-emitting the JS esbuild already produced for the server, and
 // producing the client JS the web glob imports. We run tsc with
@@ -117,6 +189,10 @@ async function main() {
   // 2. Re-emit dist/server.js as a self-contained bundle (deps inlined,
   //    host-provided packages external). Overwrites tsc's server.js.
   await bundleServer();
+  // 3. Styles the client imports. Emitted as one file the manifest can
+  //    point at; without this a third-party component's positioning CSS
+  //    never reaches the browser.
+  await bundleClientCss();
   console.log(
     `[build-plugin] ${label}: built${hasServer ? " server(bundled)" : ""}${
       hasClient ? " client" : ""

@@ -354,6 +354,9 @@
         "path": "/ontology-infer-apply",
         "handler": "ontology-infer-apply"
       }
+    ],
+    "styles": [
+      "client.css"
     ]
   }
 }

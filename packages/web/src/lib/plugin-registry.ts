@@ -55,6 +55,12 @@ const clientModules = import.meta.glob<PluginClientExports>(
   "../../../../plugins/*/dist/client.js",
   { eager: true, import: "default" },
 );
+// Stylesheets a plugin's client bundle needs. They are imported eagerly
+// (side-effect imports) so Vite collects them into the host's CSS output:
+// a plugin's CSS would otherwise never reach the browser, because plugin
+// client code is transpiled rather than bundled and `import "./x.css"`
+// inside it has nowhere to go.
+import.meta.glob("../../../../plugins/*/dist/client.css", { eager: true });
 
 const ENTRIES: Record<string, PluginClientExports> = (() => {
   const map: Record<string, PluginClientExports> = {};

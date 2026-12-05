@@ -577,6 +577,14 @@ function optionalContributes(raw: unknown, acc: Acc): ContributesV1 | undefined 
   if ("channels" in raw) {
     out.channels = parseArray(raw.channels, "channels", acc, parseChannel);
   }
+  if ("styles" in raw) {
+    // Paths relative to the plugin's dist/. Kept as plain strings: they are
+    // served as static files, not interpreted.
+    out.styles = parseArray(raw.styles, "styles", acc, (v, ctx2, acc2) => {
+      const str = expectString(v, "value", acc2, ctx2);
+      return str == null ? null : str;
+    });
+  }
   if ("wsMessages" in raw) {
     out.wsMessages = parseArray(raw.wsMessages, "wsMessages", acc, parseWsMessage);
   }
