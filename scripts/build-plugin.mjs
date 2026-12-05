@@ -34,10 +34,15 @@
 
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 
 const pluginDir = process.cwd();
+// .mjs has no require; resolve node_modules paths through createRequire so a
+// bare specifier ("@xyflow/react/dist/style.css") can be located from the
+// plugin's own directory.
+const requireFromPlugin = createRequire(path.join(pluginDir, "package.json"));
 const pkg = JSON.parse(
   fs.readFileSync(path.join(pluginDir, "package.json"), "utf8"),
 );
@@ -117,9 +122,13 @@ function collectClientCss(entry, seen = new Set()) {
       file = path.resolve(dir, spec);
     } else {
       try {
-        file = path.dirname(require.resolve(spec, { paths: [pluginDir] })) + path.sep +
-          path.basename(spec);
-      } catch {
+        file = requireFromPlugin.resolve(spec);
+      } catch (e) {
+        // A stylesheet that cannot be resolved is a real problem: the
+        // component will render unstyled. Say so instead of dropping it.
+        console.warn(
+          `[build-plugin] ${label}: cannot resolve stylesheet "${spec}" — ${e.message}`,
+        );
         file = null;
       }
     }
