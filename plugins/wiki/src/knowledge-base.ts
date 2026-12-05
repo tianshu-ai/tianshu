@@ -326,6 +326,21 @@ export function ensureKbFolder(userHome: string): string {
   return kbPath;
 }
 
+/**
+ * Flat list of every file the schema pass should look at.
+ *
+ * Uses the same folder scan as the KB index so the two agree on what
+ * "the knowledge base" means; only the walking order differs.
+ */
+export function listKnowledgeBaseFiles(userHome: string): KbFileEntry[] {
+  const config = loadKbConfig(userHome);
+  const out: KbFileEntry[] = [];
+  for (const folder of config.folders) {
+    out.push(...scanFolder(folder.path, folder.label));
+  }
+  return out;
+}
+
 export function saveKbConfig(_userHome: string, _config: KbConfig): void {
   // No-op: config is now implicit (fixed knowledgeBase folder)
 }
@@ -386,6 +401,10 @@ export interface KnowledgePageInput {
   chunkIndex?: number;
   /** Total chunks if multi-chunk. */
   totalChunks?: number;
+  /** Ontology class for the page. Scanned documents are always Document. */
+  type?: string;
+  /** Typed edges to other pages, keyed by ontology property. */
+  relations?: Record<string, string[]>;
 }
 
 export function writeKnowledgePage(
@@ -398,11 +417,20 @@ export function writeKnowledgePage(
     : "";
   const finalSlug = slug + chunkSuffix;
 
+  const relationLines: string[] = [];
+  for (const [rel, targets] of Object.entries(input.relations ?? {})) {
+    const clean = (targets ?? []).filter((t) => typeof t === "string" && t.trim());
+    if (clean.length === 0) continue;
+    relationLines.push(`  ${rel}: [${clean.join(", ")}]`);
+  }
+
   const frontmatter = [
     `---`,
     `title: "${input.title.replace(/"/g, '\\"')}"`,
     `source: "${input.sourcePath}"`,
     `sourceRel: "${input.sourceRelPath}"`,
+    ...(input.type ? [`type: ${input.type}`] : []),
+    ...(relationLines.length > 0 ? [`relations:`, ...relationLines] : []),
     ...(input.totalChunks && input.totalChunks > 1
       ? [`chunk: ${input.chunkIndex}/${input.totalChunks}`]
       : []),

@@ -1,0 +1,101 @@
+@prefix :     <https://tianshu.local/ontology#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+:ontology a owl:Ontology ;
+    rdfs:label "Personal Memory Ontology" ;
+    owl:versionInfo "1.0.0" ;
+    rdfs:comment "The starting shape of the agent's wiki memory. Nine classes and seven relations cover what most conversations produce; anything else is added deliberately through the ontology page, not improvised while writing a page." .
+
+# ─── The three kinds of node ─────────────────────────────────────
+# What the cast is, what they do, and what came of it. Every class below
+# is concrete: there is nothing here a writer has to look up a parent for.
+
+# ─── Cast ────────────────────────────────────────────────────────
+
+:Person a owl:Class ;
+    rdfs:label "Person" ;
+    rdfs:comment "A human the user works with, talks to, or refers to by name. One page per person, so a thread that spans months lands in one place." .
+
+:Organization a owl:Class ;
+    rdfs:label "Organization" ;
+    rdfs:comment "A company, team, institution, or any group acting as one. Use this even for a department inside a larger company when the user talks about it as a unit." .
+
+# ─── Work ────────────────────────────────────────────────────────
+
+:Project a owl:Class ;
+    rdfs:label "Project" ;
+    rdfs:comment "Ongoing or finished effort with a goal: a product being built, a migration, a recurring pipeline. Use for the thing being worked on, not for one piece of its output." .
+
+:Artifact a owl:Class ;
+    rdfs:label "Artifact" ;
+    rdfs:comment "Something produced: a repository, document, board, script, dataset, report. If it can be opened or run, it is an artifact." .
+
+:Technology a owl:Class ;
+    rdfs:label "Technology" ;
+    rdfs:comment "Software, protocol, platform, framework, or tool the work is built on. Use for the piece of technology itself and how it behaves, not for a project that uses it." .
+
+:Plugin a owl:Class ;
+    rdfs:label "Plugin" ;
+    rdfs:comment "An extension that can be enabled or disabled in the running system, with its own tools and configuration. A plugin that is also a project gets the more specific class: Plugin." .
+
+# ─── Outcome ─────────────────────────────────────────────────────
+
+:Decision a owl:Class ;
+    rdfs:label "Decision" ;
+    rdfs:comment "A choice that was settled and is meant to be followed. Example: we will do X instead of Y; providers cannot be deleted. Not for options still under discussion." .
+
+:Event a owl:Class ;
+    rdfs:label "Event" ;
+    rdfs:comment "Something that happened at a point in time: a first working run, an end-to-end verification, a dated test and its result. Use when the page is about the occurrence, not the thing." .
+
+:OpenItem a owl:Class ;
+    rdfs:label "OpenItem" ;
+    rdfs:comment "An unresolved question, unfinished task, or unverified claim carried forward. One page collecting many is fine; each must cite the day it came up." .
+
+# ─── Relations ───────────────────────────────────────────────────
+# Domain is the class of the page holding the relation; range is the
+# class of the page it points at. Both are enforced on write.
+
+:mentions a owl:ObjectProperty ;
+    rdfs:label "mentions" ;
+    rdfs:domain :Person, :Organization ;
+    rdfs:range :Project, :Artifact, :Technology, :Plugin ;
+    rdfs:comment "A person or organization is involved with something. Use for participation and reference; for creation use :produced." .
+
+:produced a owl:ObjectProperty ;
+    rdfs:label "produced" ;
+    rdfs:domain :Person, :Organization ;
+    rdfs:range :Project, :Artifact ;
+    rdfs:comment "Someone made something. Prefer this over :mentions when the page records who built or delivered it." .
+
+:partOf a owl:ObjectProperty ;
+    rdfs:label "part of" ;
+    rdfs:domain :Artifact, :Plugin, :Technology ;
+    rdfs:range :Project, :Artifact ;
+    rdfs:comment "A thing belongs to a larger thing: a script belongs to a repository, a plugin to a platform project. Do not chain this to build a deep hierarchy; one level is enough." ;
+
+:uses a owl:ObjectProperty ;
+    rdfs:label "uses" ;
+    rdfs:domain :Project, :Artifact, :Plugin ;
+    rdfs:range :Technology, :Plugin ;
+    rdfs:comment "A project or artifact is built on a technology, or depends on another plugin. The direction is always user-of-technology." .
+
+:decided a owl:ObjectProperty ;
+    rdfs:label "decided" ;
+    rdfs:domain :Decision ;
+    rdfs:range :Project, :Artifact, :Technology, :Plugin ;
+    rdfs:comment "A decision that shaped something. Every Decision page should carry at least one, or it will not be reachable from the work it affects." ;
+
+:evidencedBy a owl:ObjectProperty ;
+    rdfs:label "evidenced by" ;
+    rdfs:domain :Decision ;
+    rdfs:range :Event ;
+    rdfs:comment "A dated occurrence that backs a decision: a test that passed, a run that first worked. Use instead of repeating the proof inside the decision's prose." .
+
+:blocks a owl:ObjectProperty ;
+    rdfs:label "blocks" ;
+    rdfs:domain :OpenItem ;
+    rdfs:range :Project, :Artifact, :Decision ;
+    rdfs:comment "An open item stands in the way of something. Link it so a reader can see what an unfinished task is holding back." .

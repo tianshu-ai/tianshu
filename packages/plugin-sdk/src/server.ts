@@ -176,7 +176,32 @@ export interface PluginServerExports {
    * compaction path can file segments into the vault.
    */
   capabilityProviders?: Record<string, unknown>;
+  /**
+   * Dynamic system-prompt fragments, keyed by the `dynamic` name used in
+   * `manifest.contributes.systemPromptFragments[]`. The host calls the
+   * matching renderer once per turn, per user, so the fragment can
+   * describe current data (a wiki index, live services) rather than a
+   * sentence frozen at build time.
+   *
+   * Renderers must be fast and must not throw: the host guards each call
+   * and drops the fragment on failure. Returning an empty string omits
+   * the fragment entirely.
+   */
+  systemPromptRenderers?: Record<string, SystemPromptRenderer>;
 }
+
+/**
+ * Renders one dynamic prompt fragment for a specific user.
+ *
+ * Called on the hot path of every turn — read caches, not remote
+ * services, and keep the output small enough to be worth its tokens.
+ */
+export type SystemPromptRenderer = (input: {
+  userId: string;
+  tenantId: string;
+  /** Resolved from the plugin's activation ctx; absent if unavailable. */
+  homeDir?: string;
+}) => string;
 
 // ─── Capability registry ────────────────────────────────────────
 

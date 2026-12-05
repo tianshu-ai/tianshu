@@ -6,18 +6,28 @@
 // GET /api/p/wiki/{list,read,search}. Refreshes on workspace changes.
 
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus } from "lucide-react";
+import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, ChevronRight, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus } from "lucide-react";
 
 // react-force-graph-2d pulls in the whole d3-force / canvas stack, so
 // load it lazily — it only ships in a separate chunk fetched when the
 // user actually opens the graph view.
 const ForceGraph2D = lazy(() => import("react-force-graph-2d"));
+// React Flow for the ontology schema graph: nodes are real DOM, so card
+// text can never overlap the way canvas-drawn boxes did, and dagre gives
+// a deterministic layered layout instead of a physics simulation that
+// keeps drifting.
+const SchemaFlow = lazy(() => import("./SchemaFlow"));
+// Level/hierarchy view for the ontology's subClassOf forest. Same lazy
+// treatment: it pulls d3-hierarchy in and only matters on that tab.
+const Tree = lazy(
+  () => import("react-d3-tree") as unknown as Promise<{ default: React.ComponentType<any> }>,
+);
 import type {
   PanelProps,
   PluginClientExports,
   ComposerActionProps,
 } from "@tianshu-ai/plugin-sdk/client";
-import { useUiPrimitives, subscribeToWsEvent, useChatNav, usePluginT, useDateLocale } from "@tianshu-ai/plugin-sdk/client";
+import { useUiPrimitives, subscribeToWsEvent, useChatNav, usePluginT, useDateLocale, useTheme } from "@tianshu-ai/plugin-sdk/client";
 
 const API_BASE = "/api/p/wiki";
 
@@ -122,7 +132,7 @@ function WikiPanel(_props: PanelProps) {
   const { MarkdownBlock, Modal } = useUiPrimitives();
   const t = usePluginT("wiki");
   const dateLoc = useDateLocale();
-  const [tab, setTab] = useState<"browse" | "indexing">("browse");
+  const [tab, setTab] = useState<"browse" | "indexing" | "ontology">("browse");
   const [sourceFilter, setSourceFilter] = useState<"all" | "kb" | "session">("all");
   const [pages, setPages] = useState<WikiPage[]>([]);
   // Distinguishes a manual refresh (spinner in the button) from the
@@ -337,9 +347,19 @@ function WikiPanel(_props: PanelProps) {
         >
           {t("tab.indexing") || "Indexing"}
         </button>
+        <button
+          onClick={() => setTab("ontology")}
+          className={"flex-1 px-3 py-1.5 text-xs font-medium transition-colors " + (tab === "ontology" ? "text-brand-400 border-b-2 border-brand-400" : "text-fg-muted hover:text-fg-default")}
+        >
+          {t("tab.ontology") || "Ontology"}
+        </button>
       </div>
 
-      {tab === "indexing" ? (
+      {tab === "ontology" ? (
+        <div className="flex-1 overflow-y-auto">
+          <OntologyTab />
+        </div>
+      ) : tab === "indexing" ? (
         <div className="flex-1 overflow-y-auto">
           <IndexingTab onIndexed={fetchList} />
         </div>
@@ -775,12 +795,1484 @@ interface CoverageStatus {
   vecAvailable: boolean;
 }
 
+interface OntologyClass {
+  id: string;
+  label?: string;
+  comment?: string;
+  subClassOf?: string[];
+}
+interface OntologyProperty {
+  id: string;
+  kind: "object" | "data";
+  label?: string;
+  domain?: string[];
+  range?: string[];
+  characteristics?: string[];
+}
+interface OntologyGraphPayload {
+  schema: { version?: string; classes: OntologyClass[]; properties: OntologyProperty[] };
+  nodes: Array<{ path: string; section: string; slug: string; title: string; type?: string; typed: boolean }>;
+  edges: Array<{ from: string; relation: string; to: string; known: boolean }>;
+  stats: {
+    pages: number; typed: number; untyped: number; relations: number;
+    unknownRelations: string[]; unknownTypes: string[];
+  };
+}
+interface OntologyPayload {
+  ttl: string;
+  graph: OntologyGraphPayload;
+  proposals: Array<{
+    name: string;
+    createdAt: number;
+    size: number;
+    version?: string;
+    classes?: number;
+    properties?: number;
+    applied?: boolean;
+  }>;
+}
+interface InstanceVerdictView {
+  path: string;
+  type: string | null;
+  relations?: Array<{ relation: string; targets: string[] }>;
+  note?: string;
+}
+interface InstanceProposalView {
+  createdAt: number;
+  schemaVersion?: string;
+  verdicts: InstanceVerdictView[];
+  unclassified: Array<{ path: string; reason: string }>;
+}
+interface InstanceStatusPayload {
+  running: boolean;
+  log: string[];
+  classifiedSoFar: number;
+  proposals: Array<{
+    name: string;
+    createdAt: number;
+    size: number;
+    version?: string;
+    classes?: number;
+    properties?: number;
+    applied?: boolean;
+  }>;
+}
+interface OntologyStatusPayload {
+  running: boolean;
+  log: string[];
+  proposals: Array<{
+    name: string;
+    createdAt: number;
+    size: number;
+    version?: string;
+    classes?: number;
+    properties?: number;
+    applied?: boolean;
+  }>;
+}
+
 
 
 // ─── Knowledge Base tab ───────────────────────────────────────────
 
 function Loader2Spinner() {
   return <Loader2 size={14} className="animate-spin text-fg-faint" />;
+}
+
+/**
+ * Ontology tab.
+ *
+ * Two views of the same schema: the class/property browser answers "what
+ * shape does my memory have", the coverage numbers answer "how much of it
+ * is actually filled in". Refinement runs as a background worker and
+ * produces a proposal file — applying it is a separate, explicit click.
+ */
+function OntologyTab() {
+  const t = usePluginT("wiki");
+  const { resolved: themeResolved } = useTheme();
+  const [data, setData] = useState<OntologyPayload | null>(null);
+  const [status, setStatus] = useState<OntologyStatusPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [previewView, setPreviewView] = useState<"tree" | "graph">("tree");
+  const [infer, setInfer] = useState<InstanceStatusPayload | null>(null);
+  const [inferPreview, setInferPreview] = useState<
+    { name: string; proposal: InstanceProposalView } | null
+  >(null);
+  const [inferring, setInferring] = useState(false);
+  const [preview, setPreview] = useState<{
+    name: string;
+    ttl: string;
+    diff: { addedClasses: string[]; addedProperties: string[]; removedClasses: string[] };
+    version?: string;
+    classes: number;
+    properties: number;
+    schema?: { classes: OntologyClass[]; properties: OntologyProperty[] };
+  } | null>(null);
+
+  const load = useCallback(() => {
+    setErr(null);
+    Promise.all([
+      fetch(`${API_BASE}/ontology`, { credentials: "include" }).then((r) => r.json()),
+      fetch(`${API_BASE}/ontology-status`, { credentials: "include" }).then((r) => r.json()),
+      fetch(`${API_BASE}/ontology-infer-status`, { credentials: "include" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ])
+      .then(([o, st, inf]: [OntologyPayload, OntologyStatusPayload, InstanceStatusPayload | null]) => {
+        setData(o);
+        setStatus(st);
+        setInfer(inf);
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // Poll while the worker runs so the log and proposal list stay live.
+  useEffect(() => {
+    if (!status?.running && !infer?.running) return;
+    const id = setInterval(load, 2500);
+    return () => clearInterval(id);
+  }, [status?.running, infer?.running, load]);
+
+  const refine = () => {
+    setBusy(true);
+    setErr(null);
+    fetch(`${API_BASE}/ontology-refine`, { method: "POST", credentials: "include" })
+      .then((r) => r.json())
+      .then((body: { started?: boolean; reason?: string }) => {
+        if (!body.started) setErr(body.reason || t("ontology.cannotStart"));
+        load();
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const startInfer = () => {
+    setInferring(true);
+    setErr(null);
+    fetch(`${API_BASE}/ontology-infer`, { method: "POST", credentials: "include" })
+      .then((r) => r.json())
+      .then((body: { started?: boolean; reason?: string; pages?: number }) => {
+        if (!body.started) setErr(body.reason || t("ontology.cannotStart"));
+        load();
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setInferring(false));
+  };
+
+  const openInferProposal = (name: string) => {
+    fetch(`${API_BASE}/ontology-infer-get?name=${encodeURIComponent(name)}`, {
+      credentials: "include",
+    })
+      .then((r) => r.json())
+      .then((proposal: InstanceProposalView) => setInferPreview({ name, proposal }))
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
+  };
+
+  const applyInferProposal = (name: string) => {
+    if (!window.confirm(t("ontology.inferConfirmApply", { name }))) return;
+    setBusy(true);
+    fetch(`${API_BASE}/ontology-infer-apply`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    })
+      .then(async (r) => {
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.message || body.error || `HTTP ${r.status}`);
+        setInferPreview(null);
+        load();
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const saveSchema = () => {
+    setBusy(true);
+    setErr(null);
+    fetch(`${API_BASE}/ontology-save`, {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ttl: draft }),
+    })
+      .then(async (r) => {
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.message || body.error || `HTTP ${r.status}`);
+        setEditing(false);
+        load();
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const applyProposal = (name: string) => {
+    if (!window.confirm(t("ontology.confirmApply", { name }))) return;
+    setBusy(true);
+    fetch(`${API_BASE}/ontology-apply`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    })
+      .then(async (r) => {
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.message || body.error || `HTTP ${r.status}`);
+        load();
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  if (loading || !data) return <Loader2Spinner />;
+
+  const { graph } = data;
+  const { stats, schema } = graph;
+  const rooted = schema.classes.filter((c) => (c.subClassOf ?? []).length === 0);
+  const childrenOf = (id: string) => schema.classes.filter((c) => (c.subClassOf ?? []).includes(id));
+
+  return (
+    <div className="space-y-3 p-3">
+      {err && (
+        <div className="rounded-md border border-rose-700/50 bg-rose-950/40 px-2 py-1.5 text-[11px] text-danger">
+          {err}
+        </div>
+      )}
+
+      {/* Header: stats + actions */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-fg-default">{t("ontology.title")}</div>
+            <div className="mt-0.5 text-[11px] text-fg-faint">
+              {t("ontology.version", { v: schema.version ?? "?" })}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(data.ttl);
+                setEditing((v) => !v);
+              }}
+              className="rounded border border-border-default px-2 py-1 text-[11px] text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+            >
+              {editing ? t("common.cancel") : t("ontology.edit")}
+            </button>
+            <button
+              type="button"
+              onClick={refine}
+              disabled={busy || status?.running}
+              className="inline-flex items-center gap-1 rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+            >
+              <RefreshCw size={10} className={status?.running ? "animate-spin" : undefined} />
+              {status?.running ? t("ontology.refining") : t("ontology.refine")}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+          <div className="flex justify-between">
+            <span className="text-fg-faint">{t("ontology.classes")}</span>
+            <span className="text-fg-default">{schema.classes.length}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-fg-faint">{t("ontology.properties")}</span>
+            <span className="text-fg-default">{schema.properties.length}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-fg-faint">{t("ontology.typed")}</span>
+            <span className="text-fg-default">{stats.typed} / {stats.pages}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-fg-faint">{t("ontology.relations")}</span>
+            <span className="text-fg-default">{stats.relations}</span>
+          </div>
+        </div>
+
+        {(stats.untyped > 0 || stats.unknownRelations.length > 0 || stats.unknownTypes.length > 0) && (
+          <div className="mt-2 space-y-0.5 border-t border-border-subtle pt-2 text-[11px] text-amber-500/90">
+            {stats.untyped > 0 && <div>{t("ontology.untyped", { n: stats.untyped })}</div>}
+            {stats.unknownTypes.length > 0 && (
+              <div>{t("ontology.unknownTypes", { list: stats.unknownTypes.join(", ") })}</div>
+            )}
+            {stats.unknownRelations.length > 0 && (
+              <div>{t("ontology.unknownRelations", { list: stats.unknownRelations.join(", ") })}</div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Instance inference: the schema names the classes, this fills them
+          in. Runs a worker that reads every untyped page and records a
+          verdict, then writes to frontmatter only after a human applies it. */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-fg-default">{t("ontology.inferTitle")}</div>
+            <div className="mt-0.5 text-[11px] text-fg-faint">{t("ontology.inferHelp")}</div>
+          </div>
+          <button
+            type="button"
+            onClick={startInfer}
+            disabled={inferring || infer?.running || busy}
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+          >
+            <Sparkles size={10} className={infer?.running ? "animate-pulse" : undefined} />
+            {infer?.running ? t("ontology.inferring") : t("ontology.infer")}
+          </button>
+        </div>
+
+        {infer?.running && (
+          <div className="mb-1.5 text-[11px] text-amber-500">
+            {t("ontology.inferProgress", { n: infer.classifiedSoFar })}
+          </div>
+        )}
+
+        {(infer?.proposals.length ?? 0) > 0 ? (
+          <div className="space-y-1">
+            {infer!.proposals.map((p) => (
+              <div key={p.name} className="flex items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => openInferProposal(p.name)}
+                  className="min-w-0 flex-1 truncate text-left font-mono text-fg-muted hover:text-fg-default hover:underline"
+                  title={t("ontology.viewProposal")}
+                >
+                  {p.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyInferProposal(p.name)}
+                  disabled={busy}
+                  className="shrink-0 rounded border border-border-default px-1.5 py-0.5 text-fg-muted hover:bg-bg-hover hover:text-fg-default disabled:opacity-50"
+                >
+                  {t("ontology.inferApply")}
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          !infer?.running && (
+            <div className="text-[11px] text-fg-fainter">{t("ontology.inferNone")}</div>
+          )
+        )}
+
+        {(infer?.log.length ?? 0) > 0 && (
+          <details className="mt-1.5">
+            <summary className="cursor-pointer text-[10px] text-fg-faint hover:text-fg-muted">
+              {t("ontology.log")}
+            </summary>
+            <div className="mt-1 max-h-32 overflow-y-auto font-mono text-[10px] leading-relaxed text-fg-fainter">
+              {infer!.log.map((line, i) => (
+                <div key={i}>{line}</div>
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
+
+      {/* inference proposal preview */}
+      {inferPreview && (
+        <div className="rounded-lg border border-brand-600/40 bg-bg-elevated/60 p-2">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate font-mono text-[11px] text-brand-200">
+              {inferPreview.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => setInferPreview(null)}
+              className="shrink-0 rounded px-1 text-[11px] text-fg-faint hover:text-fg-default"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="mb-1.5 text-[11px] text-fg-faint">
+            {t("ontology.inferSummary", {
+              typed: inferPreview.proposal.verdicts.filter((v) => v.type).length,
+              skipped: inferPreview.proposal.verdicts.filter((v) => !v.type).length,
+            })}
+          </div>
+          <div className="max-h-56 space-y-0.5 overflow-y-auto">
+            {inferPreview.proposal.verdicts.map((v) => (
+              <div key={v.path} className="flex items-baseline gap-1.5 text-[10px]">
+                <span className="min-w-0 flex-1 truncate font-mono text-fg-muted">{v.path}</span>
+                {v.type ? (
+                  <span className="shrink-0 rounded bg-bg-raised px-1 text-brand-300">{v.type}</span>
+                ) : (
+                  <span className="shrink-0 text-fg-fainter">{t("ontology.inferUnclassified")}</span>
+                )}
+                {v.relations && v.relations.length > 0 && (
+                  <span className="shrink-0 text-fg-fainter">
+                    {v.relations.length}
+                    {t("ontology.inferRelSuffix")}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="mt-1.5 flex justify-end">
+            <button
+              type="button"
+              onClick={() => applyInferProposal(inferPreview.name)}
+              disabled={busy}
+              className="rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+            >
+              {t("ontology.inferApply")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ttl editor */}
+      {editing && (
+        <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-2">
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            spellCheck={false}
+            rows={16}
+            className="w-full resize-y rounded border border-border-default bg-bg-base px-2 py-1.5 font-mono text-[11px] text-fg-default outline-none focus:border-brand-500"
+          />
+          <div className="mt-1.5 flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="rounded px-2 py-1 text-[11px] text-fg-faint hover:text-fg-default"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={saveSchema}
+              disabled={busy}
+              className="rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+            >
+              {t("common.save")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* instance graph */}
+      {stats.relations > 0 && (
+        <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-2">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-medium text-fg-muted">{t("ontology.graph")}</span>
+            <span className="text-[10px] text-fg-fainter">
+              {t("ontology.graphStats", { n: stats.relations, p: stats.pages })}
+            </span>
+          </div>
+          <OntologyGraphView graph={graph} />
+        </div>
+      )}
+
+      {/* class tree */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-2">
+        <div className="mb-1.5 text-[11px] font-medium text-fg-muted">{t("ontology.schema")}</div>
+        <div className="space-y-0.5">
+          {rooted.map((c) => {
+            const kids = childrenOf(c.id);
+            const open = expanded === c.id;
+            return (
+              <div key={c.id}>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(open ? null : c.id)}
+                  className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] hover:bg-bg-hover"
+                >
+                  {kids.length > 0 ? (
+                    open ? <ChevronDown size={10} /> : <ChevronRight size={10} />
+                  ) : (
+                    <span className="w-[10px]" />
+                  )}
+                  <span className="font-mono text-fg-default">{c.id}</span>
+                  {c.label && <span className="text-fg-faint">{c.label}</span>}
+                </button>
+                {open &&
+                  kids.map((k) => (
+                    <div
+                      key={k.id}
+                      className="ml-4 flex items-center gap-1 px-1 py-0.5 text-[11px]"
+                    >
+                      <span className="w-[10px]" />
+                      <span className="font-mono text-fg-default">{k.id}</span>
+                      {k.label && <span className="text-fg-faint">{k.label}</span>}
+                    </div>
+                  ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* properties */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-2">
+        <div className="mb-1.5 text-[11px] font-medium text-fg-muted">{t("ontology.properties")}</div>
+        <div className="space-y-0.5">
+          {schema.properties
+            .filter((p) => p.kind === "object")
+            .map((p) => (
+              <div key={p.id} className="flex items-baseline gap-1 px-1 py-0.5 text-[11px]">
+                <span className="font-mono text-fg-default">{p.id}</span>
+                <span className="text-fg-fainter">:</span>
+                <span className="text-fg-faint">
+                  {(p.domain ?? ["?"]).join("|")} → {(p.range ?? ["?"]).join("|")}
+                </span>
+                {p.characteristics?.map((c) => (
+                  <span key={c} className="rounded bg-bg-raised px-1 text-[10px] text-fg-fainter">
+                    {c}
+                  </span>
+                ))}
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* proposals */}
+      {(status?.proposals.length ?? 0) > 0 && (
+        <div className="rounded-lg border border-amber-700/40 bg-amber-950/20 p-2">
+          <div className="mb-1.5 text-[11px] font-medium text-amber-300">
+            {t("ontology.proposals")}
+          </div>
+          <div className="space-y-1">
+            {status!.proposals.map((p) => (
+              <div key={p.name} className="flex items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    fetch(
+                      `${API_BASE}/ontology-proposal?name=${encodeURIComponent(p.name)}`,
+                      { credentials: "include" },
+                    )
+                      .then((r) => r.json())
+                      .then((body) => setPreview(body))
+                      .catch((e: unknown) =>
+                        setErr(e instanceof Error ? e.message : String(e)),
+                      );
+                  }}
+                  className="min-w-0 flex-1 truncate text-left font-mono text-amber-200/90 hover:text-amber-100 hover:underline"
+                  title={t("ontology.viewProposal")}
+                >
+                  {p.name}
+                </button>
+                {/* State comes from the server, which compares the proposal
+                    text with the live file: restoring an older ttl by hand
+                    flips these badges without any bookkeeping. */}
+                {p.applied ? (
+                  <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                    {t("ontology.applied")}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => applyProposal(p.name)}
+                    disabled={busy}
+                    className="shrink-0 rounded border border-amber-600/40 px-1.5 py-0.5 text-amber-200 hover:bg-amber-900/40 disabled:opacity-50"
+                  >
+                    {t("ontology.apply")}
+                  </button>
+                )}
+                {typeof p.version === "string" && (
+                  <span className="shrink-0 text-[10px] text-fg-fainter">v{p.version}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBusy(true);
+                    fetch(`${API_BASE}/ontology-proposal-delete`, {
+                      method: "POST",
+                      credentials: "include",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ name: p.name }),
+                    })
+                      .then((r) => r.json())
+                      .then(() => load())
+                      .catch((e: unknown) =>
+                        setErr(e instanceof Error ? e.message : String(e)),
+                      )
+                      .finally(() => setBusy(false));
+                  }}
+                  disabled={busy}
+                  className="shrink-0 rounded px-1 py-0.5 text-fg-fainter hover:text-danger disabled:opacity-50"
+                  title={t("common.delete")}
+                >
+                  <Trash2 size={10} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* proposal preview */}
+      {preview && (
+        <div className="rounded-lg border border-amber-700/40 bg-amber-950/20 p-2">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate font-mono text-[11px] text-amber-200">
+              {preview.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreview(null)}
+              className="shrink-0 rounded px-1 text-[11px] text-amber-300/70 hover:text-amber-100"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div className="mb-2 space-y-0.5 text-[11px]">
+            <div className="text-fg-faint">
+              {t("ontology.previewStats", {
+                v: preview.version ?? "?",
+                c: preview.classes,
+                p: preview.properties,
+              })}
+            </div>
+            {preview.diff.addedClasses.length > 0 && (
+              <div className="text-emerald-400">
+                + {preview.diff.addedClasses.join(", ")}
+              </div>
+            )}
+            {preview.diff.addedProperties.length > 0 && (
+              <div className="text-emerald-400/90">
+                + {preview.diff.addedProperties.join(", ")}
+              </div>
+            )}
+            {preview.diff.removedClasses.length > 0 && (
+              <div className="text-rose-400">
+                − {preview.diff.removedClasses.join(", ")}
+              </div>
+            )}
+          </div>
+
+          {/* Two views, because the schema is two structures.
+              subClassOf is a tree; domain→range is a graph whose edges
+              cross branches, so a tree alone would silently drop them. */}
+          {preview.schema && (
+            <div className="mb-2">
+              <div className="mb-1.5 flex gap-1">
+                {(["tree", "graph"] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setPreviewView(v)}
+                    className={
+                      "rounded px-2 py-0.5 text-[10px] " +
+                      (previewView === v
+                        ? "bg-brand-600 text-white"
+                        : "border border-border-default text-fg-muted hover:bg-bg-hover")
+                    }
+                  >
+                    {t(v === "tree" ? "ontology.viewTree" : "ontology.viewGraph")}
+                  </button>
+                ))}
+              </div>
+
+              {previewView === "tree" ? (
+                <OntologySchemaTree
+                  classes={preview.schema.classes}
+                  properties={preview.schema.properties}
+                  addedClasses={preview.diff.addedClasses}
+                  addedProperties={preview.diff.addedProperties}
+                />
+              ) : (
+                <Suspense fallback={<div className="h-[320px]" />}>
+                  <SchemaFlow
+                    classes={preview.schema.classes}
+                    properties={preview.schema.properties}
+                    addedClasses={preview.diff.addedClasses}
+                    addedProperties={preview.diff.addedProperties}
+                    theme={themeResolved}
+                  />
+                </Suspense>
+              )}
+            </div>
+          )}
+
+          <details className="mb-1">
+            <summary className="cursor-pointer text-[10px] text-fg-faint hover:text-fg-muted">
+              {t("ontology.showRaw")}
+            </summary>
+            <textarea
+              readOnly
+              value={preview.ttl}
+              rows={14}
+              spellCheck={false}
+              className="mt-1 w-full resize-y rounded border border-border-default bg-bg-base px-2 py-1.5 font-mono text-[10px] leading-relaxed text-fg-muted outline-none"
+            />
+          </details>
+
+          <div className="mt-1.5 flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(preview.ttl);
+                setEditing(true);
+                setPreview(null);
+              }}
+              className="rounded border border-border-default px-2 py-1 text-[11px] text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+            >
+              {t("ontology.editCopy")}
+            </button>
+            <button
+              type="button"
+              onClick={() => applyProposal(preview.name)}
+              disabled={busy}
+              className="rounded bg-amber-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+            >
+              {t("ontology.apply")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* refine log */}
+      {(status?.log.length ?? 0) > 0 && (
+        <div className="rounded-lg border border-border-subtle bg-bg-surface/60 p-2">
+          <div className="mb-1 text-[11px] font-medium text-fg-muted">{t("ontology.log")}</div>
+          <div className="max-h-40 overflow-y-auto font-mono text-[10px] leading-relaxed text-fg-faint">
+            {status!.log.map((line, i) => (
+              <div key={i}>{line}</div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── ontology graph view ─────────────────────────────────────────
+//
+// Instance graph: pages as nodes, frontmatter relations as edges. Shares
+// the react-force-graph setup with the wiki graph view but colours by
+// ontology type rather than by section, since the point here is seeing
+// the shape the schema gives the memory.
+
+// Colours are derived from the ontology, not hardcoded: a fixed table went
+// stale the moment the schema grew past ten classes, leaving eleven of them
+// rendered as "untyped" grey. Hashing the class id into a stable hue keeps
+// every declared class distinguishable without anyone maintaining a map.
+const UNTYPED_COLOR = "#6b7280";
+
+function hashHue(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 360;
+  return h;
+}
+
+function classColor(classId: string): string {
+  const hue = hashHue(classId);
+  // Fixed saturation/lightness keeps every class at the same visual weight;
+  // only the hue varies, so nothing looks more important than anything else.
+  return `hsl(${hue} 62% 62%)`;
+}
+
+function typeColor(
+  type: string | undefined,
+  known?: Set<string>,
+): string {
+  if (!type) return UNTYPED_COLOR;
+  if (known && !known.has(type)) return UNTYPED_COLOR;
+  return classColor(type);
+}
+
+// ─── schema views (tree = subClassOf, graph = domain→range) ─────
+//
+// A single schema needs both: inheritance is strictly hierarchical, but
+// properties connect classes across branches. Rendering only a tree
+// drops every cross-branch relation; rendering only a graph makes the
+// hierarchy unreadable.
+
+/** Shape handed to react-d3-tree; attributes carry the bits the custom
+ *  node renderer draws (id, tooltip text, new-flag). */
+interface RawNodeShape {
+  name: string;
+  attributes?: { id: string; comment?: string; isNew: boolean; synthetic?: boolean };
+  children?: RawNodeShape[];
+}
+
+/** Subset of react-d3-tree's render props that the node renderer reads. */
+interface RawNodeRenderProps {
+  nodeDatum: { name: string; attributes?: Record<string, unknown> };
+}
+
+interface SchemaViewProps {
+  classes: OntologyClass[];
+  properties: OntologyProperty[];
+  addedClasses: string[];
+  addedProperties: string[];
+}
+
+function OntologySchemaTree({ classes, properties, addedClasses, addedProperties }: SchemaViewProps) {
+  const t = usePluginT("wiki");
+  // The panel sits over a textured background, so "readable" depends on the
+  // theme: light text with a dark halo on dark themes, dark text with a
+  // light halo on light/classical ones. Link strokes get the same treatment.
+  const { resolved: themeResolved } = useTheme();
+  const onLight = themeResolved !== "dark";
+  const lineColor = onLight ? "rgba(51,65,85,0.55)" : "rgba(148,163,184,0.55)";
+  const labelColor = onLight ? "#0f172a" : "#ffffff";
+  const idColor = onLight ? "#334155" : "#cbd5e1";
+  const haloColor = onLight ? "rgba(255,255,255,0.9)" : "rgba(2,6,23,0.85)";
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  // Viewport is controlled here rather than inside the tree: react-d3-tree
+  // exposes no zoom API on its ref, so the buttons drive props instead.
+  // Branch counts drive the minimum width we must fit: four roots with
+  // their children span roughly 21 x nodeSize.x. Dividing by a fixed 1300
+  // left the outer roots outside the viewport.
+  const treeWidth = Math.max(1, (classes.length + 4) * 168);
+  const fitZoom = Math.max(0.12, Math.min(1, size.w > 0 ? size.w / treeWidth : 0.5));
+  const [zoom, setZoom] = useState<number | null>(null);
+  const effectiveZoom = zoom ?? fitZoom;
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  const { treeData, byId, branchSizes } = useMemo(() => {
+    const byId = new Map(classes.map((c) => [c.id, c]));
+    const kidsOf = (id: string) => classes.filter((c) => (c.subClassOf ?? []).includes(id));
+    // Undeclared parents cannot host children — promote those to roots so
+    // nothing vanishes from the view.
+    const roots = classes.filter((c) => (c.subClassOf ?? []).every((p) => !byId.has(p)));
+    const toNode = (c: OntologyClass): RawNodeShape => ({
+      name: c.label && c.label !== c.id ? c.label : c.id,
+      attributes: { id: c.id, comment: c.comment, isNew: addedClasses.includes(c.id) },
+      children: kidsOf(c.id).map(toNode),
+    });
+    // react-d3-tree only descends into `data[0]` — passing the forest as
+    // an array silently dropped every root after the first. Wrap the roots
+    // under a synthetic node so the whole schema is reachable, and hide that
+    // wrapper's own label in the node renderer.
+    const treeData: RawNodeShape = {
+      name: "",
+      attributes: { id: "__root__", isNew: false, synthetic: true },
+      children: roots.map(toNode),
+    };
+    // Branch sizes for the overview strip: how many classes sit under each
+    // root, so the strip conveys proportion rather than just presence.
+    const descCount = (id: string): number =>
+      kidsOf(id).reduce((n, k) => n + 1 + descCount(k.id), 0);
+    const branchSizes = roots.map((r) => ({ id: r.id, count: 1 + descCount(r.id) }));
+    return { treeData, byId, branchSizes };
+  }, [classes, addedClasses]);
+
+  if ((treeData.children ?? []).length === 0) {
+    return <div className="py-6 text-center text-[11px] text-fg-fainter">{t("ontology.graphEmpty")}</div>;
+  }
+
+  const picked = pickedId ? byId.get(pickedId) ?? null : null;
+  const rels = picked
+    ? properties.filter((pr) => pr.kind === "object" && (pr.domain ?? []).includes(picked.id))
+    : [];
+
+  return (
+    <div className="space-y-1.5">
+      <div
+        ref={wrapRef}
+        className="h-[420px] overflow-hidden rounded border border-border-subtle bg-bg-base/40"
+      >
+        {/* Link styling lives here because the tree component only accepts
+            a class name per link. Two rules, one per theme. */}
+        <style>{`
+          /* !important because the tree's own rd3t-link rule (and the
+             host stylesheet) set stroke with higher specificity; without
+             it the computed colour stayed black on a near-black panel. */
+          .ont-link { stroke-width: 2px !important; fill: none !important; }
+          /* Bronze, not white: the panel is a dark ink-wash surface, and a
+             pure-white line reads as a wireframe instead of part of the
+             drawing. This sits at the same warmth as the panel's accent. */
+          .ont-link-dark {
+            stroke: #c9a96e !important;
+            stroke-width: 1.8px !important;
+            filter: drop-shadow(0 0 2px rgba(2,6,23,0.9));
+          }
+          .ont-link-light {
+            stroke: #8a6d3b !important;
+            stroke-width: 1.8px !important;
+          }
+        `}</style>
+        {size.w > 0 && (
+          <Suspense fallback={null}>
+            {/* Same component as the Relations tab, in tree mode: one card
+                design, one palette, one set of zoom controls. The d3-tree
+                implementation could not match that chrome. */}
+            <SchemaFlow
+              classes={classes}
+              properties={properties}
+              addedClasses={addedClasses}
+              addedProperties={addedProperties}
+              mode="tree"
+              theme={themeResolved}
+              selected={pickedId}
+              onSelect={setPickedId}
+            />
+          </Suspense>
+        )}
+      </div>
+
+      {picked ? (
+        <div className="rounded border border-border-subtle bg-bg-elevated/40 p-2">
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[11px] font-semibold text-fg-default">
+              {picked.label || picked.id}
+            </span>
+            <span className="font-mono text-[10px] text-fg-fainter">{picked.id}</span>
+          </div>
+          {picked.comment && (
+            <div className="mt-0.5 text-[10px] leading-snug text-fg-faint">{picked.comment}</div>
+          )}
+          {rels.length === 0 ? (
+            <div className="mt-1 text-[10px] text-fg-fainter">{t("ontology.noRelations")}</div>
+          ) : (
+            <div className="mt-1 space-y-0.5">
+              {rels.map((pr) => (
+                <div key={pr.id} className="flex items-baseline gap-1 text-[10px]">
+                  <span
+                    className={
+                      addedProperties.includes(pr.id) ? "text-emerald-300" : "text-fg-muted"
+                    }
+                  >
+                    {pr.label || pr.id}
+                  </span>
+                  <span className="text-fg-fainter">→</span>
+                  <span className="text-fg-faint">
+                    {(pr.range ?? ["?"])
+                      .map((r) => byId.get(r)?.label || r)
+                      .join(" / ")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="text-center text-[10px] text-fg-fainter">{t("ontology.treeHint")}</div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Schema browser in the Ontodia idiom: each class is a card in a graph,
+ * and selecting one opens a detail panel listing everything it connects
+ * to. The graph shows the whole shape at once; the panel answers "this
+ * specific class, what can it relate to" without making the reader trace
+ * lines by eye.
+ */
+function OntologySchemaGraph({ classes, properties, addedClasses, addedProperties }: SchemaViewProps) {
+  const t = usePluginT("wiki");
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const fgRef = useRef<any>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [picked, setPicked] = useState<string | null>(null);
+
+  const fittedRef = useRef(false);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setSize({ w, h });
+      // The panel is often mounted at zero width and then laid out; the
+      // first fit happens against that bogus size, so re-fit whenever the
+      // canvas actually changes shape.
+      if (w > 0 && h > 0) {
+        setTimeout(() => {
+          try { fgRef.current?.zoomToFit?.(300, 80); } catch { /* ignore */ }
+        }, 120);
+      }
+    });
+    ro.observe(el);
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  // Force tuning happens once per data change, before the first tick —
+  // not on every stop.
+  useEffect(() => {
+    fittedRef.current = false;
+    const fg = fgRef.current;
+    if (!fg) return;
+    try {
+      fg.d3Force("charge")?.strength(-900);
+      fg.d3Force("link")?.distance(150);
+    } catch { /* ref not ready */ }
+  }, [classes, properties]);
+
+  const byId = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
+
+  // Outgoing and incoming edges for the selected class, for the detail panel.
+  const focus = useMemo(() => {
+    if (!picked) return null;
+    const out: Array<{ label: string; to: string; isNew: boolean; chars?: string[] }> = [];
+    const inc: Array<{ label: string; from: string; isNew: boolean }> = [];
+    for (const pr of properties) {
+      if (pr.kind !== "object") continue;
+      const isNew = addedProperties.includes(pr.id);
+      const label = pr.label || pr.id;
+      if ((pr.domain ?? []).includes(picked)) {
+        for (const r of pr.range ?? []) {
+          out.push({ label, to: r, isNew, ...(pr.characteristics ? { chars: pr.characteristics } : {}) });
+        }
+      }
+      if ((pr.range ?? []).includes(picked)) {
+        for (const d of pr.domain ?? []) {
+          inc.push({ label, from: d, isNew });
+        }
+      }
+    }
+    return { out, inc };
+  }, [picked, properties, addedProperties]);
+
+  const data = useMemo(() => {
+    const nodes = classes.map((c) => ({
+      id: c.id,
+      label: c.label && c.label !== c.id ? c.label : c.id,
+      rawId: c.id,
+      isNew: addedClasses.includes(c.id),
+      deg: 0,
+    }));
+    const known = new Set(nodes.map((n) => n.id));
+    const links: Array<{ source: string; target: string; label: string; isNew: boolean }> = [];
+    for (const pr of properties) {
+      if (pr.kind !== "object") continue;
+      for (const d of pr.domain ?? []) {
+        if (!known.has(d)) continue;
+        for (const r of pr.range ?? []) {
+          if (!known.has(r)) continue;
+          links.push({
+            source: d,
+            target: r,
+            label: pr.label || pr.id,
+            isNew: addedProperties.includes(pr.id),
+          });
+        }
+      }
+    }
+    const deg: Record<string, number> = {};
+    for (const l of links) {
+      deg[l.source] = (deg[l.source] ?? 0) + 1;
+      deg[l.target] = (deg[l.target] ?? 0) + 1;
+    }
+    for (const n of nodes) n.deg = deg[n.id] ?? 0;
+    return { nodes, links };
+  }, [classes, properties, addedClasses, addedProperties]);
+
+  // Card geometry. react-force-graph places nodes by centre point, so the
+  // hit area and the drawn rect have to agree or clicks land off-card.
+  const CARD_W = 96;
+  const CARD_H = 30;
+  const cardSize = (n: FGNodeAny) => (n.deg > 3 ? 1.08 : 1);
+  const halfW = (n: FGNodeAny) => (CARD_W * cardSize(n)) / 2;
+  const halfH = (n: FGNodeAny) => (CARD_H * cardSize(n)) / 2;
+
+  if (data.nodes.length === 0) {
+    return (
+      <div className="py-6 text-center text-[11px] text-fg-fainter">{t("ontology.graphEmpty")}</div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div
+        ref={wrapRef}
+        className="relative h-[300px] overflow-hidden rounded border border-border-subtle bg-bg-base/40"
+      >
+        {size.w > 0 && (
+          <Suspense fallback={null}>
+            <ForceGraph2D
+              ref={fgRef}
+              width={size.w}
+              height={size.h}
+              graphData={data}
+              backgroundColor="rgba(0,0,0,0)"
+              nodeRelSize={3}
+              // Cards are drawn manually; the library only needs a hit area.
+              nodeVal={() => 1}
+              nodePointerAreaPaint={(n: FGNodeAny, color: string, ctx: CanvasRenderingContext2D) => {
+                ctx.fillStyle = color;
+                ctx.fillRect(
+                  (n.x ?? 0) - halfW(n),
+                  (n.y ?? 0) - halfH(n),
+                  halfW(n) * 2,
+                  halfH(n) * 2,
+                );
+              }}
+              nodeCanvasObject={(n: FGNodeAny, ctx: CanvasRenderingContext2D, scale: number) => {
+                const x = n.x ?? 0, y = n.y ?? 0;
+                const w = halfW(n) * 2, h = halfH(n) * 2;
+                const left = x - w / 2, top = y - h / 2;
+                const isPicked = picked === n.id;
+                const dim = picked && !isPicked && !(focus &&
+                  [...focus.out.map((o) => o.to), ...focus.inc.map((i) => i.from)].includes(n.id));
+
+                // Rounded rect, drawn at screen-constant size.
+                const r = Math.min(6, h / 2) / 1;
+                ctx.beginPath();
+                ctx.moveTo(left + r, top);
+                ctx.lineTo(left + w - r, top);
+                ctx.quadraticCurveTo(left + w, top, left + w, top + r);
+                ctx.lineTo(left + w, top + h - r);
+                ctx.quadraticCurveTo(left + w, top + h, left + w - r, top + h);
+                ctx.lineTo(left + r, top + h);
+                ctx.quadraticCurveTo(left, top + h, left, top + h - r);
+                ctx.lineTo(left, top + r);
+                ctx.quadraticCurveTo(left, top, left + r, top);
+                ctx.closePath();
+
+                ctx.globalAlpha = dim ? 0.35 : 1;
+                ctx.fillStyle = n.isNew ? "rgba(16,185,129,0.16)" : "rgba(59,130,246,0.14)";
+                ctx.fill();
+                ctx.lineWidth = (isPicked ? 1.6 : 1) / scale;
+                ctx.strokeStyle = n.isNew
+                  ? "rgba(52,211,153,0.85)"
+                  : isPicked
+                    ? "rgba(96,165,250,0.95)"
+                    : "rgba(100,116,139,0.7)";
+                ctx.stroke();
+
+                // Label: Chinese name on top, id underneath in smaller mono.
+                ctx.textAlign = "center";
+                ctx.font = `600 ${10 / scale}px ui-sans-serif, system-ui, sans-serif`;
+                ctx.fillStyle = n.isNew ? "#a7f3d0" : "#e2e8f0";
+                ctx.fillText(n.label.slice(0, 9), x, y - 1 / scale);
+                ctx.font = `${7.5 / scale}px ui-monospace, monospace`;
+                ctx.fillStyle = "rgba(148,163,184,0.8)";
+                ctx.fillText(n.rawId.slice(0, 13), x, y + 9 / scale);
+                ctx.globalAlpha = 1;
+              }}
+              linkColor={(l: FGNodeAny) =>
+                picked
+                  ? l.source?.id === picked || l.target?.id === picked
+                    ? "rgba(96,165,250,0.95)"
+                    : "rgba(148,163,184,0.12)"
+                  : l.isNew
+                    ? "rgba(52,211,153,0.7)"
+                    : "rgba(148,163,184,0.45)"
+              }
+              linkWidth={(l: FGNodeAny) =>
+                picked && (l.source?.id === picked || l.target?.id === picked) ? 2 : 1.2
+              }
+              linkDirectionalArrowLength={5}
+              linkDirectionalArrowRelPos={0.88}
+              linkCurvature={(l: FGNodeAny) =>
+                // Curve sibling edges apart so parallel relations between
+                // the same two classes stay readable.
+                l.source?.id === l.target?.id ? 0.3 : 0.12
+              }
+              cooldownTicks={160}
+              d3VelocityDecay={0.35}
+              d3AlphaDecay={0.03}
+              // Settle once and stay settled. Configuring forces here and
+              // reheating was self-defeating: every stop re-armed the
+              // simulation, so the graph drifted forever.
+              // Give the simulation a beat past cooldown before fitting:
+              // zooming on the exact stop frame captures half-settled
+              // coordinates and leaves the graph shoved into a corner.
+              onEngineStop={() => {
+                setTimeout(() => {
+                  try { fgRef.current?.zoomToFit?.(500, 90); } catch { /* ignore */ }
+                }, 250);
+              }}
+              onNodeClick={(n: FGNodeAny) => setPicked((prev) => (prev === n.id ? null : n.id))}
+              onBackgroundClick={() => setPicked(null)}
+              linkLabel={(l: FGNodeAny) => l.label}
+            />
+          </Suspense>
+        )}
+      </div>
+
+      {/* Detail panel — the Ontodia half of the idiom. */}
+      {picked && focus ? (
+        <div className="rounded border border-brand-600/40 bg-bg-elevated/60 p-2">
+          <div className="mb-1 flex items-baseline justify-between gap-2">
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <span className="truncate text-[11px] font-semibold text-fg-default">
+                {byId.get(picked)?.label || picked}
+              </span>
+              <span className="font-mono text-[10px] text-fg-fainter">{picked}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPicked(null)}
+              className="shrink-0 text-[10px] text-fg-fainter hover:text-fg-default"
+            >
+              ✕
+            </button>
+          </div>
+          {byId.get(picked)?.comment && (
+            <div className="mb-1.5 text-[10px] leading-snug text-fg-faint">
+              {byId.get(picked)!.comment}
+            </div>
+          )}
+          {focus.out.length === 0 && focus.inc.length === 0 ? (
+            <div className="text-[10px] text-fg-fainter">{t("ontology.noRelations")}</div>
+          ) : (
+            <div className="space-y-0.5">
+              {focus.out.map((o, i) => (
+                <div key={`out-${i}`} className="flex items-baseline gap-1 text-[10px]">
+                  <span className="w-3 text-fg-fainter">→</span>
+                  <span className={o.isNew ? "text-emerald-300" : "text-fg-muted"}>{o.label}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPicked(o.to)}
+                    className="text-fg-faint hover:text-brand-400 hover:underline"
+                  >
+                    {byId.get(o.to)?.label || o.to}
+                  </button>
+                  {o.chars?.map((c) => (
+                    <span key={c} className="rounded bg-bg-raised px-1 text-[9px] text-fg-fainter">
+                      {t(`ontology.char.${c}`)}
+                    </span>
+                  ))}
+                </div>
+              ))}
+              {focus.inc.map((o, i) => (
+                <div key={`inc-${i}`} className="flex items-baseline gap-1 text-[10px]">
+                  <span className="w-3 text-fg-fainter">←</span>
+                  <button
+                    type="button"
+                    onClick={() => setPicked(o.from)}
+                    className="text-fg-faint hover:text-brand-400 hover:underline"
+                  >
+                    {byId.get(o.from)?.label || o.from}
+                  </button>
+                  <span className={o.isNew ? "text-emerald-300" : "text-fg-muted"}>{o.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="text-center text-[10px] text-fg-fainter">{t("ontology.treeHint")}</div>
+      )}
+    </div>
+  );
+}
+
+function OntologyGraphView({ graph }: { graph: OntologyGraphPayload }) {
+  const t = usePluginT("wiki");
+  // Only classes the schema actually declares get a hue; anything else is
+  // genuinely untyped (or was typed against an older schema) and stays grey.
+  const knownClasses = useMemo(
+    () => new Set(graph.schema.classes.map((c) => c.id)),
+    [graph.schema.classes],
+  );
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const fgRef = useRef<any>(null);
+  const fittedRef = useRef(false);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [hover, setHover] = useState<string | null>(null);
+  // Empty set means "no filter": every class is shown. Persisting the
+  // selection would surprise — the panel is opened to look at everything.
+  const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
+
+  const data = useMemo(() => {
+    const deg: Record<string, number> = {};
+    for (const e of graph.edges) {
+      deg[e.from] = (deg[e.from] ?? 0) + 1;
+      deg[e.to] = (deg[e.to] ?? 0) + 1;
+    }
+    const known = new Set(graph.nodes.map((n) => n.path));
+    return {
+      nodes: graph.nodes.map((n) => ({
+        id: n.path,
+        path: n.path,
+        title: n.title,
+        type: n.type,
+        deg: deg[n.path] ?? 0,
+      })),
+      // Edges pointing at pages that were deleted would otherwise render
+      // as floating nodes with no label.
+      links: graph.edges
+        .filter((e) => known.has(e.from) && known.has(e.to))
+        .map((e) => ({ source: e.from, target: e.to, relation: e.relation, known: e.known })),
+    };
+  }, [graph]);
+
+  // Filtering drops nodes and any edge touching them: a node hidden by the
+  // filter must not leave a dangling edge behind, or the layout would drift
+  // toward invisible points.
+  const visible = useMemo(() => {
+    if (hiddenTypes.size === 0) return data;
+    const keep = (t: string | undefined): boolean => !hiddenTypes.has(t ?? "");
+    const nodes = data.nodes.filter((n) => keep(n.type));
+    const ids = new Set(nodes.map((n) => n.id));
+    return {
+      nodes,
+      links: data.links.filter(
+        (l: { source: string; target: string }) => ids.has(l.source) && ids.has(l.target),
+      ),
+    };
+  }, [data, hiddenTypes]);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const fg = fgRef.current;
+    if (!fg || data.nodes.length === 0) return;
+    try {
+      fg.d3Force("charge")?.strength(-180);
+      fg.d3Force("link")?.distance(60);
+      fg.d3ReheatSimulation?.();
+    } catch { /* ref not ready */ }
+    const timer = setTimeout(() => {
+      if (fittedRef.current) return;
+      fittedRef.current = true;
+      try { fgRef.current?.zoomToFit?.(400, 50); } catch { /* ignore */ }
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [data]);
+
+  if (data.nodes.length === 0) {
+    return (
+      <div className="flex h-40 flex-col items-center justify-center text-fg-fainter">
+        <Share2 size={24} className="mb-1.5 opacity-30" />
+        <span className="text-[11px]">{t("ontology.graphEmpty")}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div ref={wrapRef} className="relative h-[320px] overflow-hidden rounded border border-border-subtle bg-bg-base/40">
+        <Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center text-[11px] text-fg-fainter">
+              {t("graph.loading")}
+            </div>
+          }
+        >
+          <ForceGraph2D
+            ref={fgRef}
+            width={size.w || undefined}
+            height={size.h || undefined}
+            graphData={visible}
+            backgroundColor="rgba(0,0,0,0)"
+            nodeRelSize={3}
+            nodeVal={() => 1}
+            nodeColor={(n: FGNodeAny) => typeColor(n.type, knownClasses)}
+            nodeLabel={(n: FGNodeAny) => `${n.title}${n.type ? ` · ${n.type}` : ""}`}
+            linkColor={(l: FGNodeAny) => (l.known ? "rgba(148,163,184,0.35)" : "rgba(251,113,133,0.5)")}
+            linkWidth={1}
+            linkLabel={(l: FGNodeAny) => l.relation}
+            linkDirectionalArrowLength={3}
+            linkDirectionalArrowRelPos={0.92}
+            cooldownTicks={120}
+            d3VelocityDecay={0.3}
+            onNodeHover={(n: FGNodeAny) => setHover(n ? n.path : null)}
+            onEngineStop={() => {
+              if (fittedRef.current) return;
+              fittedRef.current = true;
+              try { fgRef.current?.zoomToFit?.(400, 50); } catch { /* ignore */ }
+            }}
+            nodeCanvasObject={(n: FGNodeAny, ctx: CanvasRenderingContext2D, scale: number) => {
+              const x = n.x ?? 0, y = n.y ?? 0;
+              // Screen-constant radius so zoomToFit doesn't balloon small graphs.
+              const r = (2.5 + Math.min(n.deg, 12) * 0.35) / scale;
+              ctx.fillStyle = typeColor(n.type, knownClasses);
+              ctx.beginPath();
+              ctx.arc(x, y, r, 0, 2 * Math.PI);
+              ctx.fill();
+              // Outline untyped nodes: they are the ones the schema does not
+              // describe yet, which is the whole point of this view.
+              if (!n.type) {
+                ctx.strokeStyle = "rgba(251,191,36,0.9)";
+                ctx.lineWidth = 1 / scale;
+                ctx.stroke();
+              }
+              if (hover === n.path || scale > 1.2) {
+                ctx.font = `${10 / scale}px ui-sans-serif, system-ui, sans-serif`;
+                ctx.fillStyle = "rgba(203,213,225,0.95)";
+                ctx.textAlign = "center";
+                ctx.fillText(n.title.slice(0, 18), x, y + r + 9 / scale);
+              }
+            }}
+          />
+        </Suspense>
+      </div>
+
+      {/* legend — each chip toggles its class, so the graph can be
+          narrowed to one kind without a separate filter panel. */}
+      <div className="flex flex-wrap gap-x-2 gap-y-1 text-[10px] text-fg-faint">
+        {[...new Set(graph.nodes.map((n) => n.type).filter(Boolean))].map((type) => {
+          const off = hiddenTypes.has(type as string);
+          return (
+            <button
+              key={type}
+              type="button"
+              onClick={() => {
+                setHiddenTypes((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(type as string)) next.delete(type as string);
+                  else next.add(type as string);
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-bg-hover ${
+                off ? "opacity-35" : ""
+              }`}
+              title={off ? `Show ${type}` : `Hide ${type}`}
+            >
+              <span
+                className="inline-block h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: typeColor(type, knownClasses) }}
+              />
+              <span className={off ? "line-through" : ""}>{type}</span>
+            </button>
+          );
+        })}
+        {hiddenTypes.size > 0 && (
+          <button
+            type="button"
+            onClick={() => setHiddenTypes(new Set())}
+            className="rounded px-1 py-0.5 text-fg-fainter hover:bg-bg-hover hover:text-fg-muted"
+          >
+            {t("graph.showAll")}
+          </button>
+        )}
+        {graph.stats.untyped > 0 && (
+          <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full ring-1 ring-amber-400"
+              style={{ backgroundColor: UNTYPED_COLOR }}
+            />
+            {t("ontology.untypedLegend", { n: graph.stats.untyped })}
+          </span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
@@ -1229,21 +2721,20 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
 
 // ─── graph view (react-force-graph-2d, lazy-loaded) ─────────────
 
-interface GraphNode { path: string; section: string; title: string }
+interface GraphNode { path: string; section: string; title: string; type?: string }
 interface GraphEdge { from: string; to: string }
 
-const SECTION_COLOR: Record<string, string> = {
-  "journal/daily": "#60a5fa",
-  "journal/weekly": "#3b82f6",
-  "journal/monthly": "#2563eb",
-  "journal/yearly": "#1d4ed8",
-  topics: "#f59e0b",
-  entities: "#10b981",
-  concepts: "#a78bfa",
-  sources: "#9ca3af",
-};
-function nodeColor(section: string): string {
-  return SECTION_COLOR[section] ?? "#9ca3af";
+// Colours follow the ontology type, matching every other view. The section
+// table this replaced keyed on entities/concepts/topics, which no longer
+// exist as directories, so most nodes had been falling back to grey.
+const JOURNAL_COLOR = "#64748b";
+const SOURCE_COLOR = "#94a3b8";
+
+function nodeColor(node: { section: string; type?: string }): string {
+  if (node.type) return classColor(node.type);
+  if (node.section.startsWith("journal/")) return JOURNAL_COLOR;
+  if (node.section === "sources") return SOURCE_COLOR;
+  return UNTYPED_COLOR;
 }
 
 type FGNode = GraphNode & { id: string; deg: number };
@@ -1271,7 +2762,35 @@ function WikiGraphView({
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   // Clicked node awaiting confirmation (don't navigate on a stray click;
   // show a small card with an Open button first).
-  const [picked, setPicked] = useState<{ path: string; title: string; section: string; sx: number; sy: number } | null>(null);
+  const [picked, setPicked] = useState<{
+    path: string;
+    title: string;
+    section: string;
+    type?: string;
+    sx: number;
+    sy: number;
+  } | null>(null);
+  // Class filter for this view. Empty = show everything.
+  const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
+
+  // Filtering removes nodes AND every edge touching them, so the layout
+  // never settles around points that are not drawn.
+  const visible = useMemo(() => {
+    if (hiddenTypes.size === 0) return data;
+    const keyOf = (n: FGNode): string => n.type ?? (n.section.startsWith("journal/") ? "journal" : n.section);
+    const nodes = data.nodes.filter((n) => !hiddenTypes.has(keyOf(n)));
+    const ids = new Set(nodes.map((n) => n.id));
+    return {
+      nodes,
+      links: data.links.filter(
+        (l: { source: string | FGNode; target: string | FGNode }) => {
+          const src = typeof l.source === "string" ? l.source : l.source.id;
+          const dst = typeof l.target === "string" ? l.target : l.target.id;
+          return ids.has(src) && ids.has(dst);
+        },
+      ),
+    };
+  }, [data, hiddenTypes]);
 
   // Adjacency: focus id -> set of neighbour ids (incl. itself). Used to
   // highlight a picked node + its neighbours + their links, dimming the
@@ -1362,7 +2881,7 @@ function WikiGraphView({
             ref={fgRef}
             width={size.w || undefined}
             height={size.h || undefined}
-            graphData={data}
+            graphData={visible}
             backgroundColor="rgba(0,0,0,0)"
             nodeRelSize={NODE_R}
             // Keep areas modest: radius grows slowly with degree so a
@@ -1393,7 +2912,14 @@ function WikiGraphView({
                 const p = fgRef.current?.graph2ScreenCoords?.(nn.x ?? 0, nn.y ?? 0);
                 if (p) { sx = p.x; sy = p.y; }
               } catch { /* fall back to centre */ }
-              setPicked({ path: nn.path, title: nn.title, section: nn.section, sx, sy });
+              setPicked({
+                path: nn.path,
+                title: nn.title,
+                section: nn.section,
+                ...(nn.type ? { type: nn.type } : {}),
+                sx,
+                sy,
+              });
             }}
             onBackgroundClick={() => setPicked(null)}
             onEngineStop={() => {
@@ -1426,7 +2952,7 @@ function WikiGraphView({
               // node circle — dim nodes outside the focused neighbourhood.
               ctx.beginPath();
               ctx.arc(x, y, r, 0, 2 * Math.PI);
-              ctx.fillStyle = nodeColor(nn.section);
+              ctx.fillStyle = nodeColor(nn);
               ctx.globalAlpha = inFocus ? (isPicked ? 1 : 0.92) : 0.12;
               ctx.fill();
               ctx.globalAlpha = 1;
@@ -1462,13 +2988,22 @@ function WikiGraphView({
           <div className="mb-0.5 flex items-center gap-1.5">
             <span
               className="inline-block h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: nodeColor(picked.section) }}
+              style={{ backgroundColor: nodeColor(picked) }}
             />
             <span className="truncate text-xs uppercase tracking-wide text-fg-fainter">
-              {SECTION_LABEL_KEY[picked.section] ? t(SECTION_LABEL_KEY[picked.section]) : SECTION_LABEL[picked.section] ?? picked.section}
+              {/* The type is what the reader came for; the section is an
+                  implementation detail (everything lives in pages/ now). */}
+              {picked.type
+                ? picked.type
+                : SECTION_LABEL_KEY[picked.section]
+                  ? t(SECTION_LABEL_KEY[picked.section])
+                  : SECTION_LABEL[picked.section] ?? picked.section}
             </span>
           </div>
           <div className="mb-2 line-clamp-2 text-[13px] font-medium text-fg-default">{picked.title}</div>
+          {picked.type && (
+            <div className="mb-2 font-mono text-[10px] text-fg-fainter">{picked.path}</div>
+          )}
           <div className="flex justify-end gap-2">
             <button
               onClick={() => setPicked(null)}
@@ -1490,15 +3025,43 @@ function WikiGraphView({
         </div>
       )}
 
-      {/* legend */}
+      {/* legend — each chip toggles its class, so the whole graph can be
+          narrowed to one kind without a separate filter panel. */}
       {data.nodes.length > 0 && (
-        <div className="pointer-events-none absolute bottom-2 left-2 flex flex-wrap gap-x-3 gap-y-1 rounded-md bg-bg-base/70 px-2 py-1 text-xs text-fg-muted backdrop-blur-sm">
-          {LEGEND.map((l) => (
-            <span key={l.section} className="flex items-center gap-1">
-              <span className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: l.color }} />
-              {SECTION_LABEL_KEY[l.section] ? t(SECTION_LABEL_KEY[l.section]) : l.label}
-            </span>
-          ))}
+        <div className="absolute bottom-2 left-2 flex flex-wrap gap-x-2 gap-y-1 rounded-md bg-bg-base/70 px-2 py-1 text-xs text-fg-muted backdrop-blur-sm">
+          {buildLegend(data.nodes).map((l) => {
+            const off = hiddenTypes.has(l.key);
+            return (
+              <button
+                key={l.key}
+                type="button"
+                onClick={() => {
+                  setHiddenTypes((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(l.key)) next.delete(l.key);
+                    else next.add(l.key);
+                    return next;
+                  });
+                }}
+                className={`flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-bg-hover ${
+                  off ? "opacity-35" : ""
+                }`}
+                title={off ? `Show ${l.label}` : `Hide ${l.label}`}
+              >
+                <span className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: l.color }} />
+                <span className={off ? "line-through" : ""}>{l.label}</span>
+              </button>
+            );
+          })}
+          {hiddenTypes.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setHiddenTypes(new Set())}
+              className="rounded px-1 py-0.5 text-fg-fainter hover:bg-bg-hover hover:text-fg-muted"
+            >
+              {t("graph.showAll")}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -1512,15 +3075,27 @@ function nodeRadius(deg: number): number {
   return NODE_R + Math.min(6, Math.sqrt(deg) * 2);
 }
 
-const LEGEND: Array<{ section: string; label: string; color: string }> = [
-  { section: "journal/daily", label: "Daily", color: SECTION_COLOR["journal/daily"]! },
-  { section: "journal/weekly", label: "Weekly", color: SECTION_COLOR["journal/weekly"]! },
-  { section: "journal/monthly", label: "Monthly", color: SECTION_COLOR["journal/monthly"]! },
-  { section: "topics", label: "Topics", color: SECTION_COLOR["topics"]! },
-  { section: "entities", label: "Entities", color: SECTION_COLOR["entities"]! },
-  { section: "concepts", label: "Concepts", color: SECTION_COLOR["concepts"]! },
-  { section: "sources", label: "Sources", color: SECTION_COLOR["sources"]! },
-];
+// The legend now lists the classes actually present in the graph, built from
+// the data rather than a fixed section list that no longer exists.
+function buildLegend(nodes: Array<{ section: string; type?: string }>): Array<{
+  key: string;
+  label: string;
+  color: string;
+}> {
+  const out: Array<{ key: string; label: string; color: string }> = [];
+  const seen = new Set<string>();
+  for (const n of nodes) {
+    const key = n.type ?? (n.section.startsWith("journal/") ? "journal" : n.section);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      label: n.type ?? (key === "journal" ? "Journal" : key === "sources" ? "Sources" : key),
+      color: nodeColor(n),
+    });
+  }
+  return out.sort((a, b) => a.label.localeCompare(b.label));
+}
 
 // ─── composer button: record wiki ───────────────────────────────
 

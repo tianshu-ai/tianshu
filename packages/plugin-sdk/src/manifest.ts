@@ -668,8 +668,19 @@ export interface SystemPromptFragmentContribution {
    * from the plugin's displayName so the agent can tell where
    * the rule came from. Keep it tight — one or two sentences
    * unless you really need more.
+   *
+   * Ignored when `dynamic` is set.
    */
-  text: string;
+  text?: string;
+  /**
+   * Name of a renderer the plugin registered on its server entry
+   * (`exports.systemPromptRenderers`). Use this when the fragment must
+   * reflect current data — a wiki index, a live service list — rather
+   * than a sentence fixed at build time. The renderer runs per turn,
+   * so it must be fast and must never throw (an error degrades to an
+   * empty fragment, it does not break the turn).
+   */
+  dynamic?: string;
 }
 
 export interface AgentSeedContribution {

@@ -67,6 +67,7 @@
   },
   "devDependencies": {
     "@types/compression": "^1.8.1",
+    "@types/dagre": "^0.7.54",
     "concurrently": "^10.0.3",
     "silk-wasm": "^3.7.1",
     "typescript": "^7.0.2"
@@ -78,9 +79,11 @@
     "@earendil-works/pi-ai": "^1.0.2",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@tianshu-ai/plugin-sdk": "*",
+    "@xyflow/react": "^13.0.3",
     "better-sqlite3": "^13.0.3",
     "compression": "^1.8.2",
     "cors": "^2.8.5",
+    "dagre": "^0.8.5",
     "dotenv": "^17.4.2",
     "express": "^5.1.0",
     "fast-glob": "^3.3.3",
@@ -89,6 +92,7 @@
     "mysql2": "^3.14.0",
     "neo4j-driver": "^6.3.2",
     "pino": "^10.4.0",
+    "react-d3-tree": "^3.6.7",
     "react-file-icon": "^1.6.0",
     "sharp": "^0.35.1",
     "sqlite-vec": "^0.1.9",

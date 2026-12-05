@@ -749,8 +749,16 @@ function parseSystemPromptFragment(
     return null;
   }
   const id = expectString(raw, "id", acc, ctx);
+  if (id == null) return null;
+  // A fragment is either fixed text or the name of a renderer the plugin
+  // registers on its server entry. Dynamic fragments run per turn so the
+  // prompt can reflect current data (a wiki index, live services) instead
+  // of whatever was true at build time.
+  const dynamic =
+    typeof raw.dynamic === "string" && raw.dynamic.trim() ? raw.dynamic.trim() : undefined;
+  if (dynamic) return { id, dynamic };
   const text = expectString(raw, "text", acc, ctx);
-  if (id == null || text == null) return null;
+  if (text == null) return null;
   return { id, text };
 }
 
