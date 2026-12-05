@@ -854,6 +854,140 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
  * Lint the vault. Read-only: it reports problems and the record worker
  * decides what to fix at the end of its run.
  */
+/**
+ * Findings for one vault, as plain data.
+ *
+ * One implementation serves both callers — the `wiki_lint` tool the record
+ * worker uses mid-run, and the `lint` HTTP route the panel uses — so a page
+ * reported as clean in one place cannot be reported as broken in the other.
+ * The two used to be separate copies of the same rules; they drifted.
+ */
+interface PageFinding {
+  kind: "empty" | "placeholder" | "untyped" | "dangling-link" | "duplicate-title" | "orphan";
+  path: string;
+  title: string;
+  detail: string;
+  severity: "error" | "warn";
+}
+
+function lintVault(home: string): { pages: number; findings: PageFinding[] } {
+  const pages = listPages(home);
+  const known = new Set(pages.map((p) => p.path));
+  const referenced = new Set<string>();
+  const byTitle = new Map<string, string[]>();
+  const findings: PageFinding[] = [];
+
+  for (const p of pages) {
+    const file = resolvePage(home, p.section, p.slug);
+    let raw = "";
+    if (file) {
+      try {
+        raw = fs.readFileSync(file, "utf8");
+      } catch { /* unreadable */ }
+    }
+    // Body only: frontmatter never counts as content.
+    const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+    const body = (fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1) : raw)
+      .replace(/\[\[([^\]|]+)(\|[^\]]*)?\]\]/g, "$1")
+      .trim();
+
+    if (body.length < 20) {
+      findings.push({
+        kind: "empty",
+        path: p.path,
+        title: p.title,
+        detail: `body is ${body.length} char(s); delete it`,
+        severity: "error",
+      });
+    }
+    if (
+      /^(placeholder|dummy|test|tmp|todo|delete-me|xxx?|temp)$/i.test(p.slug) ||
+      /废弃|占位|delete.?me|本页可忽略/i.test(body)
+    ) {
+      findings.push({
+        kind: "placeholder",
+        path: p.path,
+        title: p.title,
+        detail: "looks like a throwaway; delete it",
+        severity: "error",
+      });
+    }
+    const type = (raw.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m) ?? [])[1];
+    if (!type) {
+      findings.push({
+        kind: "untyped",
+        path: p.path,
+        title: p.title,
+        detail: "assign an ontology class in `type`",
+        severity: "warn",
+      });
+    }
+    const key = p.title.trim().toLowerCase();
+    byTitle.set(key, [...(byTitle.get(key) ?? []), p.path]);
+
+    for (const target of extractLinks(raw)) {
+      referenced.add(target);
+      if (!known.has(target)) {
+        findings.push({
+          kind: "dangling-link",
+          path: p.path,
+          title: p.title,
+          detail: `links to ${target}, which does not exist`,
+          severity: "warn",
+        });
+      }
+    }
+  }
+
+  for (const [title, paths] of byTitle) {
+    if (paths.length > 1) {
+      findings.push({
+        kind: "duplicate-title",
+        path: paths.join(", "),
+        title,
+        detail: `${paths.length} pages share this title; merge them`,
+        severity: "warn",
+      });
+    }
+  }
+
+  // Orphans are informational: a page nothing links to is legitimate, and
+  // inventing a link to satisfy this would make the graph worse.
+  for (const p of pages) {
+    if (!referenced.has(p.path)) {
+      findings.push({
+        kind: "orphan",
+        path: p.path,
+        title: p.title,
+        detail: "no other page links here",
+        severity: "warn",
+      });
+    }
+  }
+
+  return { pages: pages.length, findings };
+}
+
+/** One line per finding, in the shape the record worker reads. */
+function formatFindings(f: PageFinding[]): string[] {
+  return f.map((x) => {
+    switch (x.kind) {
+      case "empty":
+        return `EMPTY ${x.path} — ${x.detail}`;
+      case "placeholder":
+        return `PLACEHOLDER ${x.path} — ${x.detail}`;
+      case "untyped":
+        return `UNTYPED ${x.path} — ${x.detail}`;
+      case "dangling-link":
+        return `DANGLING ${x.path} — ${x.detail}`;
+      case "duplicate-title":
+        return `DUPLICATE "${x.title}" — ${x.path}; ${x.detail}`;
+      case "orphan":
+        return `ORPHANS — informational, do not force links: ${x.path}`;
+    }
+  });
+}
+
 function buildLintTool(): AgentTool {
   return {
     schema: {
@@ -866,74 +1000,17 @@ function buildLintTool(): AgentTool {
       parameters: Type.Object({}),
     },
     execute: (_raw, ctx: AgentToolContext): ToolResult => {
-      const home = ctx.userHomeDir;
-      const pages = listPages(home);
-      const known = new Set(pages.map((p) => p.path));
-      const referenced = new Set<string>();
-      const byTitle = new Map<string, string[]>();
-      const problems: string[] = [];
-
-      for (const p of pages) {
-        const file = resolvePage(home, p.section, p.slug);
-        let raw = "";
-        if (file) {
-          try {
-            raw = fs.readFileSync(file, "utf8");
-          } catch { /* unreadable */ }
-        }
-        // Body only: frontmatter never counts as content.
-        const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
-        const body = (fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1) : raw)
-          .replace(/\[\[([^\]|]+)(\|[^\]]*)?\]\]/g, "$1")
-          .trim();
-
-        if (body.length < 20) {
-          problems.push(`EMPTY ${p.path} — body is ${body.length} char(s); delete it`);
-        }
-        if (
-          /^(placeholder|dummy|test|tmp|todo|delete-me|xxx?|temp)$/i.test(p.slug) ||
-          /废弃|占位|delete.?me|本页可忽略/i.test(body)
-        ) {
-          problems.push(`PLACEHOLDER ${p.path} — looks like a throwaway; delete it`);
-        }
-        const type = (raw.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m) ?? [])[1];
-        if (!type) {
-          problems.push(`UNTYPED ${p.path} — assign an ontology class in \`type\``);
-        }
-        const key = p.title.trim().toLowerCase();
-        byTitle.set(key, [...(byTitle.get(key) ?? []), p.path]);
-
-        for (const target of extractLinks(raw)) {
-          referenced.add(target);
-          if (!known.has(target)) {
-            problems.push(`DANGLING ${p.path} — links to ${target}, which does not exist`);
-          }
-        }
+      const { pages, findings } = lintVault(ctx.userHomeDir);
+      if (findings.length === 0) {
+        return { ok: true, text: `wiki_lint: ${pages} pages, no problems found.` };
       }
-
-      for (const [title, paths] of byTitle) {
-        if (paths.length > 1) {
-          problems.push(`DUPLICATE "${title}" — ${paths.join(" | ")}; merge them`);
-        }
-      }
-
-      const orphans = pages.filter((p) => !referenced.has(p.path));
-      if (orphans.length) {
-        problems.push(
-          `ORPHANS (${orphans.length}) — informational, do not force links: ` +
-            orphans.slice(0, 10).map((p) => p.path).join(", ") +
-            (orphans.length > 10 ? ", …" : ""),
-        );
-      }
-
-      if (problems.length === 0) {
-        return { ok: true, text: `wiki_lint: ${pages.length} pages, no problems found.` };
-      }
+      const errors = findings.filter((f) => f.severity === "error").length;
+      const warns = findings.length - errors;
       return {
         ok: true,
         text:
-          `wiki_lint: ${pages.length} pages, ${problems.length} finding(s):\n` +
-          problems.join("\n"),
+          `wiki_lint: ${pages} pages, ${findings.length} finding(s) — ${errors} error, ${warns} warn:\n` +
+          formatFindings(findings).join("\n"),
       };
     },
   };
@@ -1437,12 +1514,35 @@ function ontologyRefinePrompt(cfg: EmbeddingConfig | undefined): string {
     "",
     "## Rules",
     "",
+    "SCALE",
     "- Add, don't rewrite. A schema change reinterprets every existing page.",
     "- Keep it small: this batch should add roughly 3-8 classes and 2-6 properties. An ontology with 200 classes is worse than one with 15 the agent actually uses.",
     "- Every class needs `rdfs:label` and a one-line `rdfs:comment`.",
     "- Every property needs `rdfs:domain` and `rdfs:range`.",
     "- Do not invent relationships you did not see in the pages.",
-    "- Reply in English for the rationale; the ttl comments stay in English.",
+    "",
+    "STRUCTURE — a class without a position is a defect, not a feature.",
+    "- Every new class MUST declare `rdfs:subClassOf` pointing at an existing class. A new class that is genuinely a second root is rare; justify it in the rationale or attach it.",
+    "  Observed failure: a proposal added Service, Model, Topic and Requirement as top-level classes next to Artifact and Concept, which broke the existing tree and left the Hierarchy view with nothing to draw.",
+    "- Before adding a class, run this test — all three must hold:",
+    "    1. No existing class covers the instances (check the subclass list, not just the name).",
+    "    2. The new class is a SIBLING of existing ones, not their parent or synonym.",
+    "    3. At least three existing pages are instances of it. A class for one page is a page, not a class.",
+    "- Prefer making the new class a subclass of the closest existing one over placing it at the root. Service is an Artifact; Model is a Technology; Requirement and Topic are Concepts.",
+    "- Never add a class whose definition overlaps an existing one. If two names describe the same instances, keep the existing one and say so in the rationale.",
+    "",
+    "DOMAIN AND RANGE — narrow beats broad.",
+    "- Declare only the combinations you actually observed. Do not pre-cover every plausible class: a range listing nine classes accepts almost anything and therefore checks nothing.",
+    "  Observed failure: mentions was given a nine-class range covering half the ontology, so the write-time validator would never reject a wrong edge.",
+    "- Write the plain form `rdfs:range :A, :B`. Use an `owl:unionOf` blank node only when the class list is long enough that the plain form is unreadable — both parse the same, but the plain form survives more tooling.",
+    "- If a property would need a range of more than four classes, the property is probably two properties. Split it.",
+    "",
+    "PRESERVE",
+    "- Keep every existing `rdfs:subClassOf`. Removing one flattens the tree for every page already typed under it.",
+    "- Keep every existing property that any page uses. A property nothing uses may be dropped, and the rationale should say which.",
+    "- Preserve `@prefix` lines and bump `owl:versionInfo` by one patch.",
+    "",
+    "Reply in English for the rationale; the ttl comments stay in English.",
   ].join("\n");
 }
 
@@ -1700,9 +1800,55 @@ function buildOntologyProposeTool(): AgentTool {
         };
       }
 
-      const name = writeProposal(toolCtx.userHomeDir, ttl);
-      const added = [...next.classes.keys()].filter((c) => !current.classes.has(c));
+      // Structural checks. A proposal that parses is not a proposal that
+      // is usable: a flat set of classes draws no hierarchy, and a range
+      // wide enough to accept everything validates nothing. Rejecting here
+      // with a concrete reason is the only way the worker learns the rule —
+      // the prompt alone produced exactly these two defects.
+      const problems: string[] = [];
+      const addedClasses = [...next.classes.keys()].filter((c) => !current.classes.has(c));
       const addedProps = [...next.properties.keys()].filter((k) => !current.properties.has(k));
+
+      for (const id of addedClasses) {
+        const cls = next.classes.get(id)!;
+        if ((cls.subClassOf ?? []).length === 0) {
+          const known = [...current.classes.keys()].sort().join(", ");
+          problems.push(
+            `class "${id}" is a new root. Attach it with rdfs:subClassOf to the closest existing class (or justify in the rationale if it really is a second root). Existing: ${known}`,
+          );
+        }
+      }
+
+      for (const [id, prop] of next.properties) {
+        if (prop.kind !== "object") continue;
+        // Only checks properties this proposal touches: an old wide range
+        // is not something to fail a new proposal over.
+        if (!addedClasses.length && !addedProps.includes(id)) continue;
+        if ((prop.domain ?? []).length === 0) {
+          problems.push(`relation "${id}" has no rdfs:domain`);
+        }
+        if ((prop.range ?? []).length === 0) {
+          problems.push(`relation "${id}" has no rdfs:range`);
+        }
+        if ((prop.range ?? []).length > 4) {
+          problems.push(
+            `relation "${id}" has a ${(prop.range ?? []).length}-class range (${(prop.range ?? []).join(", ")}). A range that broad accepts almost any edge; declare only the combinations the pages actually show, or split the property.`,
+          );
+        }
+      }
+
+      if (problems.length) {
+        return {
+          ok: false,
+          text:
+            "Proposal rejected — fix these and call ontology_propose again:\n  " +
+            problems.join("\n  ") +
+            "\n(Nothing was saved.)",
+        };
+      }
+
+      const name = writeProposal(toolCtx.userHomeDir, ttl);
+      const added = addedClasses;
       return {
         ok: true,
         text: [
@@ -2280,121 +2426,18 @@ function buildRoutes(
    * (a test write, a placeholder), and silently deleting their output would
    * be worse than surfacing it.
    */
+  // Same rules as the `wiki_lint` tool: one implementation, so a vault that
+  // reads clean to the worker cannot read broken to the panel.
   const lint: PluginRouteHandler = async (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
-    const home = ctx.userHomeDir(userId);
+    const { pages, findings } = lintVault(ctx.userHomeDir(userId));
 
-    type Issue = {
-      kind:
-        | "empty"
-        | "placeholder"
-        | "untyped"
-        | "dangling-link"
-        | "duplicate-title"
-        | "orphan";
-      path: string;
-      title: string;
-      detail: string;
-      severity: "error" | "warn";
-    };
-    const issues: Issue[] = [];
+    const count = (k: PageFinding["kind"]) => findings.filter((f) => f.kind === k).length;
 
-    const pages = listPages(home);
-    const known = new Set(pages.map((p) => p.path));
-    const byTitle = new Map<string, string[]>();
-    const referenced = new Set<string>();
-
-    for (const p of pages) {
-      const file = resolvePage(home, p.section, p.slug);
-      let raw = "";
-      if (file) {
-        try {
-          raw = fs.readFileSync(file, "utf8");
-        } catch { /* unreadable */ }
-      }
-      // Strip frontmatter to measure the body only.
-      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
-      const body = (fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1) : raw)
-        .replace(/\[\[([^\]|]+)(\|[^\]]*)?\]\]/g, "$1")
-        .trim();
-
-      if (body.length < 20) {
-        issues.push({
-          kind: "empty",
-          path: p.path,
-          title: p.title,
-          detail: `body has ${body.length} character(s)`,
-          severity: "error",
-        });
-      }
-      if (/^(placeholder|dummy|test|tmp|todo|delete-me|xxx?|temp)$/i.test(p.slug) ||
-          /废弃|占位|delete.?me|placeholder|本页可忽略/i.test(body)) {
-        issues.push({
-          kind: "placeholder",
-          path: p.path,
-          title: p.title,
-          detail: "slug or body marks the page as a throwaway",
-          severity: "error",
-        });
-      }
-      const type = (raw.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m) ?? [])[1];
-      if (!type) {
-        issues.push({
-          kind: "untyped",
-          path: p.path,
-          title: p.title,
-          detail: "no ontology type — will render grey and unsearchable by class",
-          severity: "warn",
-        });
-      }
-      const key = p.title.trim().toLowerCase();
-      byTitle.set(key, [...(byTitle.get(key) ?? []), p.path]);
-
-      for (const target of extractLinks(raw)) {
-        referenced.add(target);
-        if (!known.has(target)) {
-          issues.push({
-            kind: "dangling-link",
-            path: p.path,
-            title: p.title,
-            detail: `links to ${target}, which does not exist`,
-            severity: "warn",
-          });
-        }
-      }
-    }
-
-    for (const [title, paths] of byTitle) {
-      if (paths.length > 1) {
-        issues.push({
-          kind: "duplicate-title",
-          path: paths.join(", "),
-          title,
-          detail: `${paths.length} pages share this title`,
-          severity: "warn",
-        });
-      }
-    }
-
-    // Orphans are informational: a page nothing links to is not wrong, it
-    // just will not surface by browsing.
-    for (const p of pages) {
-      if (!referenced.has(p.path)) {
-        issues.push({
-          kind: "orphan",
-          path: p.path,
-          title: p.title,
-          detail: "no other page links here",
-          severity: "warn",
-        });
-      }
-    }
-
-    const count = (k: Issue["kind"]) => issues.filter((i) => i.kind === k).length;
     res.json({
-      scanned: pages.length,
-      issues,
+      scanned: pages,
+      issues: findings,
       summary: {
         empty: count("empty"),
         placeholder: count("placeholder"),
