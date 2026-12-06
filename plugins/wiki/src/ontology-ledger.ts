@@ -292,6 +292,28 @@ export function applyTags(
   return { ...ledger, tags: next, updatedAt: new Date().toISOString() };
 }
 
+/**
+ * Build the tag tally from the journal itself.
+ *
+ * The journal is the index's output, and its tag list is the only claim
+ * this system makes about "what keeps coming up". Re-reading the raw
+ * conversation to rediscover that is both slower and less accurate: the
+ * index already decided what the day was about, and a second pass over the
+ * transcript would just reach different conclusions.
+ *
+ * Daily entries only. Weekly and monthly carry the same tags upward for
+ * reading, and counting them too would multiply every day three times.
+ */
+export function tallyFromJournals(
+  entries: Array<{ period: string; tags: string[] }>,
+): OntologyLedger {
+  let ledger: OntologyLedger = { ...EMPTY, kinds: {}, relations: {}, onceOnly: {}, domains: {}, tags: {} };
+  for (const e of entries) {
+    ledger = applyTags(ledger, e.period, e.tags);
+  }
+  return ledger;
+}
+
 /** Tags that recurred on enough distinct days to be structural. */
 export function eligibleTags(ledger: OntologyLedger, minDays = MIN_INSTANCES): TagTally[] {
   return Object.values(ledger.tags)

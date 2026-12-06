@@ -68,6 +68,8 @@ import {
   writeLedger,
   applyObservation,
   applyTags,
+  tallyFromJournals,
+  eligibleTags,
   renderLedger,
   eligibleKinds,
   MIN_INSTANCES,
@@ -1515,9 +1517,19 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
       // counting them again would multiply every day by three.
       if (level === "daily" && tags && tags.length > 0) {
         try {
-          writeLedger(ctx.userHomeDir, applyTags(readLedger(ctx.userHomeDir), period, tags));
-        } catch {
-          /* the entry is written; a tally miss must not fail it */
+          const before = readLedger(ctx.userHomeDir);
+          const next = applyTags(before, period, tags);
+          writeLedger(ctx.userHomeDir, next);
+          ctx.log.info(
+            `[wiki/tags] ${period}: ${tags.length} tag(s) recorded, ${Object.keys(next.tags).length} total`,
+          );
+        } catch (err) {
+          // Silent here is what made "tags exist in the file, ledger does
+          // not exist" impossible to diagnose: the entry is written either
+          // way, but the failure must be visible.
+          ctx.log.warn(
+            `[wiki/tags] ${period}: tally failed — ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
       }
       if (embeddingEnabled(cfg)) {
@@ -3009,6 +3021,44 @@ function buildRoutes(
   };
 
   /**
+   * Every daily journal entry's period and tags.
+   *
+   * Frontmatter only — the body is irrelevant to the tally, and skipping
+   * it keeps a 130-day scan to a directory read instead of 130 file reads.
+   */
+  const readJournalTags = (home: string): Array<{ period: string; tags: string[] }> => {
+    const dir = path.join(wikiRoot(home), "journal", "daily");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; tags: string[] }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      if (fmEnd < 0) continue;
+      const fm = raw.slice(0, fmEnd);
+      const period =
+        (fm.match(/^period:\s*(.+)$/m) ?? [])[1]?.trim().replace(/^"|"$/g, "") ??
+        name.slice(0, -3);
+      const block = fm.match(/^tags:\s*\n((?:\s+-\s*[^\n]+\n?)+)/m)?.[1] ?? "";
+      const tags = block
+        .split("\n")
+        .map((l) => l.replace(/^\s*-\s*/, "").trim().replace(/^"|"$/g, ""))
+        .filter(Boolean);
+      if (tags.length > 0) out.push({ period, tags });
+    }
+    return out.sort((a, b) => a.period.localeCompare(b.period));
+  };
+
+  /**
    * Slice the conversation timeline into fixed-size chunks.
    *
    * The schema pass used to be told to call wiki_next_day in a loop. Three
@@ -3176,118 +3226,54 @@ function buildRoutes(
           refineKey,
           `sources for this run: pages=${pages.length}, newKb=${pendingKb.length}, timelineFrom=${cursor.timelineMs ? new Date(cursor.timelineMs).toISOString() : "start"}`,
         );
-        // Read the history in the plugin, not in the model. The days go
-        // into the message; a worker that never calls a tool still gets
-        // them.
-        const chunks = timelineChunks(userId, cursor.timelineMs, 12, 60_000);
+        // Read what the index produced, not the raw conversation again.
+        //
+        // The daily journal is the index's own judgement about what a day
+        // was about, and its tags are the only claim this system makes
+        // about what keeps coming up. Re-reading the transcript would be
+        // slower and would reach different conclusions from the ones the
+        // vault already contains.
+        const journalDays = readJournalTags(home);
+        const tagLedger = tallyFromJournals(journalDays);
+        writeLedger(home, tagLedger);
+        const structural = eligibleTags(tagLedger);
         pushOntologyLog(
           refineKey,
-          chunks.length === 0
-            ? "timeline: nothing after the cursor"
-            : `timeline: ${chunks.length} chunk(s), ${chunks.reduce((n, c) => n + c.days, 0)} day(s)`,
+          journalDays.length === 0
+            ? "journals: none found — run 更新 Wiki first"
+            : `journals: ${journalDays.length} day(s), ${Object.keys(tagLedger.tags).length} tag(s), ${structural.length} at or above ${MIN_INSTANCES} days`,
         );
 
-        // One run per chunk: each is a digest instruction, and the last one
-        // also compares against the schema and proposes. Splitting keeps a
-        // busy month from blowing the context and makes progress visible.
-        let lastResult: Awaited<ReturnType<typeof runner.run>> | null = null;
-        const digests: string[] = [];
-        const runs = chunks.length > 0 ? chunks : [null];
-        for (let i = 0; i < runs.length; i++) {
-          if (ac.signal.aborted) break;
-          const chunk = runs[i];
-          const isLast = i === runs.length - 1;
-          // Non-final passes summarise their own slice. They never see the
-          // accumulated counts — that is deliberate: a digest written while
-          // looking at one slice stays honest about that slice.
-          const prior = digests.length && isLast
-            ? `\n\n## What earlier chunks showed\n${digests.join("\n")}`
-            : "";
-          const scope = chunk
-            ? ontologyScopeMessage(pages, pendingKb, cursor, {
-                timeline: chunk.text,
-                chunkIndex: i,
-                chunkCount: runs.length,
-                days: chunk.days,
-              })
-            : ontologyScopeMessage(pages, pendingKb, cursor);
+        // One run. The evidence is already counted; there is nothing to
+        // walk and nothing to accumulate between passes.
+        const scope = ontologyScopeMessage(pages, pendingKb, cursor, {
+          timeline: undefined,
+          chunkIndex: 0,
+          chunkCount: 1,
+          days: journalDays.length,
+        });
+        const ledgerBlock = `\n\n## LEDGER — counted from the daily journals\n${renderLedger(tagLedger)}\n`;
 
-          // The final pass decides from the ledger, not from prose. Counts
-          // are checkable; ten digests concatenated are not.
-          const ledgerBlock = isLast ? `\n\n## LEDGER — accumulated across every pass\n${renderLedger(readLedger(home))}\n` : "";
+        const result = await runner.run({
+          userId,
+          workerRole: "wiki-ontology",
+          systemPrompt: ontologyRefinePrompt(cfg),
+          initialUserMessage:
+            scope +
+            ledgerBlock +
+            "\n\nDecide from the LEDGER. The tags are what the conversation kept returning to; " +
+            "the counts are how many days each appeared. A tag at or above the threshold is a " +
+            "candidate for a class — but still ask whether it is really an instance of an " +
+            "existing class. Call ontology_propose only when the evidence warrants a change; " +
+            "if nothing does, say so and do not propose.",
+          toolsAllow: ONTOLOGY_WORKER_TOOLS,
+          timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 20 * 60_000 },
+          signal: ac.signal,
+          onSessionStart: (sid: string) => {
+            pushOntologyLog(refineKey, `session=${sid}`);
+          },
+        });
 
-          if (chunk) {
-            pushOntologyLog(
-              refineKey,
-              `chunk ${i + 1}/${runs.length}: ${chunk.days} day(s), ${chunk.text.length} chars${isLast ? " (final — propose now)" : ""}`,
-            );
-          }
-
-          lastResult = await runner.run({
-            userId,
-            workerRole: "wiki-ontology",
-            systemPrompt: ontologyRefinePrompt(cfg),
-            initialUserMessage:
-              scope +
-              prior +
-              ledgerBlock +
-              (isLast
-                ? "\n\nThis is the last chunk. Decide from the LEDGER above — the counts are the evidence. Read the knowledge base only to judge domain coverage, not to re-derive kinds. Call ontology_propose only for kinds that cleared the threshold, and attach each new class to an existing one.\n\nThen reply with a JSON object and nothing else:\n{\"throughMs\": <number>,\"kinds\":[{\"kind\":\"Agent\",\"instances\":[\"<name>\",\"...\"]}],\"relations\":[{\"relation\":\"assignedTo\",\"from\":\"Project\",\"to\":\"Agent\"}]}\nThe plugin parses this to update the ledger; prose will be discarded."
-                : "\n\nReply with a short digest of the recurring kinds and relations this chunk shows, then a JSON object on its own:\n{\"throughMs\": <number>,\"kinds\":[{\"kind\":\"Agent\",\"instances\":[\"<name>\"]}],\"relations\":[{\"relation\":\"uses\",\"from\":\"Project\",\"to\":\"Technology\"}]}\nThe plugin parses this to update the ledger; prose will be discarded."),
-            // Only the final pass may propose. Earlier passes exist to
-            // observe; a proposal built from one slice is a proposal about
-            // one slice, and four of them arrived at once the last time the
-            // tool was reachable throughout.
-            toolsAllow: isLast
-              ? ONTOLOGY_WORKER_TOOLS
-              : ONTOLOGY_WORKER_TOOLS.filter((t) => t !== "ontology_propose"),
-            timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 20 * 60_000 },
-            signal: ac.signal,
-            onSessionStart: (sid: string) => {
-              pushOntologyLog(refineKey, `session=${sid}`);
-            },
-          });
-          const summary = (lastResult?.summary ?? "").trim();
-          if (summary && !isLast) {
-            digests.push(summary.slice(0, 700));
-            pushOntologyLog(refineKey, `digest ${i + 1}: ${summary.slice(0, 200)}`);
-          }
-          // Parse the structured observation and fold it into the ledger.
-          // The prose digest is a human convenience; the JSON is the data.
-          // A pass that returns no parseable JSON still advances (the days
-          // were read) but contributes nothing to the counts, which is
-          // visible in the log rather than silently assumed.
-          const obs = extractObservation(lastResult?.summary ?? "");
-          if (obs) {
-            const ledger = readLedger(home);
-            const next = applyObservation(ledger, {
-              throughMs: chunk ? chunk.toMs : ledger.throughMs,
-              kinds: obs.kinds,
-              relations: obs.relations.map((r) => ({
-                relation: r.relation,
-                from: r.from,
-                to: r.to,
-              })),
-            });
-            writeLedger(home, next);
-            pushOntologyLog(
-              refineKey,
-              `ledger: +${obs.kinds.length} kind(s), +${obs.relations.length} relation(s) — running total ${Object.keys(next.kinds).length} kind(s)`,
-            );
-          } else {
-            pushOntologyLog(refineKey, "ledger: no parseable JSON in this pass (counts unchanged)");
-          }
-
-          // Advance the ontology cursor past what this chunk covered, so an
-          // interrupted run resumes rather than re-reading.
-          if (chunk) {
-            writeOntologyCursor(home, {
-              timelineMs: chunk.toMs,
-              knowledgeFiles: cursor.knowledgeFiles,
-            });
-          }
-        }
-        const result = lastResult;
         // Report what the worker actually did. Without this the log can
         // show "done" after a run that never opened a source, and there is
         // no way to tell that apart from a genuine "schema needs no change".
