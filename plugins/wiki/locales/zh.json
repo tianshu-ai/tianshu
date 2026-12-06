@@ -11,9 +11,6 @@
   "section.weekly": "每周",
   "section.monthly": "每月",
   "section.yearly": "每年",
-  "section.topics": "主题",
-  "section.entities": "实体",
-  "section.concepts": "概念",
   "section.sources": "来源",
   "reindex.done": "已索引 {indexed}/{total} 个页面。",
   "reindex.failed": "失败：{error}",
@@ -199,5 +196,7 @@
   "ontology.inferRelSuffix": " 条关系",
   "ontology.inferConfirmApply": "把 {name} 里的类型写入页面 frontmatter？",
   "ontology.applied": "已采纳",
-  "graph.showAll": "全部显示"
+  "graph.showAll": "全部显示",
+  "section.pages": "页面",
+  "section.untyped": "未分类"
 }

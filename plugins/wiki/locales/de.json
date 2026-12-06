@@ -11,9 +11,6 @@
   "section.weekly": "Wöchentlich",
   "section.monthly": "Monatlich",
   "section.yearly": "Jährlich",
-  "section.topics": "Themen",
-  "section.entities": "Entitäten",
-  "section.concepts": "Konzepte",
   "section.sources": "Quellen",
   "reindex.done": "{indexed}/{total} Seite(n) indexiert.",
   "reindex.failed": "Fehlgeschlagen: {error}",
@@ -162,5 +159,7 @@
   "ontology.inferRelSuffix": " Bez.",
   "ontology.inferConfirmApply": "Typen aus {name} in das Frontmatter der Seiten schreiben?",
   "ontology.applied": "übernommen",
-  "graph.showAll": "Alle anzeigen"
+  "graph.showAll": "Alle anzeigen",
+  "section.pages": "Seiten",
+  "section.untyped": "Unklassifiziert"
 }

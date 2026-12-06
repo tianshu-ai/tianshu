@@ -11,9 +11,6 @@
   "section.weekly": "Weekly",
   "section.monthly": "Monthly",
   "section.yearly": "Yearly",
-  "section.topics": "Topics",
-  "section.entities": "Entities",
-  "section.concepts": "Concepts",
   "section.sources": "Sources",
   "reindex.done": "Indexed {indexed}/{total} page(s).",
   "reindex.failed": "Failed: {error}",
@@ -199,5 +196,7 @@
   "ontology.inferRelSuffix": " rel",
   "ontology.inferConfirmApply": "Write types from {name} into the page frontmatter?",
   "ontology.applied": "applied",
-  "graph.showAll": "Show all"
+  "graph.showAll": "Show all",
+  "section.pages": "Pages",
+  "section.untyped": "Untyped"
 }

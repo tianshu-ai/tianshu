@@ -188,6 +188,10 @@ export interface ListedPage {
   title: string;
   updatedAt?: string;
   path: string; // "<section>/<slug>"
+  /** Ontology class from frontmatter, when the page declares one. The
+   *  browse list groups pages by it, so the list would otherwise need a
+   *  second request per page just to know what kind each one is. */
+  type?: string;
 }
 
 /** List all pages across sections with their frontmatter title. */
@@ -206,16 +210,26 @@ export function listPages(userHome: string): ListedPage[] {
       const file = path.join(dir, name);
       let title = slug;
       let updatedAt: string | undefined;
+      let type: string | undefined;
       try {
         const head = fs.readFileSync(file, "utf8").slice(0, 800);
         const t = head.match(/^title:\s*(.+)$/m);
         if (t) title = t[1]!.trim().replace(/^"|"$/g, "");
         const u = head.match(/^updatedAt:\s*(.+)$/m);
         if (u) updatedAt = u[1]!.trim().replace(/^"|"$/g, "");
+        const ty = head.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m);
+        if (ty) type = ty[1];
       } catch {
         /* ignore */
       }
-      out.push({ section, slug, title, updatedAt, path: `${section}/${slug}` });
+      out.push({
+        section,
+        slug,
+        title,
+        updatedAt,
+        path: `${section}/${slug}`,
+        ...(type ? { type } : {}),
+      });
     }
   }
   return out;

@@ -36,14 +36,12 @@ const API_BASE = "/api/p/wiki";
  *  English SECTION_LABEL below stays as a fallback for unknown ids. */
 const SECTION_LABEL_KEY: Record<string, string> = {
   knowledge: "section.knowledge",
+  sources: "section.sources",
+  pages: "section.pages",
   "journal/daily": "section.daily",
   "journal/weekly": "section.weekly",
   "journal/monthly": "section.monthly",
   "journal/yearly": "section.yearly",
-  topics: "section.topics",
-  entities: "section.entities",
-  concepts: "section.concepts",
-  sources: "section.sources",
 };
 
 interface WikiPage {
@@ -52,29 +50,31 @@ interface WikiPage {
   title: string;
   updatedAt?: string;
   path: string;
+  /** Ontology class, used to split the `pages` section into kinds. */
+  type?: string;
 }
 
+// Must match what the server actually returns (vault.ts SECTIONS). It
+// listed topics/entities/concepts, which no longer exist as directories —
+// so the browse list grouped pages under keys this array never named and
+// dropped them from the render. `pages/` was missing entirely.
 const SECTION_ORDER = [
   "knowledge",
+  "sources",
+  "pages",
   "journal/daily",
   "journal/weekly",
   "journal/monthly",
   "journal/yearly",
-  "topics",
-  "entities",
-  "concepts",
-  "sources",
 ];
 const SECTION_LABEL: Record<string, string> = {
   knowledge: "Knowledge",
+  sources: "Sources",
+  pages: "Pages",
   "journal/daily": "Daily",
   "journal/weekly": "Weekly",
   "journal/monthly": "Monthly",
   "journal/yearly": "Yearly",
-  topics: "Topics",
-  entities: "Entities",
-  concepts: "Concepts",
-  sources: "Sources",
 };
 /** Sections with many entries show this many initially; click "Show more" to expand. */
 const SECTION_PREVIEW_COUNT = 5;
@@ -321,6 +321,31 @@ function WikiPanel(_props: PanelProps) {
     for (const k of Object.keys(by)) by[k]!.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
     return by;
   }, [pages, filter, sourceFilter, searchMode, dateRange, pageDate]);
+
+  /**
+   * The `pages` section split by ontology class.
+   *
+   * Section alone stopped being useful once every synthesis page moved
+   * into pages/: forty-nine entries in one flat list, ordered by date,
+   * with no way to see that sixteen of them are technologies and five are
+   * projects. Grouping by class restores the axis a reader actually
+   * navigates by, and the counts answer "what is in here" at a glance.
+   */
+  const pagesByType = useMemo(() => {
+    const list = grouped["pages"] ?? [];
+    const by = new Map<string, WikiPage[]>();
+    for (const p of list) {
+      const key = p.type ?? "";
+      by.set(key, [...(by.get(key) ?? []), p]);
+    }
+    // Largest group first; untyped last, because "no class yet" is a
+    // to-do rather than a category someone navigates to.
+    return [...by.entries()].sort((a, b) => {
+      if (a[0] === "") return 1;
+      if (b[0] === "") return -1;
+      return b[1].length - a[1].length || a[0].localeCompare(b[0]);
+    });
+  }, [grouped]);
 
   // Recently updated pages (top 5, across all sections)
   const recentPages = useMemo(() => {
@@ -691,9 +716,28 @@ function WikiPanel(_props: PanelProps) {
                   {items.length}
                 </span>
               </button>
-              {visibleItems.map((p) => (
+              {(s === "pages" && pagesByType.length > 0
+                ? pagesByType.flatMap(([type, group]) =>
+                    (isCollapsed ? [] : group.slice(0, limit)).map((p) => ({ p, groupHeader: type })),
+                  )
+                : visibleItems.map((p) => ({ p, groupHeader: null as string | null }))
+              ).map(({ p, groupHeader }, idx, arr) => {
+                // A header is emitted once, before the first page of each class.
+                const prevHeader = idx > 0 ? arr[idx - 1]!.groupHeader : undefined;
+                const showHeader = groupHeader !== null && groupHeader !== prevHeader;
+                return (
+                <div key={p.path}>
+                  {showHeader && (
+                    <div className="flex items-center gap-1.5 px-3 pt-2 pb-0.5 text-[11px] font-medium uppercase tracking-wide text-fg-fainter">
+                      <span className="inline-block h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: p.type ? classColor(p.type) : "#6b7280" }} />
+                      {p.type || t("section.untyped")}
+                      <span className="ml-1 normal-case text-fg-fainter/70">
+                        {pagesByType.find(([k]) => k === (p.type ?? ""))?.[1].length ?? 0}
+                      </span>
+                    </div>
+                  )}
                 <button
-                  key={p.path}
                   onClick={() => openPage(p.path)}
                   className="group flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-bg-hover"
                 >
@@ -710,7 +754,9 @@ function WikiPanel(_props: PanelProps) {
                   </div>
                   <ChevronLeft size={12} className="shrink-0 rotate-180 text-fg-fainter opacity-0 group-hover:opacity-100 transition-opacity" />
                 </button>
-              ))}
+                </div>
+                );
+              })}
               {!isCollapsed && hiddenCount > 0 && (
                 <button
                   onClick={() => setSectionLimits((prev) => ({ ...prev, [s]: limit + 20 }))}
