@@ -3347,6 +3347,22 @@ function buildRoutes(
               toolsAllow: ONTOLOGY_MATERIALIZE_TOOLS,
               timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
               signal: mac.signal,
+            }).then((r) => {
+              // A batch that resolved with nothing to show and a batch that
+              // wrote pages are indistinguishable in the panel unless the
+              // outcome is recorded. The worker's own list of created /
+              // skipped subjects is the only account of what it decided.
+              const text = (r.summary ?? "").replace(/\s+/g, " ").trim();
+              pushOntologyLog(
+                materializeKey,
+                `batch ${Math.floor(i / 4) + 1} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
+              );
+            }).catch((err: unknown) => {
+              pushOntologyLog(
+                materializeKey,
+                `batch ${Math.floor(i / 4) + 1} → FAILED: ${err instanceof Error ? err.message : String(err)}`,
+              );
+              throw err;
             });
           }
           pushOntologyLog(materializeKey, `✅ done — ${picks.length} subject(s) processed`);
