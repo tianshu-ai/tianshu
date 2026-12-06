@@ -1350,7 +1350,10 @@ function OntologyTab() {
           </div>
         )}
 
-        {(migrate?.log.length ?? 0) > 0 && (
+        {/* Only this panel's own job. Shared state made materialise's log
+            appear under the re-file heading, which read as "the wrong
+            button ran". */}
+        {migrate?.mode !== "materialize" && (migrate?.log.length ?? 0) > 0 && (
           <details className="mt-1">
             <summary className="cursor-pointer text-[10px] text-fg-faint hover:text-fg-muted">
               {t("ontology.log")}
