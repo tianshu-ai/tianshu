@@ -1004,6 +1004,14 @@ function OntologyTab() {
     { name: string; proposal: InstanceProposalView } | null
   >(null);
   const [inferring, setInferring] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [migrate, setMigrate] = useState<{ running: boolean; log: string[] } | null>(null);
+  /** Pages left inconsistent by the schema just applied. Cleared on re-file
+   *  or when the user dismisses the prompt; not a persisted state. */
+  const [pendingRefile, setPendingRefile] = useState<{
+    count: number;
+    samples: string[];
+  } | null>(null);
   const [preview, setPreview] = useState<{
     name: string;
     ttl: string;
@@ -1022,11 +1030,20 @@ function OntologyTab() {
       fetch(`${API_BASE}/ontology-infer-status`, { credentials: "include" })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
+      fetch(`${API_BASE}/ontology-migrate-status`, { credentials: "include" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ])
-      .then(([o, st, inf]: [OntologyPayload, OntologyStatusPayload, InstanceStatusPayload | null]) => {
+      .then(([o, st, inf, mig]: [
+        OntologyPayload,
+        OntologyStatusPayload,
+        InstanceStatusPayload | null,
+        { running: boolean; log: string[] } | null,
+      ]) => {
         setData(o);
         setStatus(st);
         setInfer(inf);
+        setMigrate(mig);
       })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
@@ -1038,10 +1055,10 @@ function OntologyTab() {
 
   // Poll while the worker runs so the log and proposal list stay live.
   useEffect(() => {
-    if (!status?.running && !infer?.running) return;
+    if (!status?.running && !infer?.running && !migrate?.running) return;
     const id = setInterval(load, 2500);
     return () => clearInterval(id);
-  }, [status?.running, infer?.running, load]);
+  }, [status?.running, infer?.running, migrate?.running, load]);
 
   const refine = () => {
     setBusy(true);
@@ -1054,6 +1071,19 @@ function OntologyTab() {
       })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
+  };
+
+  const startMigrate = () => {
+    setMigrating(true);
+    setErr(null);
+    fetch(`${API_BASE}/ontology-migrate`, { method: "POST", credentials: "include" })
+      .then((r) => r.json())
+      .then((body: { started?: boolean; reason?: string; pages?: number; stale?: number }) => {
+        if (!body.started) setErr(body.reason || t("ontology.cannotStart"));
+        load();
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setMigrating(false));
   };
 
   const startInfer = () => {
@@ -1126,9 +1156,25 @@ function OntologyTab() {
       body: JSON.stringify({ name }),
     })
       .then(async (r) => {
-        const body = await r.json();
+        const body = (await r.json()) as {
+          message?: string;
+          error?: string;
+          needsRefile?: number;
+          staleSamples?: string[];
+        };
         if (!r.ok) throw new Error(body.message || body.error || `HTTP ${r.status}`);
         load();
+        // Applying a schema leaves pages typed under the old shape
+        // untouched. Say how many, and offer the next step rather than
+        // letting the mismatch surface later as "the graph looks wrong".
+        if (body.needsRefile && body.needsRefile > 0) {
+          setPendingRefile({
+            count: body.needsRefile,
+            samples: body.staleSamples ?? [],
+          });
+        } else {
+          setPendingRefile(null);
+        }
       })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
@@ -1216,6 +1262,84 @@ function OntologyTab() {
       {/* Instance inference: the schema names the classes, this fills them
           in. Runs a worker that reads every untyped page and records a
           verdict, then writes to frontmatter only after a human applies it. */}
+      {/* Re-file: after a schema change, pages typed under the old shape
+          are stale. This reads pages only (never the transcript) and
+          rewrites `type` where the schema no longer fits. */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-fg-default">{t("ontology.migrateTitle")}</div>
+            <div className="mt-0.5 text-[11px] text-fg-faint">{t("ontology.migrateHelp")}</div>
+          </div>
+          <button
+            type="button"
+            onClick={startMigrate}
+            disabled={migrating || migrate?.running || busy || status?.running}
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-brand-600/60 px-2 py-1 text-[11px] font-medium text-brand-300 hover:bg-brand-600/15 disabled:opacity-50"
+          >
+            <RefreshCw size={10} className={migrate?.running ? "animate-spin" : undefined} />
+            {migrate?.running ? t("ontology.migrating") : t("ontology.migrate")}
+          </button>
+        </div>
+
+        {migrate?.running && (
+          <div className="mb-1.5 text-[11px] text-amber-500">{t("ontology.migrateRunning")}</div>
+        )}
+
+        {/* Left over from an Apply: the schema changed, these pages still
+            carry the old class. Offered here rather than fired silently —
+            re-filing fifty pages is not something to start on the user's
+            behalf. */}
+        {pendingRefile && (
+          <div className="mb-2 rounded border border-amber-600/40 bg-amber-950/25 p-2">
+            <div className="text-[11px] text-amber-200">
+              {t("ontology.refileNeeded", { n: pendingRefile.count })}
+            </div>
+            {pendingRefile.samples.length > 0 && (
+              <div className="mt-1 space-y-0.5 font-mono text-[10px] text-amber-300/70">
+                {pendingRefile.samples.slice(0, 4).map((sample) => (
+                  <div key={sample} className="truncate">{sample}</div>
+                ))}
+                {pendingRefile.count > 4 && <div>…</div>}
+              </div>
+            )}
+            <div className="mt-1.5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  startMigrate();
+                  setPendingRefile(null);
+                }}
+                disabled={migrating || migrate?.running}
+                className="rounded bg-amber-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                {t("ontology.refileNow")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingRefile(null)}
+                className="rounded px-2 py-1 text-[11px] text-fg-muted hover:bg-bg-hover"
+              >
+                {t("ontology.refileLater")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(migrate?.log.length ?? 0) > 0 && (
+          <details className="mt-1">
+            <summary className="cursor-pointer text-[10px] text-fg-faint hover:text-fg-muted">
+              {t("ontology.log")}
+            </summary>
+            <div className="mt-1 max-h-32 overflow-y-auto font-mono text-[10px] leading-relaxed text-fg-fainter">
+              {migrate!.log.map((line, i) => (
+                <div key={i}>{line}</div>
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
+
       <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
         <div className="mb-2 flex items-start justify-between gap-2">
           <div className="min-w-0">

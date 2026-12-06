@@ -199,5 +199,13 @@
   "graph.showAll": "全部显示",
   "section.pages": "页面",
   "section.untyped": "未分类",
-  "list.showMore": "再显示 {n} 条"
+  "list.showMore": "再显示 {n} 条",
+  "ontology.migrateTitle": "按新 schema 重新梳理",
+  "ontology.migrateHelp": "schema 变更后，旧分类下的页面不再匹配。读取每个页面并纠正 type —— 不重扫对话，不改正文。",
+  "ontology.migrate": "重新梳理",
+  "ontology.migrating": "梳理中…",
+  "ontology.migrateRunning": "正在按当前 schema 重新梳理页面…",
+  "ontology.refileNeeded": "有 {n} 个页面的分类属于旧 schema。",
+  "ontology.refileNow": "立即重新梳理",
+  "ontology.refileLater": "稍后"
 }

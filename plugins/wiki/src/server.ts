@@ -357,6 +357,13 @@ const ONTOLOGY_INFER_TOOLS = [
   "ontology_infer",
 ];
 
+const ONTOLOGY_MIGRATE_TOOLS = [
+  "wiki_list_pages",
+  "wiki_read",
+  "ontology_read",
+  "wiki_write_page",
+];
+
 const ONTOLOGY_WORKER_TOOLS = [
   "wiki_list_pages",
   "wiki_read",
@@ -1539,6 +1546,31 @@ function ontologyRefinePrompt(cfg: EmbeddingConfig | undefined): string {
     "- Every property needs `rdfs:domain` and `rdfs:range`.",
     "- Do not invent relationships you did not see in the pages.",
     "",
+    "DEFINITIONS — a class is only usable if a writer can decide where a page belongs without guessing.",
+    "- Every class `rdfs:comment` MUST answer three things in one or two sentences:",
+    "    1. What goes here (the shape of the thing, not the topic of the page).",
+    "    2. What does NOT go here, named against its nearest neighbour.",
+    "    3. The test a writer applies: which question settles it.",
+    "  Example of a good comment: `A file, repository, board, script or report — something that can be opened or run. NOT a project: a project is the effort, an artifact is what came out of it. Test: can you point at a file? → Artifact.`",
+    "  Example of a bad comment: `A thematic subject or cross-cutting architectural area.` — every page has a theme, so this admits everything and decides nothing.",
+    "",
+    "DISJOINTNESS — classes at the same level must not overlap.",
+    "- Before adding a class, name its nearest neighbour and write the sentence that separates them. If that sentence contains \"usually\" or \"mostly\", the boundary is not real: merge them or move one down a level.",
+    "- Classes that answer different questions must not sit side by side. \"What is it?\" (Project / Artifact / Technology) and \"What is it about?\" (Topic) are two axes, not two siblings. A page has one kind; its subject matter is carried by the page body, not by its class.",
+    "  Observed failure: a schema added Topic next to Project, so 68 pages were filed as Topic including road-show decks (Artifacts), design-skill write-ups (Concepts) and audit-API research (Technologies). No rule could have sorted them, because Topic was a second axis pretending to be a class.",
+    "- When a proposed class would swallow most existing pages, it is not a class. Reject it and say which existing classes already cover those pages.",
+    "",
+    "DECISION ORDER — publish this order in the rationale so a writer can follow it:",
+    "  1. Is it a file, repo, board, script, dataset or report? → Artifact",
+    "  2. Is it enabled/disabled as an extension?              → Plugin",
+    "  3. Is it an ongoing effort with a goal?                 → Project",
+    "  4. Is it software, a protocol, platform or framework?   → Technology",
+    "  5. Is it a settled choice to follow?                    → Decision",
+    "  6. Is it a first-time success or verified capability?   → Event",
+    "  7. Is it a person / a company or team?                  → Person / Organization",
+    "  8. Is it still unfinished?                              → OpenItem",
+    "  9. None of the above → leave it untyped and say so; do not invent a home.",
+    "",
     "STRUCTURE — a class without a position is a defect, not a feature.",
     "- Every new class MUST declare `rdfs:subClassOf` pointing at an existing class. A new class that is genuinely a second root is rare; justify it in the rationale or attach it.",
     "  Observed failure: a proposal added Service, Model, Topic and Requirement as top-level classes next to Artifact and Concept, which broke the existing tree and left the Hierarchy view with nothing to draw.",
@@ -1888,6 +1920,77 @@ function buildOntologyProposeTool(): AgentTool {
  * ids anyway) and never force a fit — an unclassified page is honest and
  * reviewable, a wrongly classified one is silent corruption.
  */
+/**
+ * Prompt for the re-filing worker.
+ *
+ * The point is not to make every page match the schema, it is to make the
+ * schema's own distinctions apply. So the decision order is printed as the
+ * procedure, and "does this already fit?" is the first question — a
+ * migration that rewrites fifty correct pages teaches nothing and risks
+ * losing detail the writer put there.
+ */
+function ontologyMigratePrompt(parsed: ReturnType<typeof parseOntology>): string {
+  const children = new Set<string>();
+  for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+
+  const classes = [...parsed.classes.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => {
+      const marks = [
+        c.subClassOf?.length ? `subClassOf ${c.subClassOf.join(", ")}` : "root",
+        children.has(c.id) ? "ABSTRACT — not usable as a type" : "leaf",
+      ];
+      return `- ${c.id} (${marks.join("; ")})${c.comment ? ` — ${c.comment}` : ""}`;
+    })
+    .join("\n");
+
+  const props = [...parsed.properties.values()]
+    .filter((pr) => pr.kind === "object")
+    .map((pr) => `- ${pr.id}: ${(pr.domain ?? ["?"]).join("|")} → ${(pr.range ?? ["?"]).join("|")}`)
+    .join("\n");
+
+  return [
+    "You re-file existing wiki pages against the current ontology.",
+    "",
+    "The schema may have changed since these pages were written. Your job is",
+    "to bring each page's `type` (and any stated relation) back in line with",
+    "it — not to rewrite its content.",
+    "",
+    "## Classes",
+    classes,
+    "",
+    "## Relations (source class → target class)",
+    props,
+    "",
+    "## Procedure, in this order",
+    "1. Read the page.",
+    "2. Answer the first question that applies:",
+    "     a. Is it a file, repo, board, script, dataset or report?  → Artifact",
+    "     b. Is it enabled/disabled as an extension?                → Plugin",
+    "     c. Is it an ongoing effort with a goal?                   → Project",
+    "     d. Is it software, protocol, platform or framework?       → Technology",
+    "     e. Is it a settled choice to follow?                      → Decision",
+    "     f. Is it a first-time success or verified capability?     → Event",
+    "     g. Is it a person / a company or team?                    → Person / Organization",
+    "     h. Is it still unfinished?                                → OpenItem",
+    "     i. None of these → leave the page untyped and say so.",
+    "3. If the class you chose equals the page's current class, STOP — skip the page.",
+    "4. Otherwise call wiki_write_page with the SAME title and body, the corrected `type`,",
+    "   and `relations` for any relationship the body actually states.",
+    "",
+    "## Rules",
+    "- Never change the body. This is a re-file, not a rewrite.",
+    "- Never type a page with an ABSTRACT class; pick the leaf that fits.",
+    "- A page's subject matter is not its class. `Topic`-style thinking — filing by what",
+    "  the page is about — is exactly what this migration is undoing. File by what the",
+    "  thing IS.",
+    "- If two classes both seem to fit, choose the one further down the hierarchy.",
+    "- Only add a relation when the page's own text supports it. Do not infer from links.",
+    "- Report at the end: how many pages you changed, how many you left alone, and any",
+    "  page that fits no class (name it and why).",
+  ].join("\n");
+}
+
 function ontologyInferPrompt(parsed: ReturnType<typeof parseOntology>): string {
   const classes = [...parsed.classes.values()]
     .map((c) => `- ${c.id}${c.label ? ` (${c.label})` : ""}${c.comment ? ` — ${c.comment}` : ""}`)
@@ -2843,6 +2946,108 @@ function buildRoutes(
   };
 
   /** Accept a proposal verbatim as the new schema. */
+  /**
+   * Re-file every page against the CURRENT schema.
+   *
+   * Applying a proposal changes what the classes mean — a page typed
+   * Topic yesterday may be an Artifact today, and a class may have been
+   * split or removed. Nothing rewrites those pages on its own, so the
+   * vault drifts away from its own schema until someone opens the
+   * ontology page and asks for this.
+   *
+   * Reads pages only; never the transcript. That is what makes it cheap
+   * enough to run after every schema change.
+   */
+  const ontologyMigrate: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const key = runKey(ctx.tenantId, userId);
+    const migrateKey = key + ":migrate";
+    if (running.has(key) || running.has(migrateKey)) {
+      return void res.json({ started: false, reason: "a wiki job is already running" });
+    }
+    const runner = ctx.capabilities.get<AgentLoopRunner>("host.agentLoop");
+    if (!runner) return void res.status(503).json({ error: "host.agentLoop unavailable" });
+
+    const home = ctx.userHomeDir(userId);
+    const parsed = parseOntology(loadOntologyTtl(home));
+    if (parsed.classes.size === 0) {
+      return void res.json({ started: false, reason: "ontology has no classes" });
+    }
+    const pages = listPages(home).filter((p) => p.section === "pages");
+    if (pages.length === 0) {
+      return void res.json({ started: false, reason: "no pages to migrate" });
+    }
+
+    // Only pages whose class is absent from the schema or abstract need a
+    // guaranteed rewrite; everything else is re-checked by the worker,
+    // which may leave it alone. Reporting both numbers keeps the run
+    // honest about how much is actually changing.
+    const children = new Set<string>();
+    for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+    const stale = pages.filter((p) => {
+      const md = readPage(home, p.section, p.slug);
+      if (!md) return false;
+      const t = parseFrontmatter(md).type;
+      return typeof t !== "string" || !t || !parsed.classes.has(t) || children.has(t);
+    });
+
+    running.add(migrateKey);
+    const ac = new AbortController();
+    wikiRunAborts.set(migrateKey, ac);
+    pushOntologyLog(migrateKey, `🧭 re-filing ${pages.length} page(s); ${stale.length} need a new class`);
+
+    void (async () => {
+      try {
+        const BATCH = 20;
+        for (let i = 0; i < pages.length; i += BATCH) {
+          if (ac.signal.aborted) break;
+          const batch = pages.slice(i, i + BATCH);
+          pushOntologyLog(
+            migrateKey,
+            `batch ${Math.floor(i / BATCH) + 1}: ${batch.length} page(s)`,
+          );
+          await runner.run({
+            userId,
+            workerRole: "wiki-migrate",
+            systemPrompt: ontologyMigratePrompt(parsed),
+            initialUserMessage: [
+              "Re-file these pages against the current ontology.",
+              "For each: read it, decide its class with the decision order, then call wiki_write_page",
+              "with the SAME title and body plus the corrected `type` (and relations where the body states one).",
+              "If the existing class is already right, skip it — do not rewrite for the sake of it.",
+              "",
+              ...batch.map((p) => p.path),
+            ].join("\n"),
+            toolsAllow: ONTOLOGY_MIGRATE_TOOLS,
+            timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
+            signal: ac.signal,
+          });
+        }
+        pushOntologyLog(migrateKey, `✅ done — ${pages.length} page(s) reviewed`);
+      } catch (err) {
+        pushOntologyLog(
+          migrateKey,
+          `❌ migration failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        running.delete(migrateKey);
+        wikiRunAborts.delete(migrateKey);
+        setTimeout(() => ontologyLogs.delete(migrateKey), 5 * 60_000);
+      }
+    })();
+
+    res.json({ started: true, pages: pages.length, stale: stale.length });
+  };
+
+  /** Live state of the current migration run. */
+  const ontologyMigrateStatus: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const key = runKey(ctx.tenantId, userId) + ":migrate";
+    res.json({ running: running.has(key), log: ontologyLogs.get(key) ?? [] });
+  };
+
   const ontologyApplyProposal: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
@@ -2862,7 +3067,40 @@ function buildRoutes(
     }
     writeOntologyTtl(home, ttl);
     ctx.log.info(`wiki: ontology proposal applied user=${userId} file=${name}`);
-    res.json({ ok: true, classes: parsed.classes.size, properties: parsed.properties.size });
+
+    // Applying a schema is only half the job: pages typed under the old
+    // shape keep their old `type` until something rewrites them, and
+    // nothing else would. Report how many are now inconsistent so the
+    // panel can offer the re-file step instead of leaving it to be
+    // discovered later as "why does the graph look wrong".
+    const children = new Set<string>();
+    for (const c of parsed.classes.values()) {
+      for (const sup of c.subClassOf ?? []) children.add(sup);
+    }
+    let needsRefile = 0;
+    const staleSamples: string[] = [];
+    for (const p of listPages(home)) {
+      if (p.section !== "pages") continue;
+      const md = readPage(home, p.section, p.slug);
+      if (!md) continue;
+      const t = parseFrontmatter(md).type;
+      const bad =
+        typeof t !== "string" || !t || !parsed.classes.has(t) || children.has(t);
+      if (bad) {
+        needsRefile++;
+        if (staleSamples.length < 8) {
+          staleSamples.push(typeof t === "string" && t ? `${p.path} (${t})` : p.path);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      classes: parsed.classes.size,
+      properties: parsed.properties.size,
+      needsRefile,
+      staleSamples,
+    });
   };
 
   /** Return one proposal's ttl text so the UI can show a diff-able body. */
@@ -3335,6 +3573,8 @@ function buildRoutes(
   };
 
   return { list, read, search, "semantic-search": semanticSearchRoute, status, lint, record, audit, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, ontology: ontologyGet, "ontology-save": ontologyPut, "ontology-refine": ontologyRefine, "ontology-status": ontologyStatus, "ontology-apply": ontologyApplyProposal,
+    "ontology-migrate": ontologyMigrate,
+    "ontology-migrate-status": ontologyMigrateStatus,
     "ontology-proposal": ontologyProposalGet,
     "ontology-proposal-delete": ontologyProposalDelete,
     "ontology-infer": ontologyInfer,

@@ -380,6 +380,14 @@ export interface OntologyEdge {
   relation: string;
   to: string;
   known: boolean;
+  /**
+   * "relation" = a typed edge the writer declared (`relations:`), whose
+   * meaning is in the schema. "link" = a plain cross-reference (`links:`),
+   * which says two pages mention each other and nothing more. The graph
+   * draws them differently; without the second kind the memory graph had
+   * almost no lines while the browse graph looked fully connected.
+   */
+  kind?: "relation" | "link";
 }
 
 export interface OntologyGraph {
@@ -403,7 +411,14 @@ export interface OntologyGraph {
 /** Build the browsable structure: pages as nodes, frontmatter relations as edges. */
 export function buildOntologyGraph(
   parsed: ParsedOntology,
-  pages: Array<{ path: string; section: string; slug: string; title: string; type?: string; relations?: Record<string, string | string[]> }>,
+  pages: Array<{
+    path: string;
+    section: string;
+    slug: string;
+    title: string;
+    type?: string;
+    relations?: Record<string, string | string[]>;
+  }>,
 ): OntologyGraph {
   const classes = classIdSet(parsed);
   const nodes: OntologyNode[] = [];
@@ -431,7 +446,7 @@ export function buildOntologyGraph(
       if (!known) unknownRelations.add(rel);
       for (const t of Array.isArray(target) ? target : [target]) {
         if (!t) continue;
-        edges.push({ from: p.path, relation: rel, to: t, known });
+        edges.push({ from: p.path, relation: rel, to: t, known, kind: "relation" });
       }
     }
   }

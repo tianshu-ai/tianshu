@@ -199,5 +199,13 @@
   "graph.showAll": "Show all",
   "section.pages": "Pages",
   "section.untyped": "Untyped",
-  "list.showMore": "Show {n} more"
+  "list.showMore": "Show {n} more",
+  "ontology.migrateTitle": "Re-file pages",
+  "ontology.migrateHelp": "After the schema changes, pages typed under the old shape no longer fit. Reads each page and corrects its type — never the transcript, never the body.",
+  "ontology.migrate": "Re-file",
+  "ontology.migrating": "Re-filing…",
+  "ontology.migrateRunning": "Re-filing pages against the current schema…",
+  "ontology.refileNeeded": "{n} page(s) still use a class from the old schema.",
+  "ontology.refileNow": "Re-file now",
+  "ontology.refileLater": "Later"
 }

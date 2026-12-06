@@ -162,5 +162,13 @@
   "graph.showAll": "Alle anzeigen",
   "section.pages": "Seiten",
   "section.untyped": "Unklassifiziert",
-  "list.showMore": "{n} weitere anzeigen"
+  "list.showMore": "{n} weitere anzeigen",
+  "ontology.migrateTitle": "Seiten neu zuordnen",
+  "ontology.migrateHelp": "Nach einer Schemaänderung passen Seiten unter der alten Form nicht mehr. Liest jede Seite und korrigiert den Typ — nicht das Transkript, nicht den Text.",
+  "ontology.migrate": "Neu zuordnen",
+  "ontology.migrating": "Wird zugeordnet…",
+  "ontology.migrateRunning": "Seiten werden gegen das aktuelle Schema neu zugeordnet…",
+  "ontology.refileNeeded": "{n} Seite(n) verwenden noch eine Klasse aus dem alten Schema.",
+  "ontology.refileNow": "Jetzt neu zuordnen",
+  "ontology.refileLater": "Später"
 }
