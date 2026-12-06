@@ -1005,7 +1005,15 @@ function OntologyTab() {
   >(null);
   const [inferring, setInferring] = useState(false);
   const [migrating, setMigrating] = useState(false);
-  const [migrate, setMigrate] = useState<{ running: boolean; log: string[] } | null>(null);
+  const [migrate, setMigrate] = useState<{
+    running: boolean;
+    mode?: "refile" | "materialize";
+    log: string[];
+    journalDays?: number;
+    tags?: number;
+    subjects?: number;
+    threshold?: number;
+  } | null>(null);
   /** Pages left inconsistent by the schema just applied. Cleared on re-file
    *  or when the user dismisses the prompt; not a persisted state. */
   const [pendingRefile, setPendingRefile] = useState<{
@@ -1288,12 +1296,17 @@ function OntologyTab() {
             disabled={migrating || migrate?.running || busy || status?.running}
             className="inline-flex shrink-0 items-center gap-1 rounded border border-brand-600/60 px-2 py-1 text-[11px] font-medium text-brand-300 hover:bg-brand-600/15 disabled:opacity-50"
           >
-            <RefreshCw size={10} className={migrate?.running ? "animate-spin" : undefined} />
-            {migrate?.running ? t("ontology.migrating") : t("ontology.migrate")}
+            <RefreshCw
+              size={10}
+              className={migrate?.running && migrate.mode !== "materialize" ? "animate-spin" : undefined}
+            />
+            {migrate?.running && migrate.mode !== "materialize"
+              ? t("ontology.migrating")
+              : t("ontology.migrate")}
           </button>
         </div>
 
-        {migrate?.running && (
+        {migrate?.running && migrate.mode !== "materialize" && (
           <div className="mb-1.5 text-[11px] text-amber-500">{t("ontology.migrateRunning")}</div>
         )}
 
@@ -1366,10 +1379,46 @@ function OntologyTab() {
             disabled={migrating || migrate?.running || busy || status?.running}
             className="inline-flex shrink-0 items-center gap-1 rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
           >
-            <Boxes size={10} className={migrate?.running ? "animate-pulse" : undefined} />
-            {t("ontology.materialize")}
+            <Boxes
+              size={10}
+              className={migrate?.running && migrate.mode === "materialize" ? "animate-pulse" : undefined}
+            />
+            {migrate?.running && migrate.mode === "materialize"
+              ? t("ontology.materializing")
+              : t("ontology.materialize")}
           </button>
         </div>
+
+        {/* What the button would act on. "Nothing was created" and "nothing
+            qualified" look identical from outside; these counts say which
+            it is before the user presses anything. */}
+        {!migrate?.running && migrate && (
+          <div className="text-[11px] text-fg-fainter">
+            {t("ontology.materializeStats", {
+              days: migrate.journalDays ?? 0,
+              tags: migrate.tags ?? 0,
+              subjects: migrate.subjects ?? 0,
+              n: migrate.threshold ?? 3,
+            })}
+          </div>
+        )}
+
+        {/* Progress is per-job: the two panels used to share one running
+            flag, so starting materialise showed "re-filing…" under the
+            re-file heading and looked like the wrong thing had launched. */}
+        {migrate?.running && migrate.mode === "materialize" && (
+          <div className="mb-1.5 text-[11px] text-amber-500">
+            {t("ontology.materializeRunning")}
+          </div>
+        )}
+
+        {migrate?.running && migrate.mode === "materialize" && migrate.log.length > 0 && (
+          <div className="mt-1 max-h-40 space-y-0.5 overflow-y-auto rounded-md bg-bg-default/60 p-2 font-mono text-[10px] leading-relaxed text-fg-muted">
+            {migrate.log.map((line, i) => (
+              <div key={i} className="truncate">{line}</div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">

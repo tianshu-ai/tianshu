@@ -173,5 +173,8 @@
   "ontology.refileLater": "Später",
   "ontology.materializeTitle": "Entitätsseiten erstellen",
   "ontology.materializeHelp": "Sobald das Schema steht, werden wiederkehrende Themen aus den Journalen zu Seiten. Reine Themen werden übersprungen.",
-  "ontology.materialize": "Seiten erstellen"
+  "ontology.materialize": "Seiten erstellen",
+  "ontology.materializing": "Wird erstellt…",
+  "ontology.materializeRunning": "Entitätsseiten werden aus den Journalen erstellt…",
+  "ontology.materializeStats": "{days} Journaltag(e) · {tags} Tag(s) · {subjects} mit mindestens {n} Tagen"
 }

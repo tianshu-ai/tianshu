@@ -3447,10 +3447,22 @@ function buildRoutes(
     const refileKey = base + ":migrate";
     const matKey = base + ":materialize";
     const using = running.has(matKey) ? matKey : refileKey;
+
+    // Surface what materialising would actually act on, before the user
+    // presses the button. "Nothing happened" and "nothing qualified" look
+    // identical from the outside; the counts make the difference visible.
+    const journalDays = readJournalTags(ctx.userHomeDir(userId));
+    const tags = Object.keys(tallyFromJournals(journalDays).tags).length;
+    const subjects = eligibleTags(tallyFromJournals(journalDays)).length;
+
     res.json({
       running: running.has(refileKey) || running.has(matKey),
       mode: running.has(matKey) ? "materialize" : "refile",
       log: ontologyLogs.get(using) ?? [],
+      journalDays: journalDays.length,
+      tags,
+      subjects,
+      threshold: MIN_INSTANCES,
     });
   };
 

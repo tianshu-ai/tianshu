@@ -210,5 +210,8 @@
   "ontology.refileLater": "稍后",
   "ontology.materializeTitle": "生成实体页",
   "ontology.materializeHelp": "schema 稳定后，把 journal 里反复出现的主题生成页面。只是「主题」而非具体事物的会被跳过。",
-  "ontology.materialize": "生成页面"
+  "ontology.materialize": "生成页面",
+  "ontology.materializing": "生成中…",
+  "ontology.materializeRunning": "正在从 journal 生成实体页…",
+  "ontology.materializeStats": "journal {days} 天 · 共 {tags} 个 tag · {subjects} 个达到 {n} 天"
 }

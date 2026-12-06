@@ -210,5 +210,8 @@
   "ontology.refileLater": "Later",
   "ontology.materializeTitle": "Create entity pages",
   "ontology.materializeHelp": "Once the schema is settled, turn the subjects that recur in the journals into pages. A subject that is only a theme is skipped.",
-  "ontology.materialize": "Create pages"
+  "ontology.materialize": "Create pages",
+  "ontology.materializing": "Creating…",
+  "ontology.materializeRunning": "Creating entity pages from the journals…",
+  "ontology.materializeStats": "{days} day(s) of journal · {tags} tag(s) · {subjects} with at least {n} days"
 }
