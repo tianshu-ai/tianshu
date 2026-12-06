@@ -2092,6 +2092,92 @@ function buildOntologyProposeTool(): AgentTool {
  * migration that rewrites fifty correct pages teaches nothing and risks
  * losing detail the writer put there.
  */
+/** Tools for creating pages from journal evidence.
+ *
+ *  wiki_write_page is here and wiki_read is not: the worker's evidence is
+ *  the journal (via wiki_search), and its only output is a page. Reading
+ *  arbitrary pages invites it to rewrite things this pass does not own. */
+const ONTOLOGY_MATERIALIZE_TOOLS = [
+  "wiki_search",
+  "wiki_list_pages",
+  "wiki_read",
+  "ontology_read",
+  "wiki_write_page",
+];
+
+/**
+ * Prompt for creating entity pages from a journal tag.
+ *
+ * The journal says a subject recurred; it does not say what the subject is.
+ * So the worker is asked to look up where the tag appears and decide from
+ * the prose — and is explicitly allowed to decline, because many tags are
+ * themes ("software-architecture") rather than things, and a page for a
+ * theme is a page about nothing in particular.
+ */
+function ontologyMaterializePrompt(parsed: ReturnType<typeof parseOntology>): string {
+  const children = new Set<string>();
+  for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+
+  const classes = [...parsed.classes.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => {
+      const marks = [
+        c.subClassOf?.length ? `subClassOf ${c.subClassOf.join(", ")}` : "root",
+        children.has(c.id) ? "ABSTRACT — not usable as a type" : "leaf",
+      ];
+      return `- ${c.id} (${marks.join("; ")})${c.comment ? ` — ${c.comment}` : ""}`;
+    })
+    .join("\n");
+
+  const props = [...parsed.properties.values()]
+    .filter((pr) => pr.kind === "object")
+    .map((pr) => `- ${pr.id}: ${(pr.domain ?? ["?"]).join("|")} → ${(pr.range ?? ["?"]).join("|")}`)
+    .join("\n");
+
+  return [
+    "You create wiki entity pages from recurring subjects in the user's daily journal.",
+    "",
+    "Each subject you are given appeared on several days. That is evidence it matters;",
+    "it is not evidence about what it IS. Find that out first.",
+    "",
+    "## Classes",
+    classes,
+    "",
+    "## Relations (source class → target class)",
+    props,
+    "",
+    "## Procedure, per subject",
+    "1. Call `wiki_search` with the tag to find the journal entries and any existing page.",
+    "2. Read those entries (`wiki_read`) — enough to answer: what is this thing?",
+    "3. Decide with this order, taking the first that applies:",
+    "     a. A file, repo, board, script, dataset or report?  → Artifact",
+    "     b. Enabled/disabled as an extension?                → Plugin",
+    "     c. An ongoing effort with a goal?                   → Project",
+    "     d. Software, protocol, platform or framework?       → Technology",
+    "     e. A settled choice to follow?                      → Decision",
+    "     f. A first-time success or verified capability?     → Event",
+    "     g. A person / a company or team?                    → Person / Organization",
+    "     h. A standing field of knowledge with documents?    → Domain",
+    "     i. None of these — it is a THEME, not a thing.         → do not create a page",
+    "4. If a page with this subject already exists, do not create a second one;",
+    "   skip it and say so.",
+    "5. Otherwise call `wiki_write_page` with a kebab-case slug, a human title,",
+    "   the chosen `type`, and a body that states what it is and where it came",
+    "   from (link the journal days with [[journal/daily/YYYY-MM-DD]]).",
+    "   Add `relations` only where the journal prose states a relationship.",
+    "",
+    "## Rules",
+    "- One page per thing. The journal is the source; do not invent detail that",
+    "  the entries do not contain.",
+    "- Never type a page with an ABSTRACT class.",
+    "- A theme is not a page. `software-architecture`, `best-practices`, `misc`",
+    "  are themes — report them as skipped, with one line of why.",
+    "- Do not touch pages outside this subject.",
+    "- Finish with a list: created (slug → class), skipped (themes), skipped",
+    "  (already existed).",
+  ].join("\n");
+}
+
 function ontologyMigratePrompt(parsed: ReturnType<typeof parseOntology>): string {
   const children = new Set<string>();
   for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
@@ -3384,9 +3470,103 @@ function buildRoutes(
     if (parsed.classes.size === 0) {
       return void res.json({ started: false, reason: "ontology has no classes" });
     }
+
+    // Two jobs share this route because they share the worker and its
+    // rules, and differ only in what they read:
+    //   refile      — existing pages, correction of `type`
+    //   materialize — journal tags, creation of pages that never existed
+    // Keeping them as one endpoint avoids a second copy of the schema
+    // prompt drifting from this one.
+    const mode = (req.body as { mode?: unknown })?.mode === "materialize"
+      ? "materialize"
+      : "refile";
+
+    if (mode === "materialize") {
+      const journalDays = readJournalTags(home);
+      if (journalDays.length === 0) {
+        return void res.json({
+          started: false,
+          reason: "no journals yet — run 更新 Wiki first, it is what writes the tags",
+        });
+      }
+      const ledger = tallyFromJournals(journalDays);
+      const materializeKey = key + ":materialize";
+      if (running.has(materializeKey)) {
+        return void res.json({ started: false, reason: "materialisation already running" });
+      }
+      const picks = eligibleTags(ledger);
+      if (picks.length === 0) {
+        return void res.json({
+          started: false,
+          reason: `no tag recurred on ${MIN_INSTANCES} or more days yet`,
+        });
+      }
+
+      running.add(materializeKey);
+      const mac = new AbortController();
+      wikiRunAborts.set(materializeKey, mac);
+      pushOntologyLog(
+        materializeKey,
+        `🏗 materialising ${picks.length} subject(s) from ${journalDays.length} day(s) of journal`,
+      );
+
+      void (async () => {
+        try {
+          for (let i = 0; i < picks.length; i += 4) {
+            if (mac.signal.aborted) break;
+            const batch = picks.slice(i, i + 4);
+            pushOntologyLog(
+              materializeKey,
+              `batch ${Math.floor(i / 4) + 1}: ${batch.map((b) => b.tag).join(", ")}`,
+            );
+            await runner.run({
+              userId,
+              workerRole: "wiki-materialize",
+              systemPrompt: ontologyMaterializePrompt(parsed),
+              initialUserMessage: [
+                "Create entity pages for these subjects, using the daily journals as evidence.",
+                "For each tag: search the journal for where it appears, read enough to know",
+                "what it actually is, then create one page under pages/ with the right class.",
+                "",
+                ...batch.map(
+                  (b) => `- ${b.tag} (appeared on ${b.days} day(s), ${b.weeks} week(s))`,
+                ),
+                "",
+                "If a tag is only a theme rather than a thing (e.g. software-architecture),",
+                "do NOT create a page — say so and move on.",
+              ].join("\n"),
+              toolsAllow: ONTOLOGY_MATERIALIZE_TOOLS,
+              timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
+              signal: mac.signal,
+            });
+          }
+          pushOntologyLog(materializeKey, `✅ done — ${picks.length} subject(s) processed`);
+        } catch (err) {
+          pushOntologyLog(
+            materializeKey,
+            `❌ materialise failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          running.delete(materializeKey);
+          wikiRunAborts.delete(materializeKey);
+          setTimeout(() => ontologyLogs.delete(materializeKey), 5 * 60_000);
+        }
+      })();
+
+      return void res.json({
+        started: true,
+        mode,
+        subjects: picks.length,
+        days: journalDays.length,
+      });
+    }
+
     const pages = listPages(home).filter((p) => p.section === "pages");
     if (pages.length === 0) {
-      return void res.json({ started: false, reason: "no pages to migrate" });
+      return void res.json({
+        started: false,
+        reason: "no pages yet — use 生成页面 first, or run 更新 Wiki",
+      });
     }
 
     // Only pages whose class is absent from the schema or abstract need a
@@ -3454,8 +3634,15 @@ function buildRoutes(
   const ontologyMigrateStatus: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
-    const key = runKey(ctx.tenantId, userId) + ":migrate";
-    res.json({ running: running.has(key), log: ontologyLogs.get(key) ?? [] });
+    const base = runKey(ctx.tenantId, userId);
+    const refileKey = base + ":migrate";
+    const matKey = base + ":materialize";
+    const using = running.has(matKey) ? matKey : refileKey;
+    res.json({
+      running: running.has(refileKey) || running.has(matKey),
+      mode: running.has(matKey) ? "materialize" : "refile",
+      log: ontologyLogs.get(using) ?? [],
+    });
   };
 
   const ontologyApplyProposal: PluginRouteHandler = (req: Request, res: Response) => {

@@ -207,5 +207,8 @@
   "ontology.migrateRunning": "Re-filing pages against the current schema…",
   "ontology.refileNeeded": "{n} page(s) still use a class from the old schema.",
   "ontology.refileNow": "Re-file now",
-  "ontology.refileLater": "Later"
+  "ontology.refileLater": "Later",
+  "ontology.materializeTitle": "Create entity pages",
+  "ontology.materializeHelp": "Once the schema is settled, turn the subjects that recur in the journals into pages. A subject that is only a theme is skipped.",
+  "ontology.materialize": "Create pages"
 }

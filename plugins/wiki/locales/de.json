@@ -170,5 +170,8 @@
   "ontology.migrateRunning": "Seiten werden gegen das aktuelle Schema neu zugeordnet…",
   "ontology.refileNeeded": "{n} Seite(n) verwenden noch eine Klasse aus dem alten Schema.",
   "ontology.refileNow": "Jetzt neu zuordnen",
-  "ontology.refileLater": "Später"
+  "ontology.refileLater": "Später",
+  "ontology.materializeTitle": "Entitätsseiten erstellen",
+  "ontology.materializeHelp": "Sobald das Schema steht, werden wiederkehrende Themen aus den Journalen zu Seiten. Reine Themen werden übersprungen.",
+  "ontology.materialize": "Seiten erstellen"
 }

@@ -207,5 +207,8 @@
   "ontology.migrateRunning": "正在按当前 schema 重新梳理页面…",
   "ontology.refileNeeded": "有 {n} 个页面的分类属于旧 schema。",
   "ontology.refileNow": "立即重新梳理",
-  "ontology.refileLater": "稍后"
+  "ontology.refileLater": "稍后",
+  "ontology.materializeTitle": "生成实体页",
+  "ontology.materializeHelp": "schema 稳定后，把 journal 里反复出现的主题生成页面。只是「主题」而非具体事物的会被跳过。",
+  "ontology.materialize": "生成页面"
 }

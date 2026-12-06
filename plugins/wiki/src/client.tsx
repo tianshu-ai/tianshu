@@ -1073,12 +1073,23 @@ function OntologyTab() {
       .finally(() => setBusy(false));
   };
 
-  const startMigrate = () => {
+  const startMigrate = (mode: "refile" | "materialize" = "refile") => {
     setMigrating(true);
     setErr(null);
-    fetch(`${API_BASE}/ontology-migrate`, { method: "POST", credentials: "include" })
+    fetch(`${API_BASE}/ontology-migrate`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    })
       .then((r) => r.json())
-      .then((body: { started?: boolean; reason?: string; pages?: number; stale?: number }) => {
+      .then((body: {
+        started?: boolean;
+        reason?: string;
+        pages?: number;
+        stale?: number;
+        subjects?: number;
+      }) => {
         if (!body.started) setErr(body.reason || t("ontology.cannotStart"));
         load();
       })
@@ -1273,7 +1284,7 @@ function OntologyTab() {
           </div>
           <button
             type="button"
-            onClick={startMigrate}
+            onClick={() => startMigrate("refile")}
             disabled={migrating || migrate?.running || busy || status?.running}
             className="inline-flex shrink-0 items-center gap-1 rounded border border-brand-600/60 px-2 py-1 text-[11px] font-medium text-brand-300 hover:bg-brand-600/15 disabled:opacity-50"
           >
@@ -1307,7 +1318,7 @@ function OntologyTab() {
               <button
                 type="button"
                 onClick={() => {
-                  startMigrate();
+                  startMigrate("refile");
                   setPendingRefile(null);
                 }}
                 disabled={migrating || migrate?.running}
@@ -1338,6 +1349,27 @@ function OntologyTab() {
             </div>
           </details>
         )}
+      </div>
+
+      {/* Materialise: the journals say what recurred; this turns the
+          subjects worth keeping into pages, under the schema just settled.
+          Separate from re-filing because it creates rather than corrects. */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-fg-default">{t("ontology.materializeTitle")}</div>
+            <div className="mt-0.5 text-[11px] text-fg-faint">{t("ontology.materializeHelp")}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => startMigrate("materialize")}
+            disabled={migrating || migrate?.running || busy || status?.running}
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+          >
+            <Boxes size={10} className={migrate?.running ? "animate-pulse" : undefined} />
+            {t("ontology.materialize")}
+          </button>
+        </div>
       </div>
 
       <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
