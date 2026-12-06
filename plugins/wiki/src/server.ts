@@ -1516,6 +1516,7 @@ function ontologyScopeMessage(
   pages: Array<{ path: string }>,
   pendingKb: Array<{ relPath: string }>,
   cursor: { timelineMs: number; knowledgeFiles: string[] },
+  opts?: { timeline?: string; chunkIndex?: number; chunkCount?: number; days?: number },
 ): string {
   const lines = [
     "Evaluate whether the current ontology covers what these sources contain.",
@@ -1527,6 +1528,18 @@ function ontologyScopeMessage(
       : "Timeline considered so far: nothing",
     "",
   ];
+
+  // The conversation slice is delivered as input, not fetched by a tool.
+  // Delegating "go read the history" to the model is what produced three
+  // runs that finished 110 days in two minutes without reading any of it.
+  if (opts?.timeline) {
+    lines.push(
+      `## Conversation transcript — chunk ${(opts.chunkIndex ?? 0) + 1}/${opts.chunkCount ?? 1}, ${opts.days ?? 0} day(s)`,
+      "",
+      opts.timeline,
+      "",
+    );
+  }
   if (pendingKb.length > 0) {
     lines.push(`New knowledge-base files since the last pass (${pendingKb.length}):`);
     for (const f of pendingKb.slice(0, 40)) lines.push(`- ${f.relPath}`);
@@ -2911,6 +2924,70 @@ function buildRoutes(
     });
   };
 
+  /**
+   * Slice the conversation timeline into fixed-size chunks.
+   *
+   * The schema pass used to be told to call wiki_next_day in a loop. Three
+   * prompt revisions later it still read only the knowledge base and
+   * finished 110 days in 116 seconds — the tools were exposed, it simply
+   * never chose them. Reading the history is not a decision to delegate.
+   *
+   * So the plugin walks the timeline itself and hands over the days as
+   * input. The model cannot skip what is already in its message.
+   *
+   * `daysPerChunk` keeps each run inside a sane context: a very busy day
+   * is capped, and 12 ordinary days stay well under the tool-result guard.
+   */
+  const timelineChunks = (
+    userId: string,
+    fromMs: number,
+    daysPerChunk: number,
+    dayMaxChars: number,
+  ): Array<{ fromMs: number; toMs: number; days: number; text: string }> => {
+    const span = messageTimeSpan(ctx.db, userId);
+    if (span.max === 0 || fromMs >= span.max) return [];
+
+    const chunks: Array<{ fromMs: number; toMs: number; days: number; text: string }> = [];
+    let cursor = fromMs;
+    // Bounded loop: 4000 messages per fetch, 200 chunks cap (~years of
+    // history). A runaway here would read the whole DB on every click.
+    for (let guard = 0; guard < 200; guard++) {
+      const batch = listMessagesAfter(ctx.db, userId, cursor, 4000);
+      if (batch.length === 0) break;
+
+      const firstDay = localDay(batch[0]!.created_at, LOCAL_TZ);
+      const daySet = new Set<string>([firstDay]);
+      const lines: string[] = [];
+      let chars = 0;
+      let lastMs = cursor;
+
+      for (const m of batch) {
+        const day = localDay(m.created_at, LOCAL_TZ);
+        if (day !== firstDay && daySet.size >= daysPerChunk) break;
+        daySet.add(day);
+        if (chars < dayMaxChars) {
+          const t = new Intl.DateTimeFormat("en-CA", {
+            timeZone: LOCAL_TZ, hour: "2-digit", minute: "2-digit", hour12: false,
+          }).format(new Date(m.created_at));
+          const line = `[${day} ${t}] ${messageToText(m.role, m.content, m.turn_number)}`;
+          lines.push(line);
+          chars += line.length;
+        }
+        lastMs = m.created_at;
+      }
+
+      chunks.push({
+        fromMs: cursor,
+        toMs: lastMs,
+        days: daySet.size,
+        text: lines.join("\n"),
+      });
+      cursor = lastMs;
+      if (cursor >= span.max) break;
+    }
+    return chunks;
+  };
+
   /** Kick off the refinement worker: read all pages, propose schema changes. */
   const ontologyRefine: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
@@ -2964,19 +3041,78 @@ function buildRoutes(
           refineKey,
           `sources for this run: pages=${pages.length}, newKb=${pendingKb.length}, timelineFrom=${cursor.timelineMs ? new Date(cursor.timelineMs).toISOString() : "start"}`,
         );
-        const scope = ontologyScopeMessage(pages, pendingKb, cursor);
-        const result = await runner.run({
-          userId,
-          workerRole: "wiki-ontology",
-          systemPrompt: ontologyRefinePrompt(cfg),
-          initialUserMessage: scope,
-          toolsAllow: ONTOLOGY_WORKER_TOOLS,
-          timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 20 * 60_000 },
-          signal: ac.signal,
-          onSessionStart: (sid: string) => {
-            pushOntologyLog(refineKey, `session=${sid}`);
-          },
-        });
+        // Read the history in the plugin, not in the model. The days go
+        // into the message; a worker that never calls a tool still gets
+        // them.
+        const chunks = timelineChunks(userId, cursor.timelineMs, 12, 60_000);
+        pushOntologyLog(
+          refineKey,
+          chunks.length === 0
+            ? "timeline: nothing after the cursor"
+            : `timeline: ${chunks.length} chunk(s), ${chunks.reduce((n, c) => n + c.days, 0)} day(s)`,
+        );
+
+        // One run per chunk: each is a digest instruction, and the last one
+        // also compares against the schema and proposes. Splitting keeps a
+        // busy month from blowing the context and makes progress visible.
+        let lastResult: Awaited<ReturnType<typeof runner.run>> | null = null;
+        const digests: string[] = [];
+        const runs = chunks.length > 0 ? chunks : [null];
+        for (let i = 0; i < runs.length; i++) {
+          if (ac.signal.aborted) break;
+          const chunk = runs[i];
+          const isLast = i === runs.length - 1;
+          const prior = digests.length
+            ? `\n\n## What earlier chunks showed\n${digests.join("\n")}`
+            : "";
+          const scope = chunk
+            ? ontologyScopeMessage(pages, pendingKb, cursor, {
+                timeline: chunk.text,
+                chunkIndex: i,
+                chunkCount: runs.length,
+                days: chunk.days,
+              })
+            : ontologyScopeMessage(pages, pendingKb, cursor);
+
+          if (chunk) {
+            pushOntologyLog(
+              refineKey,
+              `chunk ${i + 1}/${runs.length}: ${chunk.days} day(s), ${chunk.text.length} chars${isLast ? " (final — propose now)" : ""}`,
+            );
+          }
+
+          lastResult = await runner.run({
+            userId,
+            workerRole: "wiki-ontology",
+            systemPrompt: ontologyRefinePrompt(cfg),
+            initialUserMessage:
+              scope +
+              prior +
+              (isLast
+                ? "\n\nThis is the last chunk. Read the knowledge base, then call ontology_propose if the evidence warrants a change."
+                : "\n\nReply with a short digest of the recurring kinds and relations this chunk shows. Do NOT propose yet."),
+            toolsAllow: ONTOLOGY_WORKER_TOOLS,
+            timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 20 * 60_000 },
+            signal: ac.signal,
+            onSessionStart: (sid: string) => {
+              pushOntologyLog(refineKey, `session=${sid}`);
+            },
+          });
+          const summary = (lastResult?.summary ?? "").trim();
+          if (summary && !isLast) {
+            digests.push(summary.slice(0, 700));
+            pushOntologyLog(refineKey, `digest ${i + 1}: ${summary.slice(0, 200)}`);
+          }
+          // Advance the ontology cursor past what this chunk covered, so an
+          // interrupted run resumes rather than re-reading.
+          if (chunk) {
+            writeOntologyCursor(home, {
+              timelineMs: chunk.toMs,
+              knowledgeFiles: cursor.knowledgeFiles,
+            });
+          }
+        }
+        const result = lastResult;
         // Report what the worker actually did. Without this the log can
         // show "done" after a run that never opened a source, and there is
         // no way to tell that apart from a genuine "schema needs no change".
