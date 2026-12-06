@@ -370,6 +370,13 @@ const ONTOLOGY_WORKER_TOOLS = [
   "wiki_search",
   "ontology_read",
   "ontology_propose",
+  // The timeline is the primary evidence. Synthesis pages are a derived
+  // and lossy view — a vault with no pages yet still has months of
+  // conversation, and the schema pass has to be able to read it.
+  "wiki_next_day",
+  "wiki_day_done",
+  "wiki_kb_read_file",
+  "wiki_kb_mark_done",
 ];
 
 const AUDIT_WORKER_TOOLS = [
@@ -1525,17 +1532,29 @@ function ontologyRefinePrompt(cfg: EmbeddingConfig | undefined): string {
   return [
     "You are refining a personal memory ontology — the schema that shapes how this user's wiki is stored.",
     "",
+    "## Sources, in order of authority",
+    "",
+    "1. THE CONVERSATION TIMELINE — what the user actually said and did. This is the ground truth, and the only source that exists before any synthesis has happened.",
+    "2. The knowledge base — documents the user supplied.",
+    "3. The existing pages — a derived, lossy view. Use it to see what has already been distilled and where the current schema mis-filed things, never as the only evidence.",
+    "",
+    "A vault with zero pages is still a vault with months of conversation. Never conclude \"nothing to analyse\" without walking the timeline first.",
+    "",
     "## Steps",
     "",
     "1. Call `ontology_read` to get the current schema (Turtle).",
-    "2. Call `wiki_list_pages` to see every page.",
-    "3. Read a representative sample with `wiki_read`: all entities and concepts, plus enough topics/journal pages to see what the memory is about. Stop when you have a clear picture — this is not an exhaustive read.",
-    "4. Determine what the schema is missing:",
+    "2. Walk the timeline: call `wiki_next_day` repeatedly and read each day's raw transcript. After each day call `wiki_day_done` so the cursor advances. Keep going until it reports done — a schema built on two days of chat is a schema for two days of chat.",
+    "   While reading, note recurring things: the kinds of thing that keep coming up, the verbs that describe how they relate, and anything that appears once (which is never a class).",
+    "3. Read the knowledge base: `wiki_kb_read_file` for the files that are new, then `wiki_kb_mark_done`.",
+    "4. Call `wiki_list_pages` and `wiki_read` a sample — what was already synthesised, and which pages sit under a class that does not describe them.",
+    "5. Determine what the schema is missing:",
     "   - entity kinds that keep appearing but have no class",
     "   - relationships described in prose that no property captures",
     "   - classes in the schema that nothing uses",
-    "5. Produce a COMPLETE replacement ttl: current schema + your additions. Keep every existing class and property unless it is clearly dead. Preserve `@prefix` lines and `owl:versionInfo` (bump the patch number).",
-    "6. Call `ontology_propose` with the full ttl text and a short rationale.",
+    "6. Produce a COMPLETE replacement ttl: current schema + your additions. Keep every existing class and property unless it is clearly dead. Preserve `@prefix` lines and `owl:versionInfo` (bump the patch number).",
+    "7. Call `ontology_propose` with the full ttl text and a short rationale.",
+    "",
+    "If the evidence does not justify any change, say so and do not call `ontology_propose`. A stable schema is a result, not a failure.",
     "",
     "## Rules",
     "",
@@ -2896,6 +2915,9 @@ function buildRoutes(
     // ontology seen this?" never disturbs "has the wiki recorded this?".
     const cursor = readOntologyCursor(home);
     const pendingKb = kbFiles.filter((f) => !cursor.knowledgeFiles.includes(f.relPath));
+    // How much conversation exists at all. Zero here means the timeline is
+    // genuinely empty, not that the worker failed to look.
+    const span = messageTimeSpan(ctx.db, userId);
 
     running.add(refineKey);
     const ac = new AbortController();
@@ -2920,17 +2942,21 @@ function buildRoutes(
             pushOntologyLog(refineKey, `session=${sid}`);
           },
         });
-        // Advance only on a completed run: a failed pass has not looked at
-        // anything, and marking it done would skip it forever.
-        if (result?.status === "done") {
-          const maxMs = pages.length > 0
-            ? messageTimeSpan(ctx.db, userId).max
-            : 0;
+        // Advance only when the run both completed and had something to
+        // read. A pass that opened no sources has not seen anything, and
+        // marking the cursor anyway would retire those days and files
+        // forever — which is exactly how a vault with content can report
+        // "0 page(s)" and still move on.
+        const hadSources = pages.length > 0 || pendingKb.length > 0 || span.max > 0;
+        if (result?.status === "done" && hadSources) {
+          const maxMs = span.max;
           writeOntologyCursor(home, {
             ...(maxMs > 0 ? { timelineMs: maxMs } : {}),
             knowledgeFiles: kbFiles.map((f) => f.relPath),
           });
           pushOntologyLog(refineKey, `cursor advanced to ${new Date(maxMs || Date.now()).toISOString()}`);
+        } else if (result?.status === "done") {
+          pushOntologyLog(refineKey, "⚠️ nothing was read — cursor left unchanged");
         }
         pushOntologyLog(refineKey, `✅ refine finished (${result?.status ?? "unknown"})`);
       } catch (err) {
