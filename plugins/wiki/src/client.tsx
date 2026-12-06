@@ -701,6 +701,21 @@ function WikiPanel(_props: PanelProps) {
             const limit = sectionLimits[s] ?? SECTION_PREVIEW_COUNT;
             const visibleItems = isCollapsed ? [] : items.slice(0, limit);
             const hiddenCount = isCollapsed ? items.length : Math.max(0, items.length - limit);
+            // When the section is split by class, each group pages
+            // independently; one shared limit truncated all of them to five
+            // and the "show more" row never appeared because the overall
+            // count had not exceeded the section limit yet.
+            const isTyped = s === "pages" && pagesByType.length > 0;
+            const typeLimit = (t: string): number =>
+              sectionLimits[`${s}/${t}`] ?? SECTION_PREVIEW_COUNT;
+            const typedHidden = isTyped
+              ? pagesByType.reduce(
+                  (n, [type, group]) =>
+                    n + (isCollapsed ? 0 : Math.max(0, group.length - typeLimit(type))),
+                  0,
+                )
+              : 0;
+            const anyHidden = isTyped ? typedHidden > 0 : hiddenCount > 0;
             return (
             <div key={s} className="mb-1">
               <button
@@ -716,12 +731,20 @@ function WikiPanel(_props: PanelProps) {
                   {items.length}
                 </span>
               </button>
-              {(s === "pages" && pagesByType.length > 0
-                ? pagesByType.flatMap(([type, group]) =>
-                    (isCollapsed ? [] : group.slice(0, limit)).map((p) => ({ p, groupHeader: type })),
-                  )
-                : visibleItems.map((p) => ({ p, groupHeader: null as string | null }))
-              ).map(({ p, groupHeader }, idx, arr) => {
+              {(isTyped
+                ? pagesByType.flatMap(([type, group]) => {
+                    const shown = isCollapsed ? [] : group.slice(0, typeLimit(type));
+                    const rest = isCollapsed ? 0 : Math.max(0, group.length - shown.length);
+                    const rows = shown.map((p) => ({ p, groupHeader: type, rest: 0 }));
+                    // The per-group counter lives on the last row of the
+                    // group: one "show N more" at the bottom of the whole
+                    // section is invisible when every group truncates at
+                    // five, because the reader never scrolls past 49 rows.
+                    if (rest > 0 && rows.length > 0) rows[rows.length - 1]!.rest = rest;
+                    return rows;
+                  })
+                : visibleItems.map((p) => ({ p, groupHeader: null as string | null, rest: 0 }))
+              ).map(({ p, groupHeader, rest }, idx, arr) => {
                 // A header is emitted once, before the first page of each class.
                 const prevHeader = idx > 0 ? arr[idx - 1]!.groupHeader : undefined;
                 const showHeader = groupHeader !== null && groupHeader !== prevHeader;
@@ -754,15 +777,46 @@ function WikiPanel(_props: PanelProps) {
                   </div>
                   <ChevronLeft size={12} className="shrink-0 rotate-180 text-fg-fainter opacity-0 group-hover:opacity-100 transition-opacity" />
                 </button>
+                {rest > 0 && groupHeader !== null && (
+                  <button
+                    onClick={() =>
+                      setSectionLimits((prev) => ({
+                        ...prev,
+                        [`${s}/${groupHeader}`]: typeLimit(groupHeader) + 20,
+                      }))
+                    }
+                    className="mb-1 ml-8 flex w-[calc(100%-2rem)] items-center justify-center gap-1 rounded-md px-3 py-1 text-[11px] text-fg-fainter hover:bg-bg-hover hover:text-fg-muted transition-colors"
+                  >
+                    <ChevronDown size={11} />
+                    {t("list.showMore", { n: rest })}
+                  </button>
+                )}
                 </div>
                 );
               })}
-              {!isCollapsed && hiddenCount > 0 && (
+              {!isCollapsed && anyHidden && (
                 <button
-                  onClick={() => setSectionLimits((prev) => ({ ...prev, [s]: limit + 20 }))}
+                  onClick={() =>
+                    setSectionLimits((prev) => {
+                      const next = { ...prev };
+                      if (isTyped) {
+                        // Raise only the groups that still have hidden rows,
+                        // so expanding one does not inflate the others.
+                        for (const [type, group] of pagesByType) {
+                          const cur = next[`${s}/${type}`] ?? SECTION_PREVIEW_COUNT;
+                          if (group.length > cur) next[`${s}/${type}`] = cur + 20;
+                        }
+                      } else {
+                        next[s] = limit + 20;
+                      }
+                      return next;
+                    })
+                  }
                   className="flex w-full items-center justify-center gap-1 rounded-md px-3 py-1.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default transition-colors"
                 >
-                  Show {hiddenCount} more
+                  {t("list.showMore", {
+                    n: isTyped ? typedHidden : hiddenCount,
+                  })}
                 </button>
               )}
             </div>

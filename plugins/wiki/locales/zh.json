@@ -198,5 +198,6 @@
   "ontology.applied": "已采纳",
   "graph.showAll": "全部显示",
   "section.pages": "页面",
-  "section.untyped": "未分类"
+  "section.untyped": "未分类",
+  "list.showMore": "再显示 {n} 条"
 }

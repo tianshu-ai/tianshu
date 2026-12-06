@@ -161,5 +161,6 @@
   "ontology.applied": "übernommen",
   "graph.showAll": "Alle anzeigen",
   "section.pages": "Seiten",
-  "section.untyped": "Unklassifiziert"
+  "section.untyped": "Unklassifiziert",
+  "list.showMore": "{n} weitere anzeigen"
 }

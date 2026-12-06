@@ -198,5 +198,6 @@
   "ontology.applied": "applied",
   "graph.showAll": "Show all",
   "section.pages": "Pages",
-  "section.untyped": "Untyped"
+  "section.untyped": "Untyped",
+  "list.showMore": "Show {n} more"
 }
