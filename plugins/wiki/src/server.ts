@@ -63,6 +63,15 @@ import {
   type JournalLevel,
 } from "./vault.js";
 import { ingestSource } from "./ingest.js";
+import {
+  readLedger,
+  writeLedger,
+  applyObservation,
+  renderLedger,
+  eligibleKinds,
+  MIN_INSTANCES,
+  type OntologyLedger,
+} from "./ontology-ledger.js";
 import { migrateJournalTitles } from "./migrate-titles.js";
 import {
   embed,
@@ -875,6 +884,33 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
         ctx.log.warn(
           `[wiki/embed] write_page ${section}/${slug} SKIPPED — no embedding config in this context`,
         );
+      }
+      // Record the instance in the ontology ledger.
+      //
+      // Every page the index writes is already a judgement about what kind
+      // of thing exists and how it relates to others. That judgement used
+      // to be thrown away the moment the page was saved, which is why the
+      // schema pass later had to re-read months of transcript to reach the
+      // same conclusions — badly, and in fragments. Counting it here makes
+      // the evidence accumulate for free.
+      if (declaredType) {
+        try {
+          const ledger = readLedger(ctx.userHomeDir);
+          const next = applyObservation(ledger, {
+            throughMs: ledger.throughMs,
+            kinds: [{ kind: declaredType, instances: [title] }],
+            relations: (p.relations ?? []).flatMap((r) =>
+              (r.targets ?? []).map((t) => ({
+                relation: r.relation,
+                from: declaredType!,
+                to: t.split("/").pop() ?? t,
+              })),
+            ),
+          });
+          writeLedger(ctx.userHomeDir, next);
+        } catch {
+          /* the page is already written; a ledger miss must not fail it */
+        }
       }
       // Audit progress log (best-effort; no-op when not auditing).
       const rk = runKey(ctx.tenantId, ctx.userId);
@@ -2988,6 +3024,57 @@ function buildRoutes(
     return chunks;
   };
 
+  /**
+   * Pull the observation JSON out of a worker reply.
+   *
+   * The prompt asks for a bare JSON object, but models wrap things. Match
+   * the outermost object that has a `kinds` array and parse that, rather
+   * than trusting the whole reply to be JSON — a digest paragraph before
+   * the data is a normal outcome, not an error.
+   */
+  const extractObservation = (
+    text: string,
+  ): {
+    kinds: Array<{ kind: string; instances: string[] }>;
+    relations: Array<{ relation: string; from: string; to: string }>;
+  } | null => {
+    const start = text.indexOf("{");
+    if (start < 0) return null;
+    // Try progressively shorter tails: the first object that parses wins.
+    for (let end = text.lastIndexOf("}"); end > start; end = text.lastIndexOf("}", end - 1)) {
+      const candidate = text.slice(start, end + 1);
+      try {
+        const parsed = JSON.parse(candidate) as {
+          kinds?: unknown;
+          relations?: unknown;
+        };
+        if (!Array.isArray(parsed.kinds)) continue;
+        const kinds = (parsed.kinds as Array<Record<string, unknown>>)
+          .map((k) => ({
+            kind: typeof k.kind === "string" ? k.kind : "",
+            instances: Array.isArray(k.instances)
+              ? (k.instances as unknown[]).filter((n): n is string => typeof n === "string")
+              : [],
+          }))
+          .filter((k) => k.kind && k.instances.length > 0);
+        const relations = Array.isArray(parsed.relations)
+          ? (parsed.relations as Array<Record<string, unknown>>)
+              .map((r) => ({
+                relation: typeof r.relation === "string" ? r.relation : "",
+                from: typeof r.from === "string" ? r.from : "",
+                to: typeof r.to === "string" ? r.to : "",
+              }))
+              .filter((r) => r.relation && r.from && r.to)
+          : [];
+        return { kinds, relations };
+      } catch {
+        /* try a shorter tail */
+      }
+      if (end <= start + 1) break;
+    }
+    return null;
+  };
+
   /** Kick off the refinement worker: read all pages, propose schema changes. */
   const ontologyRefine: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
@@ -3062,7 +3149,10 @@ function buildRoutes(
           if (ac.signal.aborted) break;
           const chunk = runs[i];
           const isLast = i === runs.length - 1;
-          const prior = digests.length
+          // Non-final passes summarise their own slice. They never see the
+          // accumulated counts — that is deliberate: a digest written while
+          // looking at one slice stays honest about that slice.
+          const prior = digests.length && isLast
             ? `\n\n## What earlier chunks showed\n${digests.join("\n")}`
             : "";
           const scope = chunk
@@ -3073,6 +3163,10 @@ function buildRoutes(
                 days: chunk.days,
               })
             : ontologyScopeMessage(pages, pendingKb, cursor);
+
+          // The final pass decides from the ledger, not from prose. Counts
+          // are checkable; ten digests concatenated are not.
+          const ledgerBlock = isLast ? `\n\n## LEDGER — accumulated across every pass\n${renderLedger(readLedger(home))}\n` : "";
 
           if (chunk) {
             pushOntologyLog(
@@ -3088,10 +3182,17 @@ function buildRoutes(
             initialUserMessage:
               scope +
               prior +
+              ledgerBlock +
               (isLast
-                ? "\n\nThis is the last chunk. Read the knowledge base, then call ontology_propose if the evidence warrants a change."
-                : "\n\nReply with a short digest of the recurring kinds and relations this chunk shows. Do NOT propose yet."),
-            toolsAllow: ONTOLOGY_WORKER_TOOLS,
+                ? "\n\nThis is the last chunk. Decide from the LEDGER above — the counts are the evidence. Read the knowledge base only to judge domain coverage, not to re-derive kinds. Call ontology_propose only for kinds that cleared the threshold, and attach each new class to an existing one.\n\nThen reply with a JSON object and nothing else:\n{\"throughMs\": <number>,\"kinds\":[{\"kind\":\"Agent\",\"instances\":[\"<name>\",\"...\"]}],\"relations\":[{\"relation\":\"assignedTo\",\"from\":\"Project\",\"to\":\"Agent\"}]}\nThe plugin parses this to update the ledger; prose will be discarded."
+                : "\n\nReply with a short digest of the recurring kinds and relations this chunk shows, then a JSON object on its own:\n{\"throughMs\": <number>,\"kinds\":[{\"kind\":\"Agent\",\"instances\":[\"<name>\"]}],\"relations\":[{\"relation\":\"uses\",\"from\":\"Project\",\"to\":\"Technology\"}]}\nThe plugin parses this to update the ledger; prose will be discarded."),
+            // Only the final pass may propose. Earlier passes exist to
+            // observe; a proposal built from one slice is a proposal about
+            // one slice, and four of them arrived at once the last time the
+            // tool was reachable throughout.
+            toolsAllow: isLast
+              ? ONTOLOGY_WORKER_TOOLS
+              : ONTOLOGY_WORKER_TOOLS.filter((t) => t !== "ontology_propose"),
             timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 20 * 60_000 },
             signal: ac.signal,
             onSessionStart: (sid: string) => {
@@ -3103,6 +3204,32 @@ function buildRoutes(
             digests.push(summary.slice(0, 700));
             pushOntologyLog(refineKey, `digest ${i + 1}: ${summary.slice(0, 200)}`);
           }
+          // Parse the structured observation and fold it into the ledger.
+          // The prose digest is a human convenience; the JSON is the data.
+          // A pass that returns no parseable JSON still advances (the days
+          // were read) but contributes nothing to the counts, which is
+          // visible in the log rather than silently assumed.
+          const obs = extractObservation(lastResult?.summary ?? "");
+          if (obs) {
+            const ledger = readLedger(home);
+            const next = applyObservation(ledger, {
+              throughMs: chunk ? chunk.toMs : ledger.throughMs,
+              kinds: obs.kinds,
+              relations: obs.relations.map((r) => ({
+                relation: r.relation,
+                from: r.from,
+                to: r.to,
+              })),
+            });
+            writeLedger(home, next);
+            pushOntologyLog(
+              refineKey,
+              `ledger: +${obs.kinds.length} kind(s), +${obs.relations.length} relation(s) — running total ${Object.keys(next.kinds).length} kind(s)`,
+            );
+          } else {
+            pushOntologyLog(refineKey, "ledger: no parseable JSON in this pass (counts unchanged)");
+          }
+
           // Advance the ontology cursor past what this chunk covered, so an
           // interrupted run resumes rather than re-reading.
           if (chunk) {
@@ -3638,6 +3765,37 @@ function buildRoutes(
     res.json(getKbStatus(userHome));
   };
 
+  /**
+   * Best-effort document shape from the filename.
+   *
+   * Heuristic on purpose: asking a model to classify every file would
+   * double the scan cost to answer a question the name usually settles.
+   * Wrong guesses cost a tally entry, not a schema.
+   */
+  const inferDocType = (relPath: string): string => {
+    const n = relPath.toLowerCase();
+    if (/arch|设计|结构|component|diagram/.test(n)) return "architecture";
+    if (/spec|规范|requirement|协议/.test(n)) return "spec";
+    if (/guide|指南|手册|howto|tutorial|部署/.test(n)) return "guide";
+    if (/research|调研|survey|report|报告/.test(n)) return "research";
+    return "reference";
+  };
+
+  /** Capitalised tokens and known acronyms from a filename, as weak
+   *  evidence of what the document is about. */
+  const fileEntities = (relPath: string): string[] => {
+    const base = relPath.split("/").pop() ?? relPath;
+    const stem = base.replace(/\.[a-z0-9]+$/i, "");
+    const out = new Set<string>();
+    for (const token of stem.split(/[\s_\-.]+/)) {
+      if (token.length < 2) continue;
+      if (/^[A-Z][A-Za-z0-9]{1,}$/.test(token) || /^[A-Z]{2,}$/.test(token)) {
+        out.add(token);
+      }
+    }
+    return [...out].slice(0, 8);
+  };
+
   const kbScan: PluginRouteHandler = async (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) { res.status(401).json({ error: "no_user" }); return; }
@@ -3704,6 +3862,34 @@ function buildRoutes(
               timeouts: { firstResponseMs: 60_000, idleMs: 60_000, maxRunMs: 5 * 60_000 },
               signal: ac.signal,
             });
+            // Record domain evidence while we already know the file. The
+            // schema pass must not re-read the knowledge base to ask "which
+            // fields does this user's reading pile up in" — that question
+            // is answerable here, once per file, for free.
+            try {
+              const ledger = readLedger(userHome);
+              const domain = (file.category || "general").trim() || "general";
+              const prev = ledger.domains[domain] ?? {
+                domain,
+                files: 0,
+                docTypes: {},
+                entities: [],
+              };
+              const docType = inferDocType(file.relPath);
+              ledger.domains[domain] = {
+                domain,
+                files: prev.files + 1,
+                docTypes: {
+                  ...prev.docTypes,
+                  [docType]: (prev.docTypes[docType] ?? 0) + 1,
+                },
+                entities: [...new Set([...prev.entities, ...fileEntities(file.relPath)])].slice(0, 40),
+              };
+              ledger.updatedAt = new Date().toISOString();
+              writeLedger(userHome, ledger);
+            } catch {
+              /* evidence is nice to have; a scan must not fail over it */
+            }
             if (result.status === "done") {
               processed++;
               log.info(`done: ${file.relPath}`);
