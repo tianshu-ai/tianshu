@@ -2925,6 +2925,16 @@ function buildRoutes(
       // answered without guessing from file mtimes alone.
       const runStartedAt = Date.now();
       try {
+        // Instrumentation: record what the run was configured with. The
+        // allow-list is filtered downstream (tool groups, decision model),
+        // so "I passed the name" is not the same as "it was exposed" — and
+        // a summary that only mentions the knowledge base is exactly what
+        // a missing timeline tool would produce.
+        pushOntologyLog(refineKey, `allow-list: ${ONTOLOGY_WORKER_TOOLS.join(", ")}`);
+        pushOntologyLog(
+          refineKey,
+          `sources for this run: pages=${pages.length}, newKb=${pendingKb.length}, timelineFrom=${cursor.timelineMs ? new Date(cursor.timelineMs).toISOString() : "start"}`,
+        );
         const scope = ontologyScopeMessage(pages, pendingKb, cursor);
         const result = await runner.run({
           userId,
