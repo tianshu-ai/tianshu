@@ -405,6 +405,10 @@ const KB_WORKER_TOOLS = [
 // Per-user run lock: only one wiki-worker in flight at a time so two
 // clicks (or two channels) don't double-process the same sessions.
 const running = new Set<string>();
+// Which run keys belong to a schema pass. wiki_day_done advances the wiki
+// cursor, not the ontology one, so without this the shared tool cannot
+// tell the two runs apart when deciding whether to log.
+const ontologyRunKeys = new Set<string>();
 
 /**
  * Abort controllers for every in-flight wiki background job, keyed the
@@ -1253,6 +1257,16 @@ function buildDayDoneTool(): AgentTool {
       const ms = typeof p.throughMs === "number" ? p.throughMs : 0;
       if (!ms) return { ok: false, text: "throughMs is required (use the value from wiki_next_day)." };
       setCursor(tctx.userHomeDir, ms);
+      // The schema pass shares this tool but advances its own cursor, so a
+      // run that reads days is only provable if the ontology cursor moves.
+      // Record the call: without it, "read 114 days" and "read nothing"
+      // both end with the same three log lines.
+      if (ontologyRunKeys.has(runKey(tctx.tenantId, tctx.userId) + ":ontology")) {
+        pushOntologyLog(
+          runKey(tctx.tenantId, tctx.userId) + ":ontology",
+          `day_done: ${new Date(ms).toISOString()} (wiki cursor; ontology cursor unchanged)`,
+        );
+      }
       return { ok: true, text: `Cursor advanced to ${new Date(ms).toISOString()}. Call wiki_next_day for the next day.` };
     },
   };
@@ -1914,6 +1928,13 @@ function buildOntologyProposeTool(): AgentTool {
       }
 
       if (problems.length) {
+        {
+          const rk = runKey(toolCtx.tenantId, toolCtx.userId);
+          pushOntologyLog(
+            rk + ":ontology",
+            `propose: REJECTED (${problems.length} issue(s)) — ${problems[0]?.slice(0, 160)}`,
+          );
+        }
         return {
           ok: false,
           text:
@@ -1925,6 +1946,13 @@ function buildOntologyProposeTool(): AgentTool {
 
       const name = writeProposal(toolCtx.userHomeDir, ttl);
       const added = addedClasses;
+      {
+        // A rejected proposal and a never-attempted one look identical from
+        // the run log ("summary says Proposed, no file on disk"). Record the
+        // outcome at the tool boundary so the panel can tell them apart.
+        const rk = runKey(toolCtx.tenantId, toolCtx.userId);
+        pushOntologyLog(rk + ":ontology", `propose: saved ${name} (+${added.length} classes)`);
+      }
       return {
         ok: true,
         text: [
@@ -2913,6 +2941,7 @@ function buildRoutes(
     const span = messageTimeSpan(ctx.db, userId);
 
     running.add(refineKey);
+    ontologyRunKeys.add(refineKey);
     const ac = new AbortController();
     wikiRunAborts.set(refineKey, ac);
     pushOntologyLog(
@@ -3009,6 +3038,7 @@ function buildRoutes(
         );
       } finally {
         running.delete(refineKey);
+        ontologyRunKeys.delete(refineKey);
         wikiRunAborts.delete(refineKey);
         setTimeout(() => ontologyLogs.delete(refineKey), 5 * 60_000);
       }
