@@ -353,6 +353,16 @@
         "method": "POST",
         "path": "/ontology-infer-apply",
         "handler": "ontology-infer-apply"
+      },
+      {
+        "method": "POST",
+        "path": "/ontology-migrate",
+        "handler": "ontology-migrate"
+      },
+      {
+        "method": "GET",
+        "path": "/ontology-migrate-status",
+        "handler": "ontology-migrate-status"
       }
     ],
     "styles": [
