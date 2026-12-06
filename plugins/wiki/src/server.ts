@@ -123,16 +123,15 @@ import {
 const RECORD_WIKI_STEPS = [
   "You are updating the user's LLM Wiki from their conversation timeline. Work one DAY at a time, chronologically:",
   "1. Call wiki_next_day to fetch the next unrecorded day's raw transcript (timestamped messages, merged across all sessions) + that day's tasks + progress.",
-  "2. Read it, then record across BOTH layers for that day:",
-  "   • TIME (wiki_journal_write): write the daily entry — level=daily, period=<that YYYY-MM-DD> — noting what was done that day, cross-linking the pages it touched with [[pages/slug]].",
-  "   • THEMATIC (wiki_write_page): every synthesis page goes to section=pages. The page's identity comes from the ontology, not from a hand-made category: call ontology_read FIRST in the run, then pass `type` = exactly one of the class ids it lists. Never invent a class id. Put typed edges in `relations` using only the relation ids it lists, and only where the page's class fits the relation's domain and the target's class fits its range. There is no entities/concepts/topics split any more — a cross-day thread is just a page whose type is whatever the ontology says it is.",
-  "   • INSTANCE DISCOVERY — the schema is a checklist, not decoration. Before writing, scan the transcript for each of these and open a page when it is missing:",
-  "       - A person or company named by the user → Person / Organization. A name that only appears inside a technology page is a lost node; the schema has these classes so actors can be linked, once each, across days.",
-  "       - A choice that was settled ('we will do X instead of Y', 'providers cannot be deleted') → Decision. Do not bury a decision inside a summary paragraph.",
-  "       - A capability that started working or was verified end to end ('first run', 'verified on all channels') → Milestone.",
-  "       - A dated empirical check of the platform ('tested X, got Y') → TestRecord.",
-  "       - Something produced (repo, doc, board, script, dataset, output directory) → the matching Artifact subclass.",
-  "     If an existing page already covers the instance, link to it with a relation instead of creating a duplicate. The test is whether a reader could reach it from the graph, not whether the fact appears somewhere in prose.",
+  "2. Read it, then record the day as a TIME entry with TAGS:",
+  "   • TIME (wiki_journal_write): write the daily entry — level=daily, period=<that YYYY-MM-DD> — noting what was done that day. Link to other journal entries with [[journal/...]] where a thread continues.",
+  "   • TAGGING — this is the part the schema depends on. While writing the day, notice the subjects that RECUR: the same tool, system, project, person, problem, or idea showing up again and again. Give each one a tag.",
+  "       - Lowercase kebab-case, in English: `a2a`, `bridge`, `context-compaction`.",
+  "       - Reuse the EXACT label from earlier entries. If unsure how it was written before, search the wiki first (wiki_search) rather than inventing a variant — a synonym splits the count and the ontology pass reads the count.",
+  "       - Tag subjects, not events. `bridge` yes; `fixed-a-bug` no.",
+  "       - A name mentioned once is not a tag. Three mentions on one day is still one day.",
+  "       - A tag does not need a page, and must not be chosen from the current ontology classes. Tags describe what the conversation is about; classes describe what kind of thing exists. Keeping them independent is what lets the ontology learn something it did not already know.",
+  "   • DO NOT create thematic pages (wiki_write_page) in this pass. The vault holds summaries and tags only until the schema has been settled; entity pages are written afterwards, against a schema worth filing them under.",
   "   • TURN INDEX: each transcript line is prefixed with [turn N]. When writing ANY wiki page (journal or thematic), group related messages by topic and note the turn range: '(turns X-Y → recall_range(X, Y))'. This lets a future reader pull back the exact original conversation with recall_range. Always include the turn range — it is the primary index into the session history.",
   "3. Call wiki_day_done({ throughMs }) with the throughMs from wiki_next_day to advance the cursor past that day.",
   "4. ROLL-UPS ARE MANDATORY, not optional. Immediately after wiki_day_done for a day, check whether that day CLOSES a period:",
@@ -318,6 +317,10 @@ function recordWikiPrompt(lang: string | undefined, gaps?: RollupGaps): string {
 
 // Wiki tools the worker is allowed to use (nothing else — it's a
 // focused background job, not a general agent).
+// The record pass writes summaries and tags, nothing else. Entity pages are
+// deliberately absent: a page typed against an unsettled schema is a guess
+// frozen into the vault, and those guesses are what the ontology pass then
+// has to work around.
 const WIKI_WORKER_TOOLS = [
   "wiki_next_day",
   "wiki_day_done",
@@ -325,7 +328,6 @@ const WIKI_WORKER_TOOLS = [
   "wiki_list_pages",
   "wiki_read",
   "wiki_search",
-  "wiki_write_page",
   "wiki_journal_write",
 ];
 
