@@ -2546,9 +2546,6 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
   const [stopping, setStopping] = useState(false);
   const [abortMsg, setAbortMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [auditing, setAuditing] = useState(false);
-  const [auditLog, setAuditLog] = useState<string[]>([]);
-  const [confirmAudit, setConfirmAudit] = useState(false);
   const nav = useChatNav();
 
   const fetchStatus = useCallback(() => {
@@ -2557,41 +2554,23 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
       fetch(`${API_BASE}/status`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
       fetch(`${API_BASE}/embedding-status`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
       fetch(`${API_BASE}/coverage`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
-    ]).then(([kb, wiki, emb, cov]: [KbStatus | null, { running?: boolean; auditing?: boolean; auditLog?: string[]; progress?: number; indexedDays?: number; totalDays?: number; pendingDays?: number } | null, EmbeddingStatus | null, CoverageStatus | null]) => {
+    ]).then(([kb, wiki, emb, cov]: [KbStatus | null, { running?: boolean; progress?: number; indexedDays?: number; totalDays?: number; pendingDays?: number } | null, EmbeddingStatus | null, CoverageStatus | null]) => {
       setKbStatus(kb);
       setSessionStatus(wiki ? { running: !!wiki.running, progress: wiki.progress ?? 0, indexedDays: wiki.indexedDays ?? 0, totalDays: wiki.totalDays ?? 0, pendingDays: wiki.pendingDays ?? 0 } : null);
       setEmbStatus(emb);
       setCoverage(cov);
       const isRunning = !!wiki?.running || false;
-      const isAuditing = !!wiki?.auditing || false;
       setRunning(isRunning);
-      setAuditing(isAuditing);
-      if (wiki?.auditLog) setAuditLog(wiki.auditLog);
       setLoading(false);
     });
   }, []);
 
   useEffect(() => {
     fetchStatus();
-    const id = setInterval(fetchStatus, (running || auditing) ? 2000 : 8000);
+    const id = setInterval(fetchStatus, running ? 2000 : 8000);
     return () => clearInterval(id);
-  }, [fetchStatus, running, auditing]);
+  }, [fetchStatus, running]);
 
-  const triggerAudit = () => {
-    setAuditing(true);
-    setConfirmAudit(false);
-    fetch(`${API_BASE}/audit`, {
-      method: "POST", credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: nav.viewingSessionId ?? null }),
-    })
-      .then((r) => r.json())
-      .then((body: { started?: boolean }) => {
-        if (!body.started) setAuditing(false);
-        else setTimeout(fetchStatus, 2000);
-      })
-      .catch(() => setAuditing(false));
-  };
 
   /** Cancel whatever wiki background job is running for this user —
    *  record, audit or knowledge-base scan. The server aborts all three
@@ -2804,75 +2783,6 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
             <div className="text-xs text-fg-muted">{t("indexing.kbPlaceholder")}</div>
           )}
         </div>
-
-        {/* ③ Audit & cross-link */}
-        <div className="rounded-xl bg-bg-raised/50 p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center justify-center w-7 h-7 rounded-lg bg-purple-500/10">
-              <Share2 size={14} className="text-purple-400" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-medium text-fg-default">{t("indexing.audit")}</div>
-            </div>
-            {auditing ? (
-              <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium bg-purple-500/10 text-purple-400">
-                <Share2 size={10} className="animate-spin" />
-                {t("indexing.auditing")}
-              </span>
-            ) : (
-              <button
-                onClick={() => setConfirmAudit(true)}
-                disabled={running}
-                className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-purple-400 bg-purple-500/10 hover:bg-purple-500/20 transition-colors disabled:opacity-40"
-              >
-                <Share2 size={10} />
-                {t("indexing.runAudit")}
-              </button>
-            )}
-          </div>
-          <div className="text-xs text-fg-muted">
-            {t("indexing.auditDesc")}
-          </div>
-          {auditing && auditLog.length > 0 && (
-            <div className="mt-1 max-h-32 overflow-y-auto rounded-md bg-bg-default/60 p-2 text-xs text-fg-muted font-mono leading-relaxed space-y-0.5">
-              {auditLog.map((line, i) => (
-                <div key={i} className="truncate">{line}</div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Audit confirmation modal */}
-        <Modal
-          isOpen={confirmAudit}
-          onClose={() => !auditing && setConfirmAudit(false)}
-          title={t("audit.title") || "Run Wiki Audit"}
-          size="sm"
-          allowMaximize={false}
-        >
-          <div className="px-4 py-3 text-[13px] text-fg-muted">
-            <p>{t("audit.body1") || "This will scan all wiki pages and rebuild synthesis pages (entities, concepts, topics) with full cross-links."}</p>
-            <p className="mt-2">
-              <strong className="text-amber-500">{t("audit.body2") || "Outdated synthesis pages may be rewritten or deleted. Primary pages (sources, journal, knowledge) are never modified."}</strong>
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                onClick={() => setConfirmAudit(false)}
-                disabled={auditing}
-                className="rounded-md px-3 py-1.5 text-xs text-fg-muted hover:bg-bg-hover transition-colors"
-              >
-                {t("audit.cancel") || "Cancel"}
-              </button>
-              <button
-                onClick={triggerAudit}
-                disabled={auditing}
-                className="rounded-md bg-purple-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-purple-600 transition-colors disabled:opacity-60"
-              >
-                {auditing ? (t("audit.running") || "Running…") : (t("audit.confirm") || "Start Audit")}
-              </button>
-            </div>
-          </div>
-        </Modal>
 
         {/* ④ Semantic search / Embedding */}
         <div className="rounded-xl bg-bg-raised/50 p-3.5 space-y-2.5">

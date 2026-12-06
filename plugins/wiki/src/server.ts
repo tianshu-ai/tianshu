@@ -154,84 +154,6 @@ const RECORD_WIKI_STEPS = [
   "KNOWLEDGE LINKING: before writing any page, search the wiki (wiki_search) for related existing pages and prior journal entries. In the new page, link every related page with [[pages/slug]] wikilinks, and record the typed edges in `relations` so they are queryable rather than only readable. Also UPDATE the related page to add a back-link (a 'Related' or 'See also' section). The goal is that searching any node surfaces its full context: what was discussed (turn ranges + recall_range), what it relates to (typed relations + wikilinks), and when it happened (journal links).",
 ];
 
-// ─── audit prompt ───────────────────────────────────────────────
-// Three-phase wiki audit: (1) read all primary pages to build a
-// global fact index, (2) compare against existing synthesis pages,
-// (3) rewrite / delete / create synthesis pages with full links.
-const AUDIT_WIKI_STEPS = [
-  "You are auditing the user's LLM Wiki for completeness and cross-linking. Work in THREE phases:",
-  "",
-  "## Phase 0 — Load the ontology",
-  "Call ontology_read once. Every page you create or rewrite must declare a `type` from that schema.",
-  "",
-  "## Phase 1 — Read & index primary pages",
-  "Primary (immutable source-of-truth) sections: sources/, journal/, knowledge/.",
-  "1. Call wiki_list_pages to get every page.",
-  "2. Read ALL primary pages (wiki_read). For each, extract:",
-  "   • entities mentioned (projects, people, systems, repos)",
-  "   • concepts mentioned (techniques, patterns, design decisions)",
-  "   • topic threads (a multi-day undertaking, e.g. 'structured compaction')",
-  "   • turn ranges if present (turns X-Y)",
-  "   • source marker (session id, date, KB filename)",
-  "   Build an in-memory fact index: { entity/concept/topic → [list of primary pages that mention it] }.",
-  "",
-  "## Phase 2 — Compare synthesis pages against the index",
-  "Synthesis (rebuildable) pages all live in pages/. Their class comes from the ontology (`type` in frontmatter), not from a directory.",
-  "For each existing page, judge:",
-  "   ✅ KEEP — still accurate and complete; only add missing wikilinks.",
-  "   ♻️ REWRITE — outdated, incomplete, or poorly linked; rewrite from primary sources.",
-  "   ❌ DELETE — duplicate, wrong granularity, or superseded; remove with wiki_delete_page.",
-  "For each fact-index entry with NO synthesis page: mark as 🆕 CREATE.",
-  "",
-  "## Phase 3 — Execute",
-  "Work through the plan:",
-  "   • REWRITE: wiki_write_page with full content re-synthesised from primary pages. Include ALL cross-links and a Sources section at the bottom listing every primary page it drew from.",
-  "   • DELETE: wiki_delete_page to remove obsolete pages.",
-  "   • CREATE: wiki_write_page for new synthesis pages, always with a `type` taken from ontology_read().",
-  "   • KEEP: wiki_write_page to update only the links/Related section.",
-  "   • For EVERY primary page that mentions a synthesis entity/concept/topic: update it to add a back-link in a Related section (if not already present).",
-  "",
-  "## Phase 3.5 — Instance coverage (do this before Phase 4)",
-  "The audit is not only about the pages that exist; it is also about the instances the schema expects and the vault never created. Build a coverage table first:",
-  "1. List the classes actually in use: wiki_list_pages, then wiki_read enough pages to see their `type`.",
-  "2. Call ontology_read. Every concrete class (a class with no subclasses) is an instance kind the vault is supposed to be able to hold.",
-  "3. For each class with zero or suspiciously few pages, ask whether the vault's content describes an instance of it:",
-  "   • Person / Organization — every human or company the pages describe. A name that only appears inside a technology page is a lost node.",
-  "   • Decision — every settled choice ('X instead of Y', 'cannot be deleted', 'must be region-scoped').",
-  "   • Milestone — every first-time success or end-to-end verification.",
-  "   • TestRecord — every dated empirical check of a capability.",
-  "   • Artifact subclasses — every produced repo / doc / board / script / dataset.",
-  "4. For each missing instance: CREATE the page (Phase 3 rules apply — `type` from the ontology, relations to the pages that mention it, a Related section).",
-  "5. Do NOT create a page for a passing mention. The test is: would a reader following the graph expect this node to exist? A decision that shapes future work qualifies; a name dropped once in a list does not.",
-  "Record the before/after count per class in your summary so the gap that was filled is visible.",
-  "",
-  "## Phase 4 — Ontology conformance",
-  "The tenant has a memory ontology (classes + relations). Read it with ontology_read.",
-  "For every synthesis page, check its frontmatter against the schema:",
-  "   ⚠️ MISSING TYPE — the page has no `type`. Pick the best declared class and add it.",
-  "   ⚠️ UNKNOWN TYPE — `type` is not a declared class. Replace it with the closest declared one, or clear it and say so in the summary.",
-  "   ⚠️ UNKNOWN RELATION — a key under `relations` is not a declared object property. Drop it or map it to one that exists.",
-  "   ⚠️ DOMAIN MISMATCH — the page's type is not in that property's domain (e.g. a Person page claiming `produces`, whose domain is Organization).",
-  "   ⚠️ DANGLING TARGET — a relation points at a page path that does not exist.",
-  "",
-  "Fix what is clearly wrong while you are already rewriting the page:",
-  "   • Add a missing type.",
-  "   • Drop relations the schema does not define.",
-  "   • Create the missing synthesis page (Phase 3 CREATE) when a dangling target names something real that deserves its own page.",
-  "   • Delete the relation instead when the target does not deserve a page — do not invent entities to satisfy a link.",
-  "Do NOT add a relation that the schema does not declare. If two pages clearly relate and no property fits, say so in the summary so the schema can be extended.",
-  "",
-  "## Rules",
-  "- Primary pages: add links only, NEVER change their main content.",
-  "- Synthesis pages: full rewrite is fine — they are derived products.",
-  "- Every synthesis page MUST have a 'Sources' section listing its primary-page origins with [[wikilinks]].",
-  "- Every synthesis page MUST have a 'Related' section linking other relevant synthesis pages.",
-  "- Every synthesis page MUST declare a `type` from the ontology.",
-  "- If a primary page has turn ranges, carry them into the synthesis page: '(turns X-Y → recall_range(X, Y))'.",
-  "- Prefer merging small related entities/concepts into one page over many tiny pages.",
-  "- When done, give a summary: pages read / kept / rewritten / deleted / created, plus a count of ontology issues fixed and any schema gaps you noticed.",
-];
-
 /**
  * One source of truth for the "which language should the generated wiki
  * pages be in?" instruction.
@@ -262,9 +184,6 @@ function wikiLangLine(lang: string | undefined): string {
   }
 }
 
-function auditWikiPrompt(lang: string | undefined): string {
-  return [wikiLangLine(lang), ...AUDIT_WIKI_STEPS].filter(Boolean).join("\n");
-}
 
 /** Build the record prompt, prefixing the configured output language
  *  so wiki pages are written in it (not just the session's language). */
@@ -393,19 +312,6 @@ const ONTOLOGY_WORKER_TOOLS = [
   "wiki_kb_mark_done",
 ];
 
-const AUDIT_WORKER_TOOLS = [
-  "wiki_list_pages",
-  "wiki_read",
-  "wiki_search",
-  "wiki_write_page",
-  "wiki_journal_write",
-  "wiki_delete_page",
-  "wiki_lint",
-  // The audit now enforces ontology conformance (Phase 4), so it needs the
-  // schema. It may fix types and relations in place but must not invent
-  // classes — that stays a human decision via the proposal flow.
-  "ontology_read",
-];
 
 const KB_WORKER_TOOLS = [
   "wiki_kb_read_file",
@@ -447,16 +353,6 @@ function pushOntologyLog(key: string, line: string): void {
   if (!arr) { arr = []; ontologyLogs.set(key, arr); }
   arr.push(`${new Date().toISOString().slice(11, 19)} ${line}`);
   if (arr.length > ONTOLOGY_LOG_MAX) arr.splice(0, arr.length - ONTOLOGY_LOG_MAX);
-}
-
-/** Per-user audit progress log (last N lines). Cleared when audit starts. */
-const auditLogs = new Map<string, string[]>();
-const AUDIT_LOG_MAX = 30;
-function pushAuditLog(key: string, line: string): void {
-  let arr = auditLogs.get(key);
-  if (!arr) { arr = []; auditLogs.set(key, arr); }
-  arr.push(line);
-  if (arr.length > AUDIT_LOG_MAX) arr.splice(0, arr.length - AUDIT_LOG_MAX);
 }
 
 function runKey(tenantId: string, userId: string): string {
@@ -546,11 +442,6 @@ function buildReadTool(): AgentTool {
       const section = parts.slice(0, -1).join("/");
       const md = readPage(ctx.userHomeDir, section, slug);
       if (md === null) return { ok: false, text: `Page not found: ${p.path}` };
-      // Audit progress: log reads periodically (not every single page).
-      const rk = runKey(ctx.tenantId, ctx.userId);
-      if (running.has(rk + ":audit")) {
-        pushAuditLog(rk, `📖 read ${p.path}`);
-      }
       return { ok: true, text: md.slice(0, 16000) };
     },
   };
@@ -917,11 +808,6 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
           /* the page is already written; a ledger miss must not fail it */
         }
       }
-      // Audit progress log (best-effort; no-op when not auditing).
-      const rk = runKey(ctx.tenantId, ctx.userId);
-      if (running.has(rk + ":audit")) {
-        pushAuditLog(rk, `✏️ wrote ${section}/${slug} — ${title}`);
-      }
       return { ok: true, text: `wrote ${section}/${slug}` };
     },
   };
@@ -1134,10 +1020,6 @@ function buildDeletePageTool(
         new WikiIndex(db, ctx.userId).removePage(`${section}/${slug}`);
       } catch { /* best-effort */ }
       const reason = p.reason ? ` Reason: ${p.reason}` : "";
-      const rk = runKey(ctx.tenantId, ctx.userId);
-      if (running.has(rk + ":audit")) {
-        pushAuditLog(rk, `🗑️ deleted ${section}/${slug}${reason}`);
-      }
       log.info(`deleted ${section}/${slug}.${reason}`);
       return { ok: true, text: `Deleted ${section}/${slug}.${reason}` };
     },
@@ -2633,7 +2515,6 @@ function buildRoutes(
     }
     const rk = runKey(ctx.tenantId, userId);
     const isRunning = running.has(rk);
-    const isAuditing = running.has(rk + ":audit");
 
     // ?probe=1 (sent by Test Connection) fires a real embedding call;
     // the indexing tab polls without it to avoid per-second API noise.
@@ -2665,8 +2546,6 @@ function buildRoutes(
         : `Embedding probe failed: ${embProbe.detail}`,
       error: embProbe.ok ? undefined : embProbe.detail,
       running: isRunning,
-      auditing: isAuditing,
-      auditLog: isAuditing ? (auditLogs.get(rk) ?? []) : [],
       progress,
       indexedDays,
       totalDays,
@@ -2823,7 +2702,7 @@ function buildRoutes(
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
     const key = runKey(ctx.tenantId, userId);
-    if (running.has(key) || running.has(key + ":audit")) {
+    if (running.has(key)) {
       return void res.json({ started: false, reason: "a wiki update is already running" });
     }
     const runner = ctx.capabilities.get<AgentLoopRunner>("host.agentLoop");
@@ -2875,76 +2754,6 @@ function buildRoutes(
               status === "done"
                 ? `📓 Wiki updated. ${summary}`
                 : `📓 Wiki update finished (${status}). ${summary}`,
-          });
-        } catch {
-          /* inbox is best-effort */
-        }
-      }
-    })();
-
-    res.json({ started: true });
-  };
-
-  // Three-phase audit: read all primary pages, compare synthesis pages,
-  // rewrite/delete/create synthesis with full cross-links. Uses the same
-  // run lock as record so they don't race.
-  const audit: PluginRouteHandler = (req: Request, res: Response) => {
-    const userId = userIdFromReq(req);
-    if (!userId) return void res.status(401).json({ error: "no user context" });
-    const key = runKey(ctx.tenantId, userId);
-    const auditKey = key + ":audit";
-    if (running.has(key) || running.has(auditKey)) {
-      return void res.json({ started: false, reason: "a wiki update is already running" });
-    }
-    const runner = ctx.capabilities.get<AgentLoopRunner>("host.agentLoop");
-    if (!runner) {
-      return void res.status(503).json({ error: "host.agentLoop unavailable" });
-    }
-    const parentSessionId =
-      typeof (req.body as { sessionId?: unknown })?.sessionId === "string"
-        ? (req.body as { sessionId: string }).sessionId
-        : null;
-
-    auditLogs.delete(key); // clear previous audit log
-    pushAuditLog(key, "🔍 Audit started — Phase 1: reading primary pages…");
-    running.add(auditKey);
-    const ac = new AbortController();
-    wikiRunAborts.set(auditKey, ac);
-    void (async () => {
-      let summary = "";
-      let status: string = "error";
-      try {
-        const result = await runner.run({
-          userId,
-          initialUserMessage: auditWikiPrompt(
-            (ctx.tenantConfig as { outputLanguage?: string })?.outputLanguage,
-          ),
-          workerRole: WIKI_WORKER_ROLE,
-          workerSlug: WIKI_WORKER_ROLE,
-          sessionTitle: "Wiki audit",
-          toolsAllow: AUDIT_WORKER_TOOLS,
-          parentSessionId,
-          timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 180 * 60_000 },
-          signal: ac.signal,
-        });
-        summary = result.summary;
-        status = result.status;
-      } catch (err) {
-        summary = err instanceof Error ? err.message : String(err);
-        status = "error";
-      } finally {
-        running.delete(auditKey);
-        wikiRunAborts.delete(auditKey);
-      }
-      if (parentSessionId) {
-        try {
-          const inbox = ctx.capabilities.get<SessionInboxCapability>("host.sessionInbox");
-          await inbox?.enqueue(parentSessionId, {
-            kind: "system_note",
-            text:
-              status === "done"
-                ? `🔍 Wiki audit complete. ${summary}`
-                : `🔍 Wiki audit finished (${status}). ${summary}`,
           });
         } catch {
           /* inbox is best-effort */
@@ -4158,7 +3967,7 @@ function buildRoutes(
     }
     const base = runKey(ctx.tenantId ?? "default", userId);
     const aborted: string[] = [];
-    for (const suffix of ["", ":audit", ":kb"]) {
+    for (const suffix of ["", ":kb", ":ontology", ":migrate", ":materialize"]) {
       const key = base + suffix;
       const ac = wikiRunAborts.get(key);
       if (!ac) continue;
@@ -4228,7 +4037,7 @@ function buildRoutes(
     });
   };
 
-  return { list, read, search, "semantic-search": semanticSearchRoute, status, lint, record, audit, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, ontology: ontologyGet, "ontology-save": ontologyPut, "ontology-refine": ontologyRefine, "ontology-status": ontologyStatus, "ontology-apply": ontologyApplyProposal,
+  return { list, read, search, "semantic-search": semanticSearchRoute, status, lint, record, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, ontology: ontologyGet, "ontology-save": ontologyPut, "ontology-refine": ontologyRefine, "ontology-status": ontologyStatus, "ontology-apply": ontologyApplyProposal,
     "ontology-migrate": ontologyMigrate,
     "ontology-migrate-status": ontologyMigrateStatus,
     "ontology-proposal": ontologyProposalGet,
