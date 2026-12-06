@@ -62,6 +62,24 @@ export interface DomainTally {
   entities: string[];
 }
 
+/** A recurring subject seen in journal entries.
+ *
+ * Counted in *days*, not mentions: a topic named ten times on Tuesday is
+ * still one day. Frequency of days is what separates a standing concern
+ * from a busy afternoon, which is the only distinction that matters when
+ * deciding whether something deserves a class. */
+export interface TagTally {
+  tag: string;
+  /** Distinct dates carrying this tag. */
+  days: number;
+  /** Distinct ISO weeks. */
+  weeks: number;
+  /** Distinct months. */
+  months: number;
+  /** Most recent date seen, so a tag that stopped can be spotted. */
+  lastSeen: string;
+}
+
 export interface OntologyLedger {
   /** Cursor position this ledger has been fed up to. */
   throughMs: number;
@@ -74,6 +92,10 @@ export interface OntologyLedger {
    *  because it answers a different question: not "what keeps happening"
    *  but "where does this user's reading pile up". */
   domains: Record<string, DomainTally>;
+  /** Recurring subjects, keyed by tag. The index fills this as it writes
+   *  daily journals; weekly/monthly/yearly roll-ups carry the same tags up
+   *  so a tag's breadth is visible at every level. */
+  tags: Record<string, TagTally>;
   updatedAt: string;
 }
 
@@ -83,6 +105,7 @@ const EMPTY: OntologyLedger = {
   relations: {},
   onceOnly: {},
   domains: {},
+  tags: {},
   updatedAt: "",
 };
 
@@ -100,10 +123,11 @@ export function readLedger(home: string): OntologyLedger {
       relations: parsed.relations ?? {},
       onceOnly: parsed.onceOnly ?? {},
       domains: parsed.domains ?? {},
+      tags: parsed.tags ?? {},
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
     };
   } catch {
-    return { ...EMPTY, kinds: {}, relations: {}, onceOnly: {}, domains: {} };
+    return { ...EMPTY, kinds: {}, relations: {}, onceOnly: {}, domains: {}, tags: {} };
   }
 }
 
@@ -197,8 +221,82 @@ export function applyObservation(
     relations,
     onceOnly,
     domains: ledger.domains,
+    tags: ledger.tags,
     updatedAt: new Date().toISOString(),
   };
+}
+
+/** ISO week + month keys for a YYYY-MM-DD date, in UTC. */
+function periodKeys(day: string): { week: string; month: string } {
+  const d = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return { week: "", month: "" };
+  const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dow = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dow);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return {
+    week: `${date.getUTCFullYear()}-W${String(week).padStart(2, "0")}`,
+    month: day.slice(0, 7),
+  };
+}
+
+/**
+ * Record one journal entry's tags.
+ *
+ * Idempotent per (tag, day): rewriting the same day must not inflate the
+ * count, because the index rewrites days freely as it refines them.
+ */
+export function applyTags(
+  ledger: OntologyLedger,
+  day: string,
+  tags: string[],
+): OntologyLedger {
+  if (!day || tags.length === 0) return ledger;
+  const { week, month } = periodKeys(day);
+  const next: Record<string, TagTally> = { ...ledger.tags };
+
+  for (const raw of tags) {
+    const tag = raw.trim();
+    if (!tag) continue;
+    const prev = next[tag];
+    // Days are tracked as a set in `_days`; the exported shape keeps
+    // counts, so the set lives only in memory between calls.
+    const days = new Set<string>(
+      (prev as unknown as { _days?: string[] })?._days ?? (prev ? [day] : []),
+    );
+    const before = days.size;
+    days.add(day);
+    const weeks = new Set<string>(
+      (prev as unknown as { _weeks?: string[] })?._weeks ?? (week ? [week] : []),
+    );
+    weeks.add(week);
+    const months = new Set<string>(
+      (prev as unknown as { _months?: string[] })?._months ?? (month ? [month] : []),
+    );
+    months.add(month);
+
+    next[tag] = {
+      tag,
+      days: days.size,
+      weeks: weeks.size,
+      months: months.size,
+      lastSeen: day > (prev?.lastSeen ?? "") ? day : (prev?.lastSeen ?? day),
+      // Internal sets, persisted so a later call can union rather than
+      // guess whether this day was already counted.
+      ...({ _days: [...days], _weeks: [...weeks], _months: [...months] } as object),
+    } as TagTally;
+    void before;
+  }
+
+  return { ...ledger, tags: next, updatedAt: new Date().toISOString() };
+}
+
+/** Tags that recurred on enough distinct days to be structural. */
+export function eligibleTags(ledger: OntologyLedger, minDays = MIN_INSTANCES): TagTally[] {
+  return Object.values(ledger.tags)
+    .filter((t) => t.days >= minDays)
+    .sort((a, b) => b.days - a.days || b.weeks - a.weeks);
 }
 
 /** Kinds that cleared the threshold, strongest first. */
@@ -237,6 +335,23 @@ export function renderLedger(ledger: OntologyLedger): string {
     lines.push("  Below the threshold — do NOT add a class for these:");
     for (const k of below) {
       lines.push(`    ${k.kind}: ${k.instances} instance(s) in ${k.slices} slice(s)`);
+    }
+  }
+
+  const tags = Object.values(ledger.tags).sort((a, b) => b.days - a.days);
+  if (tags.length > 0) {
+    lines.push("", `RECURRING SUBJECTS (tags, threshold: ${MIN_INSTANCES} days)`);
+    const hot = tags.filter((t) => t.days >= MIN_INSTANCES);
+    const cold = tags.filter((t) => t.days < MIN_INSTANCES);
+    if (hot.length) {
+      lines.push("  Structural — recurred on at least " + MIN_INSTANCES + " days:");
+      for (const t of hot.slice(0, 30)) {
+        lines.push(`    ${t.tag}: ${t.days} day(s), ${t.weeks} week(s), ${t.months} month(s) — last ${t.lastSeen}`);
+      }
+    }
+    if (cold.length) {
+      lines.push("  Below the threshold — do NOT create a class for these:");
+      for (const t of cold.slice(0, 20)) lines.push(`    ${t.tag}: ${t.days} day(s)`);
     }
   }
 

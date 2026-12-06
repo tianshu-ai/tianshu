@@ -67,6 +67,7 @@ import {
   readLedger,
   writeLedger,
   applyObservation,
+  applyTags,
   renderLedger,
   eligibleKinds,
   MIN_INSTANCES,
@@ -1421,10 +1422,27 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         links: Type.Optional(
           Type.Array(Type.String(), { description: "Related page paths, e.g. [\"topics/board-plugin\"]." }),
         ),
+        tags: Type.Optional(
+          Type.Array(Type.String(), {
+            description:
+              "Short, stable labels for the things this entry is about — the recurring " +
+              "subjects, not one-off details. Lowercase kebab-case, in English: " +
+              "\"a2a\", \"bridge\", \"context-compaction\". Reuse the exact same label every " +
+              "time the same thing appears; the ontology pass counts how many entries carry " +
+              "each tag, so a synonym splits the count. A tag does not need a page.",
+          }),
+        ),
       }),
     },
     execute: async (raw, ctx: AgentToolContext): Promise<ToolResult> => {
-      const p = raw as { level?: string; period?: string; title?: string; body?: string; links?: string[] };
+      const p = raw as {
+        level?: string;
+        period?: string;
+        title?: string;
+        body?: string;
+        links?: string[];
+        tags?: string[];
+      };
       const level = String(p.level ?? "") as JournalLevel;
       if (!JOURNAL_LEVELS.includes(level)) {
         return { ok: false, text: `Invalid level "${p.level}". Use daily | weekly | monthly | yearly.` };
@@ -1454,6 +1472,23 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           : `${label} · ${ownTitle}`
         : `${level[0]!.toUpperCase()}${level.slice(1)} · ${label}`;
       const links = Array.isArray(p.links) ? p.links.filter((l) => typeof l === "string") : undefined;
+
+      // Tags are normalised here, not by the model: a label written as
+      // "A2A" on Monday and "a2a" on Tuesday must count as one thing, or
+      // the tally that decides whether a class is worth creating is
+      // measuring spelling rather than frequency.
+      const normalizeTag = (raw: string): string =>
+        raw
+          .trim()
+          .toLowerCase()
+          .replace(/[\s_]+/g, "-")
+          .replace(/[^a-z0-9-]/g, "")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "");
+      const tags = Array.isArray(p.tags)
+        ? [...new Set(p.tags.map((t) => (typeof t === "string" ? normalizeTag(t) : "")).filter(Boolean))]
+        : undefined;
+
       const content = renderPage(
         {
           pageType: "journal",
@@ -1464,6 +1499,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           updatedAt: new Date().toISOString(),
           status: "active",
           links,
+          tags,
         },
         `${body}\n`,
       );
@@ -1471,6 +1507,16 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         writePage(file, content);
       } catch (err) {
         return { ok: false, text: `write failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      // Only daily entries see raw days, so only they feed the tally.
+      // Weekly/monthly/yearly carry the same tags upward for reading, but
+      // counting them again would multiply every day by three.
+      if (level === "daily" && tags && tags.length > 0) {
+        try {
+          writeLedger(ctx.userHomeDir, applyTags(readLedger(ctx.userHomeDir), period, tags));
+        } catch {
+          /* the entry is written; a tally miss must not fail it */
+        }
       }
       if (embeddingEnabled(cfg)) {
         const emb = await indexPage(
