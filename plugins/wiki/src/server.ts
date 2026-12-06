@@ -2928,6 +2928,9 @@ function buildRoutes(
     );
 
     void (async () => {
+      // Timestamp of this pass, so "did it create a proposal?" can be
+      // answered without guessing from file mtimes alone.
+      const runStartedAt = Date.now();
       try {
         const scope = ontologyScopeMessage(pages, pendingKb, cursor);
         const result = await runner.run({
@@ -2942,23 +2945,60 @@ function buildRoutes(
             pushOntologyLog(refineKey, `session=${sid}`);
           },
         });
-        // Advance only when the run both completed and had something to
-        // read. A pass that opened no sources has not seen anything, and
-        // marking the cursor anyway would retire those days and files
-        // forever — which is exactly how a vault with content can report
-        // "0 page(s)" and still move on.
-        const hadSources = pages.length > 0 || pendingKb.length > 0 || span.max > 0;
-        if (result?.status === "done" && hadSources) {
-          const maxMs = span.max;
+        // Report what the worker actually did. Without this the log can
+        // show "done" after a run that never opened a source, and there is
+        // no way to tell that apart from a genuine "schema needs no change".
+        const summary = (result?.summary ?? "").trim();
+        if (summary) {
+          pushOntologyLog(refineKey, `summary: ${summary.slice(0, 600)}`);
+        } else {
+          pushOntologyLog(refineKey, "summary: (empty — the worker reported nothing)");
+        }
+
+        // Advance only when the run both completed and read something. A
+        // pass that opened no sources has seen nothing; marking the cursor
+        // anyway retires those days forever, which is how a vault with 114
+        // days of history advanced in seconds having read none of it.
+        //
+        // Evidence of reading, not mere existence of data:
+        //   - the timeline advanced (that only happens via wiki_day_done)
+        //   - the worker named pages or KB files in its summary
+        //   - a proposal was produced
+        const beganAt = cursor.timelineMs;
+        const after = readOntologyCursor(home).timelineMs;
+        const readTimeline = after > beganAt;
+        let proposalMade = false;
+        try {
+          const newest = listProposals(home)[0];
+          proposalMade = !!newest && newest.createdAt > runStartedAt;
+        } catch { /* ignore */ }
+
+        // Reading is only provable two ways: the timeline cursor moved
+        // (wiki_day_done was called) or a proposal was written. A summary
+        // that merely mentions words is not evidence.
+        const evidence = readTimeline || proposalMade;
+
+        if (result?.status === "done" && evidence) {
+          const maxMs = readTimeline ? after : span.max;
           writeOntologyCursor(home, {
             ...(maxMs > 0 ? { timelineMs: maxMs } : {}),
             knowledgeFiles: kbFiles.map((f) => f.relPath),
           });
-          pushOntologyLog(refineKey, `cursor advanced to ${new Date(maxMs || Date.now()).toISOString()}`);
+          pushOntologyLog(
+            refineKey,
+            `cursor advanced to ${new Date(maxMs || Date.now()).toISOString()}` +
+              ` (timeline read: ${readTimeline ? "yes" : "no"}, proposal: ${proposalMade ? "yes" : "no"})`,
+          );
         } else if (result?.status === "done") {
-          pushOntologyLog(refineKey, "⚠️ nothing was read — cursor left unchanged");
+          pushOntologyLog(
+            refineKey,
+            "⚠️ no evidence the worker read anything (no day advanced, no proposal, empty summary) — cursor left unchanged",
+          );
         }
-        pushOntologyLog(refineKey, `✅ refine finished (${result?.status ?? "unknown"})`);
+        pushOntologyLog(
+          refineKey,
+          `✅ refine finished (${result?.status ?? "unknown"}) timeline=${readTimeline ? "read" : "unread"} proposal=${proposalMade ? "yes" : "no"}`,
+        );
       } catch (err) {
         pushOntologyLog(
           refineKey,
