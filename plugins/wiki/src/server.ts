@@ -252,7 +252,8 @@ const WIKI_WORKER_TOOLS = [
   "wiki_read",
   "wiki_search",
   "wiki_journal_write",
-];
+
+  "task_complete",];
 
 /**
  * Tools the ontology refine worker may use.
@@ -297,7 +298,8 @@ const ONTOLOGY_MIGRATE_TOOLS = [
   "wiki_read",
   "ontology_read",
   "wiki_write_page",
-];
+
+  "task_complete",];
 
 const ONTOLOGY_WORKER_TOOLS = [
   "wiki_list_pages",
@@ -312,7 +314,8 @@ const ONTOLOGY_WORKER_TOOLS = [
   "wiki_day_done",
   "wiki_kb_read_file",
   "wiki_kb_mark_done",
-];
+
+  "task_complete",];
 
 
 const KB_WORKER_TOOLS = [
@@ -2033,7 +2036,8 @@ const ONTOLOGY_MATERIALIZE_TOOLS = [
   "wiki_read",
   "ontology_read",
   "wiki_write_page",
-];
+
+  "task_complete",];
 
 /**
  * Tools for the entity pass.
@@ -2057,6 +2061,7 @@ const ONTOLOGY_ENTITY_TOOLS = [
   // still ambiguous. recall_range is the last step, used only when the
   // summaries disagree or the detail matters.
   "recall_range",
+  "task_complete",
 ];
 
 /** Prompt for the entity-extraction pass. */
