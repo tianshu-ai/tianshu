@@ -384,9 +384,19 @@ function runKey(tenantId: string, userId: string): string {
  */
 function isWikiWorker(ctx: AgentToolContext): boolean {
   const scope = ctx.agentScope;
-  if (scope?.kind !== "worker") return false;
-  const kind = scope.workerKind ?? "";
-  return kind === WIKI_WORKER_ROLE || kind.startsWith("wiki-");
+  const kind = scope?.kind === "worker" ? (scope.workerKind ?? "") : "";
+  const ok =
+    scope?.kind === "worker" &&
+    (kind === WIKI_WORKER_ROLE || kind.startsWith("wiki-"));
+  // The gate that decides whether six wiki tools exist at all. Logging it on
+  // stderr because a false here is indistinguishable, from the worker's side,
+  // from the plugin not being loaded.
+  if (!ok) {
+    console.error(
+      `[wiki-boot] isWikiWorker=false scope=${JSON.stringify(scope ?? null)}`,
+    );
+  }
+  return ok;
 }
 
 // ─── agent tools ────────────────────────────────────────────────
