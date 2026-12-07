@@ -394,17 +394,53 @@ export function markMaterialized(
 }
 
 /** Whether a subject needs (re)processing given the current source mtime. */
-export function needsProcessing(
+/** Why a month would be processed again. */
+export type ReprocessReason = "new" | "summary-updated" | "summary-behind" | null;
+
+/**
+ * Decide whether a month needs another pass.
+ *
+ * Three independent reasons, any one sufficient:
+ *
+ *   new             — never processed.
+ *   summary-updated — the monthly summary's own `updatedAt` is newer than the
+ *                     record, so the index rewrote it.
+ *   summary-behind  — the month has daily entries newer than the summary
+ *                     covers. The summary is stale even though nobody rewrote
+ *                     it, and running now would feed the worker a picture of
+ *                     the month that is missing its last days.
+ *
+ * The third case is reported rather than run: the caller should ask the index
+ * to refresh the summary first, otherwise the pass silently works from
+ * outdated material.
+ */
+export function reprocessReason(
   progress: MaterializeProgress,
   key: string,
-  sourceMtime: number | undefined,
-): boolean {
+  summaryUpdatedAt: string | undefined,
+  latestDayInMonth: string | undefined,
+): ReprocessReason {
   const rec = progress.done[key];
-  if (!rec) return true;
-  // No recorded mtime (legacy record, or a source that vanished): treat as
-  // processed unless the caller knows better.
-  if (typeof rec.mtime !== "number" || typeof sourceMtime !== "number") return false;
-  return sourceMtime > rec.mtime + 1000;
+  if (!rec) return "new";
+
+  const doneAt = rec.at ? Date.parse(rec.at) : 0;
+  const updatedAt = summaryUpdatedAt ? Date.parse(summaryUpdatedAt) : 0;
+  if (updatedAt > 0 && doneAt > 0 && updatedAt > doneAt + 1000) {
+    return "summary-updated";
+  }
+
+  // The summary's coverage is its period start; if a daily entry exists past
+  // the summary's own update day, the summary has not caught up. Comparing
+  // against `updatedAt`'s date rather than a parsed coverage field keeps this
+  // working for summaries that do not record one.
+  if (latestDayInMonth && updatedAt > 0) {
+    const coveredThrough = new Date(updatedAt).toISOString().slice(0, 10);
+    if (latestDayInMonth > coveredThrough) return "summary-behind";
+  }
+
+  // Legacy record without a timestamp: leave it alone unless a reason above
+  // applies.
+  return null;
 }
 
 export function resetMaterializeProgress(home: string): void {

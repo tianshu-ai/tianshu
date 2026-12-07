@@ -72,7 +72,7 @@ import {
   eligibleTags,
   readMaterializeProgress,
   markMaterialized,
-  needsProcessing,
+  reprocessReason,
   renderLedger,
   eligibleKinds,
   MIN_INSTANCES,
@@ -3754,13 +3754,59 @@ toolScope: "explicit",
       if (running.has(entityKey)) {
         return void res.json({ started: false, reason: "entity extraction already running" });
       }
+      // Reprocess when the summary was rewritten, or when the month never
+      // ran. A month whose summary is merely behind the daily entries is NOT
+      // run: the worker would be handed a picture of the month missing its
+      // last days and would write pages from it. Those are reported so the
+      // index can refresh them first.
       const progress = readMaterializeProgress(home);
-      const done = new Set(Object.keys(progress.done).map((d) => `month:${d}`));
-      const picks = months.filter((m) => !done.has(`month:${m.period}`));
+      const monthlyDir = path.join(wikiRoot(home), "journal", "monthly");
+      const dailyDir = path.join(wikiRoot(home), "journal", "daily");
+      let dailyNames: string[] = [];
+      try {
+        dailyNames = fs.readdirSync(dailyDir).filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3));
+      } catch {
+        dailyNames = [];
+      }
+      const summaryUpdatedAt = (period: string): string | undefined => {
+        const f = path.join(monthlyDir, `${period}.md`);
+        try {
+          const md = fs.readFileSync(f, "utf8");
+          const m = md.match(/^updatedAt:\s*"?([^"\n]+)"?\s*$/m);
+          return m ? m[1]!.trim() : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const latestDayIn = (period: string): string | undefined => {
+        let latest: string | undefined;
+        for (const d of dailyNames) {
+          if (d.startsWith(period) && (!latest || d > latest)) latest = d;
+        }
+        return latest;
+      };
+
+      const reasons = new Map<string, string>();
+      const picks = months.filter((m) => {
+        const why = reprocessReason(
+          progress,
+          `month:${m.period}`,
+          summaryUpdatedAt(m.period),
+          latestDayIn(m.period),
+        );
+        if (why) reasons.set(m.period, why);
+        return why === "new" || why === "summary-updated";
+      });
+      const behind = [...reasons.entries()]
+        .filter(([, why]) => why === "summary-behind")
+        .map(([per]) => per);
+
       if (picks.length === 0) {
         return void res.json({
           started: false,
-          reason: `all ${months.length} month(s) already processed`,
+          reason: behind.length
+            ? `monthly summar${behind.length === 1 ? "y" : "ies"} behind the daily entries: ${behind.join(", ")} — run 更新 Wiki to refresh them first`
+            : `all ${months.length} month(s) are up to date`,
         });
       }
 
