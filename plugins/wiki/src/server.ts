@@ -2052,6 +2052,11 @@ const ONTOLOGY_ENTITY_TOOLS = [
   "wiki_read",
   "ontology_read",
   "wiki_write_page",
+  // Narrowing down: a monthly summary names the entity, the weekly and daily
+  // entries say what it did, and the original conversation settles anything
+  // still ambiguous. recall_range is the last step, used only when the
+  // summaries disagree or the detail matters.
+  "recall_range",
 ];
 
 /** Prompt for the entity-extraction pass. */
@@ -2086,8 +2091,26 @@ function ontologyEntityPrompt(parsed: ReturnType<typeof parseOntology>): string 
     "days it appeared and the days themselves. Counting was done in code — do not",
     "recount, and do not add new candidates of your own.",
     "",
-    "## Procedure, per candidate",
-    "1. `wiki_read` two or three of the listed days to confirm what this thing IS.",
+    "## Procedure — narrow down in layers, stop as soon as the answer is clear",
+    "The monthly summary you are given tells you WHICH entities matter in this month.",
+    "It rarely tells you enough to write a page, and reading everything to find out",
+    "is wasteful. Go down one layer at a time and stop when you can write factually:",
+    "",
+    "  1. MONTH (given). Names the entities. Do not look for more entities here.",
+    "  2. WEEK — `wiki_read journal/weekly/YYYY-Www` for the weeks this month covers.",
+    "     A week says what happened; often that is enough to know what a thing did.",
+    "  3. DAY — `wiki_read journal/daily/YYYY-MM-DD` for the specific days that",
+    "     mention the entity. Use when the week is too coarse: dates, who decided,",
+    "     what broke, what shipped.",
+    "  4. CONVERSATION — `recall_range(X, Y)` using the 'turns X-Y' marker carried in",
+    "     the daily entry. Use only when the summaries conflict, or when a detail",
+    "     (an exact number, a name, a date) is load-bearing for the page.",
+    "",
+    "Never read the original conversation for a fact a daily entry already states.",
+    "",
+    "## Per entity",
+    "1. Locate where it appears (wiki_search on the name), then read the narrowest",
+    "   layer that answers what it IS.",
     "   A name that turns out to be a product, not a person, gets that class instead.",
     "2. Decide with this order, taking the first that applies:",
     "     a. A human named in the journals?                     → Person",
@@ -3163,6 +3186,29 @@ function buildRoutes(
    * the record pass judged worth keeping — a better candidate list than any
    * lexical scan of the daily prose, which cannot tell 'SAP' from '通过'.
    */
+  /** ISO week keys that fall inside a YYYY-MM month, in order. */
+  const weeksForMonth = (home: string, month: string): string[] => {
+    const dir = path.join(wikiRoot(home), "journal", "weekly");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const keys = names.map((n) => n.slice(0, -3));
+    // A week belongs to the month its Thursday falls in — the ISO rule, and
+    // the only one that keeps the boundary weeks in exactly one month.
+    const wanted = new Set<string>();
+    for (const key of keys) {
+      const r = isoWeekRange(key);
+      if (!r) continue;
+      const mid = new Date(`${r.start}T00:00:00Z`);
+      mid.setUTCDate(mid.getUTCDate() + 3);
+      if (mid.toISOString().slice(0, 7) === month) wanted.add(key);
+    }
+    return [...wanted].sort();
+  };
+
   const readMonthlySummaries = (
     home: string,
   ): Array<{ period: string; body: string }> => {
@@ -3629,6 +3675,15 @@ function buildRoutes(
                 "",
                 "## Monthly summary",
                 month.body,
+                "",
+                weeksForMonth(home, month.period).length
+                  ? `## Weekly entries for ${month.period} (read these before going to days)\n${weeksForMonth(
+                      home,
+                      month.period,
+                    )
+                      .map((w) => `- journal/weekly/${w}`)
+                      .join("\n")}`
+                  : "",
                 "",
                 existing.length
                   ? `## Pages that already exist (link to these; do not create a second page)\n${existing
