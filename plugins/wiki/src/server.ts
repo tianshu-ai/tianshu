@@ -3155,6 +3155,53 @@ function buildRoutes(
     return out.sort((a, b) => b.days - a.days || a.name.localeCompare(b.name));
   };
 
+  /**
+   * Every monthly summary with its body.
+   *
+   * The entry point for entity extraction. A month has already been
+   * compressed from thirty days of activity, so what survives in it is what
+   * the record pass judged worth keeping — a better candidate list than any
+   * lexical scan of the daily prose, which cannot tell 'SAP' from '通过'.
+   */
+  const readMonthlySummaries = (
+    home: string,
+  ): Array<{ period: string; body: string }> => {
+    const dir = path.join(wikiRoot(home), "journal", "monthly");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; body: string }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      const fm = fmEnd >= 0 ? raw.slice(0, fmEnd) : "";
+      const period =
+        (fm.match(/^period:\s*(.+)$/m) ?? [])[1]?.trim().replace(/^"|"$/g, "") ??
+        name.slice(0, -3);
+      const body = fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1).trim() : raw.trim();
+      if (body) out.push({ period, body });
+    }
+    return out.sort((a, b) => a.period.localeCompare(b.period));
+  };
+
+  /** Existing pages as a compact list, so a month's pass links rather than
+   *  duplicates what earlier months already created. */
+  const pagesAlreadyNamed = (
+    home: string,
+  ): Array<{ path: string; title: string; type?: string }> => {
+    return listPages(home)
+      .filter((p) => p.section === "pages")
+      .map((p) => ({ path: p.path, title: p.title, type: p.type }));
+  };
+
   const readJournalEntries = (
     home: string,
   ): Array<{ period: string; body: string }> => {
@@ -3522,27 +3569,21 @@ function buildRoutes(
       rawMode === "materialize" ? "materialize" : rawMode === "entities" ? "entities" : "refile";
 
     if (mode === "entities") {
-      // Candidates come from counting names in the journal prose, not from
-      // asking the model what it noticed. A model asked "who appears often?"
-      // answers with whoever caught its attention; a count answers with
-      // whoever actually appears. Only the count decides what gets a page.
-      const entries = readJournalEntries(home);
-      if (entries.length === 0) {
+      // The worker reads the monthly summaries and names the entities it
+      // finds. An earlier version counted capitalised tokens in the daily
+      // prose and produced 397 candidates — '日志', '通过', 'AI' ranked
+      // alongside actual people. Regex cannot tell a proper noun from a
+      // technical term; reading can.
+      //
+      // Months, not days: a monthly summary is already a compression of the
+      // month, so it lists what mattered and omits what did not. That is the
+      // judgement we want as the input, and it is the same judgement the
+      // ontology pass already trusts.
+      const months = readMonthlySummaries(home);
+      if (months.length === 0) {
         return void res.json({
           started: false,
-          reason: "no journals yet — run 更新 Wiki first",
-        });
-      }
-      const counts = countEntityCandidates(entries);
-      // Two thresholds, not one: days for recurrence, months for reach. A
-      // name that only ever appears inside a single month is usually one
-      // episode, not a standing entity — and single-month names were the
-      // bulk of the 397 the raw count produced.
-      const eligible = counts.filter((c) => c.days >= MIN_INSTANCES && c.months >= 2);
-      if (eligible.length === 0) {
-        return void res.json({
-          started: false,
-          reason: `no candidate appeared on ${MIN_INSTANCES}+ days across 2+ months`,
+          reason: "no monthly summaries yet — run 更新 Wiki first",
         });
       }
 
@@ -3551,12 +3592,12 @@ function buildRoutes(
         return void res.json({ started: false, reason: "entity extraction already running" });
       }
       const progress = readMaterializeProgress(home);
-      const done = new Set(progress.done.map((d) => `entity:${d}`));
-      const picks = eligible.filter((c) => !done.has(`entity:${c.name}`));
+      const done = new Set(progress.done.map((d) => `month:${d}`));
+      const picks = months.filter((m) => !done.has(`month:${m.period}`));
       if (picks.length === 0) {
         return void res.json({
           started: false,
-          reason: `all ${eligible.length} candidate(s) already processed`,
+          reason: `all ${months.length} month(s) already processed`,
         });
       }
 
@@ -3565,31 +3606,36 @@ function buildRoutes(
       wikiRunAborts.set(entityKey, eac);
       pushOntologyLog(
         entityKey,
-        `👥 extracting entities: ${picks.length} candidate(s)` +
-          (done.size ? ` (${done.size} already done)` : ""),
+        `👥 extracting entities from ${picks.length} monthly summar${picks.length === 1 ? "y" : "ies"}`,
       );
 
       void (async () => {
         try {
-          for (let i = 0; i < picks.length; i += 6) {
+          for (const month of picks) {
             if (eac.signal.aborted) break;
-            const batch = picks.slice(i, i + 6);
-            pushOntologyLog(
-              entityKey,
-              `batch ${Math.floor(i / 6) + 1}: ${batch.map((b) => b.name).join(", ")}`,
-            );
+            pushOntologyLog(entityKey, `month ${month.period}`);
+
+            // What has already been created, so this month's pass links to
+            // existing pages instead of writing a second page for the same
+            // person under a slightly different slug. Without it every month
+            // starts from zero knowledge of the months before it.
+            const existing = pagesAlreadyNamed(home);
             const r = await runner.run({
               userId,
               workerRole: "wiki-entity",
               systemPrompt: ontologyEntityPrompt(parsed),
               initialUserMessage: [
-                "Create one page per candidate below. Counts and days are given — read",
-                "two or three of those days to confirm what each thing is.",
+                `Read the summary for ${month.period} and record the entities in it.`,
                 "",
-                ...batch.map(
-                  (c) =>
-                    `- ${c.name} — appeared on ${c.days} day(s), ${c.months} month(s); e.g. ${c.days_list.slice(0, 4).join(", ")}`,
-                ),
+                "## Monthly summary",
+                month.body,
+                "",
+                existing.length
+                  ? `## Pages that already exist (link to these; do not create a second page)\n${existing
+                      .slice(0, 120)
+                      .map((p) => `- ${p.path} — ${p.title}${p.type ? ` (${p.type})` : ""}`)
+                      .join("\n")}`
+                  : "## No pages exist yet.",
               ].join("\n"),
               toolsAllow: ONTOLOGY_ENTITY_TOOLS,
               timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
@@ -3598,13 +3644,11 @@ function buildRoutes(
             const text = (r.summary ?? "").replace(/\s+/g, " ").trim();
             pushOntologyLog(
               entityKey,
-              `batch ${Math.floor(i / 6) + 1} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
+              `${month.period} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
             );
-            if (r.status === "done") {
-              markMaterialized(home, batch.map((c) => `entity:${c.name}`));
-            }
+            if (r.status === "done") markMaterialized(home, [`month:${month.period}`]);
           }
-          pushOntologyLog(entityKey, `✅ done — ${picks.length} candidate(s) processed`);
+          pushOntologyLog(entityKey, `✅ done — ${picks.length} month(s) processed`);
         } catch (err) {
           pushOntologyLog(
             entityKey,
@@ -3620,8 +3664,7 @@ function buildRoutes(
       return void res.json({
         started: true,
         mode,
-        candidates: picks.length,
-        days: entries.length,
+        months: picks.length,
       });
     }
 
