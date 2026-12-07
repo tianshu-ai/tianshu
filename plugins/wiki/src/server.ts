@@ -796,7 +796,10 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       // summary is the worker's claim; this line is the filesystem's.
       {
         const rk = runKey(ctx.tenantId, ctx.userId);
-        pushOntologyLog(rk + ":materialize", `wrote ${file}`);
+        // Relative to the wiki root: an absolute path names the host's
+        // home directory, which the panel has no reason to display.
+        const rel = path.relative(wikiRoot(ctx.userHomeDir), file);
+        pushOntologyLog(rk + ":materialize", `wrote ${rel}`);
         ctx.log.info(`[wiki/write] ${section}/${slug} → ${file}`);
       }
       // Embed for semantic search (best-effort; no-op without a model).
