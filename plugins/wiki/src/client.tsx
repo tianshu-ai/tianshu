@@ -1301,15 +1301,15 @@ function OntologyTab() {
           >
             <RefreshCw
               size={10}
-              className={migrate?.running && migrate.mode !== "materialize" ? "animate-spin" : undefined}
+              className={migrate?.running && (migrate.mode ?? "refile") === "refile" ? "animate-spin" : undefined}
             />
-            {migrate?.running && migrate.mode !== "materialize"
+            {migrate?.running && (migrate.mode ?? "refile") === "refile"
               ? t("ontology.migrating")
               : t("ontology.migrate")}
           </button>
         </div>
 
-        {migrate?.running && migrate.mode !== "materialize" && (
+        {migrate?.running && (migrate.mode ?? "refile") === "refile" && (
           <div className="mb-1.5 text-[11px] text-amber-500">{t("ontology.migrateRunning")}</div>
         )}
 
@@ -1356,7 +1356,7 @@ function OntologyTab() {
         {/* Only this panel's own job. Shared state made materialise's log
             appear under the re-file heading, which read as "the wrong
             button ran". */}
-        {migrate?.mode !== "materialize" && (migrate?.log.length ?? 0) > 0 && (
+        {(migrate?.mode ?? "refile") === "refile" && (migrate?.log.length ?? 0) > 0 && (
           <details className="mt-1">
             <summary className="cursor-pointer text-[10px] text-fg-faint hover:text-fg-muted">
               {t("ontology.log")}
