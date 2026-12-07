@@ -559,15 +559,22 @@ function ProjectHubPanel(_props: PanelProps) {
           <div className="flex items-center justify-center py-8">
             <Loader2 size={16} className="animate-spin text-fg-faint" />
           </div>
+        ) : showSetup || error?.toLowerCase().includes("not configured") ? (
+          /* Setup is reachable on its own. It used to be nested inside the
+             error branch, so a working connection could never be edited —
+             pressing the key button set the flag and the render never looked
+             at it. */
+          <ConnectionSetup
+            onConnected={() => {
+              setShowSetup(false);
+              loadProjects();
+            }}
+          />
         ) : error ? (
-          error.toLowerCase().includes("not configured") || showSetup ? (
-            <ConnectionSetup onConnected={() => { setShowSetup(false); loadProjects(); }} />
-          ) : (
-            <div className="flex items-center gap-2 px-3 py-4 text-rose-400 text-xs">
-              <AlertTriangle size={14} />
-              <span>{error}</span>
-            </div>
-          )
+          <div className="flex items-center gap-2 px-3 py-4 text-rose-400 text-xs">
+            <AlertTriangle size={14} />
+            <span>{error}</span>
+          </div>
         ) : projects.length === 0 ? (
           <div className="text-xs italic text-fg-faint text-center py-8">
             {t("noProjects")}
