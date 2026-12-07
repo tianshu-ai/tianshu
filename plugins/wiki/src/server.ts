@@ -4752,8 +4752,7 @@ const plugin: PluginServerModule = {
         embeddingEnabled(cfg) ? `${cfg!.model}, ${vecNote}` : "off, keyword search"
       })`,
     );
-    return {
-      tools: {
+    const toolExports = {
         WikiNextDayTool: buildNextDayTool(ctx),
         WikiDayDoneTool: buildDayDoneTool(),
         WikiListSourcesTool: buildListSourcesTool(),
@@ -4774,7 +4773,16 @@ const plugin: PluginServerModule = {
         OntologyReadTool: buildOntologyReadTool(),
         OntologyProposeTool: buildOntologyProposeTool(),
         OntologyInferTool: buildOntologyInferTool(),
-      },
+    };
+    // A worker that reports an empty Available list while this line shows
+    // twenty tools localises the loss to the host, not the plugin.
+    ctx.log.info(
+      `wiki tools exported: ${Object.keys(toolExports).length} (${Object.values(toolExports)
+        .map((t) => t.schema.name)
+        .join(", ")})`,
+    );
+    return {
+      tools: toolExports,
       routes: buildRoutes(ctx, cfg),
       capabilityProviders: { "wiki.ingest": buildIngestCapability(ctx) },
       // Per-turn map of the vault: classes, hubs, journal span. Reading it
