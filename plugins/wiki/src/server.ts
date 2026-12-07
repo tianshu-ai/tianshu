@@ -3708,6 +3708,7 @@ function buildRoutes(
             const r = await runner.run({
               userId,
               workerRole: "wiki-entity",
+              workerSlug: "wiki-entity",
               systemPrompt: ontologyEntityPrompt(parsed),
               initialUserMessage: [
                 `Read the summary for ${month.period} and record the entities in it.`,
@@ -3823,6 +3824,7 @@ function buildRoutes(
             await runner.run({
               userId,
               workerRole: "wiki-materialize",
+              workerSlug: "wiki-materialize",
               systemPrompt: ontologyMaterializePrompt(parsed),
               initialUserMessage: [
                 "Create entity pages for these subjects, using the daily journals as evidence.",
@@ -3923,6 +3925,7 @@ function buildRoutes(
           await runner.run({
             userId,
             workerRole: "wiki-migrate",
+            workerSlug: "wiki-migrate",
             systemPrompt: ontologyMigratePrompt(parsed),
             initialUserMessage: [
               "Re-file these pages against the current ontology.",
