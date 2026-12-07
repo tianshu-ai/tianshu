@@ -493,7 +493,10 @@ describe("PluginRegistry", () => {
     await reg.ensureForTenant(ctx);
     reg.toolsForTenant(ctx.tenantId);
     const entries = reg.listForTenant(ctx.tenantId);
-    expect(entries[0]!.state).toBe("failed");
+    // A manifest entry with no matching export costs that one tool, not the
+    // plugin: wiping exports marked the plugin failed while its pages still
+    // said active, and every worker lost every tool it contributed.
+    expect(entries[0]!.state).toBe("active");
     expect(entries[0]!.failedReason).toMatch(/tools\["NotExported"\] missing/);
   });
 

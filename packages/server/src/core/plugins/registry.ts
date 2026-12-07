@@ -827,12 +827,20 @@ export class PluginRegistry {
       for (const t of e.manifest.contributes?.tools ?? []) {
         const tool = toolModules[t.module];
         if (!tool) {
-          // Manifest claimed a tool but exports.tools didn't expose
-          // the matching module. Mark plugin failed so the operator
-          // sees it in /api/plugins; skip emission.
-          e.state = "failed";
-          e.failedReason = `tools["${t.module}"] missing in plugin ${e.manifest.id}`;
-          delete e.exports;
+          // Manifest claimed a tool the module did not export. Skipping it
+          // is the correct local response; wiping `exports` is not. One
+          // stale manifest entry — a build that predates the declaration —
+          // used to delete every tool the plugin contributed and mark it
+          // failed, while its pages kept saying "active": the plugin's own
+          // tools vanished from every worker, including the ones whose
+          // whole job was to call them.
+          log.warn(
+            `[plugin:${e.manifest.id}] tools["${t.module}"] missing — skipping that tool, ` +
+              `keeping the other ${Object.keys(toolModules).length - 1}`,
+          );
+          if (!e.failedReason) {
+            e.failedReason = `tools["${t.module}"] missing — that tool is unavailable`;
+          }
           continue;
         }
         out.push({

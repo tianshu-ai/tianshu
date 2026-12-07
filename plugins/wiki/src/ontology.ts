@@ -162,15 +162,75 @@ function splitStatements(src: string): string[] {
   return out.filter((s) => s.length > 0);
 }
 
+/**
+ * Read the objects of a predicate as class ids.
+ *
+ * Real schemas write domain/range in three shapes, and only the first was
+ * understood:
+ *
+ *   rdfs:range :Project, :Artifact      comma list
+ *   rdfs:range [ owl:unionOf ( :A :B ) ] anonymous union node
+ *   rdfs:range :A                       single ref
+ *
+ * The union form silently produced an empty array, which dropped every
+ * edge in the schema preview and disabled the write-time domain/range
+ * check — the worst kind of failure, because nothing reported it.
+ */
+/**
+ * The object list of `pred` inside one statement.
+ *
+ * A naive `[^;]*?` stops at the first semicolon — but an anonymous blank
+ * node puts one there itself:
+ *
+ *   rdfs:range [ a owl:Class ; owl:unionOf ( :A :B ) ]
+ *
+ * That cut the value off inside the brackets, so every union-typed
+ * domain/range parsed as unknown and silently yielded no edges. Track
+ * bracket and paren depth so only a semicolon at depth zero ends the term.
+ */
+function objectOf(block: string, pred: string): string {
+  const start = block.search(new RegExp(`${pred}\\s+`));
+  if (start < 0) return "";
+  let i = start + block.slice(start).indexOf(" ") + 1;
+  let depth = 0;
+  let inString = false;
+  let out = "";
+  for (; i < block.length; i++) {
+    const ch = block[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === "\\") { out += block[++i] ?? ""; continue; }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === "[" || ch === "(") { depth++; out += ch; continue; }
+    if (ch === "]" || ch === ")") { depth--; out += ch; continue; }
+    if (ch === ";" && depth <= 0) break;
+    out += ch;
+  }
+  return out;
+}
+
 function refs(block: string, pred: string): string[] {
-  const re = new RegExp(`${pred}\\s+([^;]*?)(?=;|$)`, "s");
-  const m = block.match(re);
-  if (!m) return [];
-  return (m[1] ?? "")
-    .split(",")
+  const body = objectOf(block, pred).trim();
+  if (!body) return [];
+
+  // Anonymous union / oneOf node: the class list lives inside the
+  // parentheses of the blank node, not at the predicate's top level.
+  const union = body.match(/owl:(?:unionOf|oneOf)\s*\(([^)]*)\)/);
+  // A self-referencing property (partOf: Artifact -> Artifact) is still
+  // meaningful information, but dagre collapses the edge to nothing, so
+  // the caller tracks it separately.
+  const list = union ? (union[1] ?? "") : body;
+
+  return list
+    .split(/[,\s()]+/)
     .map((s) => s.trim())
     .map((s) => s.replace(/^:|^owl:|^rdfs:/, ""))
-    .filter((s) => /^[A-Za-z][\w-]*$/.test(s));
+    .filter((s) => /^[A-Za-z][\w-]*$/.test(s))
+    // Drop the structural keywords a union literal drags along.
+    .filter((s) => !["a", "owl", "Class", "unionOf", "oneOf"].includes(s));
 }
 
 function literal(block: string, pred: string): string | undefined {
@@ -320,6 +380,14 @@ export interface OntologyEdge {
   relation: string;
   to: string;
   known: boolean;
+  /**
+   * "relation" = a typed edge the writer declared (`relations:`), whose
+   * meaning is in the schema. "link" = a plain cross-reference (`links:`),
+   * which says two pages mention each other and nothing more. The graph
+   * draws them differently; without the second kind the memory graph had
+   * almost no lines while the browse graph looked fully connected.
+   */
+  kind?: "relation" | "link";
 }
 
 export interface OntologyGraph {
@@ -343,7 +411,14 @@ export interface OntologyGraph {
 /** Build the browsable structure: pages as nodes, frontmatter relations as edges. */
 export function buildOntologyGraph(
   parsed: ParsedOntology,
-  pages: Array<{ path: string; section: string; slug: string; title: string; type?: string; relations?: Record<string, string | string[]> }>,
+  pages: Array<{
+    path: string;
+    section: string;
+    slug: string;
+    title: string;
+    type?: string;
+    relations?: Record<string, string | string[]>;
+  }>,
 ): OntologyGraph {
   const classes = classIdSet(parsed);
   const nodes: OntologyNode[] = [];
@@ -371,7 +446,7 @@ export function buildOntologyGraph(
       if (!known) unknownRelations.add(rel);
       for (const t of Array.isArray(target) ? target : [target]) {
         if (!t) continue;
-        edges.push({ from: p.path, relation: rel, to: t, known });
+        edges.push({ from: p.path, relation: rel, to: t, known, kind: "relation" });
       }
     }
   }

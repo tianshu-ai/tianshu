@@ -6,7 +6,7 @@
 // GET /api/p/wiki/{list,read,search}. Refreshes on workspace changes.
 
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, ChevronRight, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus } from "lucide-react";
+import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, ChevronRight, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus, User } from "lucide-react";
 
 // react-force-graph-2d pulls in the whole d3-force / canvas stack, so
 // load it lazily — it only ships in a separate chunk fetched when the
@@ -36,14 +36,12 @@ const API_BASE = "/api/p/wiki";
  *  English SECTION_LABEL below stays as a fallback for unknown ids. */
 const SECTION_LABEL_KEY: Record<string, string> = {
   knowledge: "section.knowledge",
+  sources: "section.sources",
+  pages: "section.pages",
   "journal/daily": "section.daily",
   "journal/weekly": "section.weekly",
   "journal/monthly": "section.monthly",
   "journal/yearly": "section.yearly",
-  topics: "section.topics",
-  entities: "section.entities",
-  concepts: "section.concepts",
-  sources: "section.sources",
 };
 
 interface WikiPage {
@@ -52,29 +50,31 @@ interface WikiPage {
   title: string;
   updatedAt?: string;
   path: string;
+  /** Ontology class, used to split the `pages` section into kinds. */
+  type?: string;
 }
 
+// Must match what the server actually returns (vault.ts SECTIONS). It
+// listed topics/entities/concepts, which no longer exist as directories —
+// so the browse list grouped pages under keys this array never named and
+// dropped them from the render. `pages/` was missing entirely.
 const SECTION_ORDER = [
   "knowledge",
+  "sources",
+  "pages",
   "journal/daily",
   "journal/weekly",
   "journal/monthly",
   "journal/yearly",
-  "topics",
-  "entities",
-  "concepts",
-  "sources",
 ];
 const SECTION_LABEL: Record<string, string> = {
   knowledge: "Knowledge",
+  sources: "Sources",
+  pages: "Pages",
   "journal/daily": "Daily",
   "journal/weekly": "Weekly",
   "journal/monthly": "Monthly",
   "journal/yearly": "Yearly",
-  topics: "Topics",
-  entities: "Entities",
-  concepts: "Concepts",
-  sources: "Sources",
 };
 /** Sections with many entries show this many initially; click "Show more" to expand. */
 const SECTION_PREVIEW_COUNT = 5;
@@ -321,6 +321,31 @@ function WikiPanel(_props: PanelProps) {
     for (const k of Object.keys(by)) by[k]!.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
     return by;
   }, [pages, filter, sourceFilter, searchMode, dateRange, pageDate]);
+
+  /**
+   * The `pages` section split by ontology class.
+   *
+   * Section alone stopped being useful once every synthesis page moved
+   * into pages/: forty-nine entries in one flat list, ordered by date,
+   * with no way to see that sixteen of them are technologies and five are
+   * projects. Grouping by class restores the axis a reader actually
+   * navigates by, and the counts answer "what is in here" at a glance.
+   */
+  const pagesByType = useMemo(() => {
+    const list = grouped["pages"] ?? [];
+    const by = new Map<string, WikiPage[]>();
+    for (const p of list) {
+      const key = p.type ?? "";
+      by.set(key, [...(by.get(key) ?? []), p]);
+    }
+    // Largest group first; untyped last, because "no class yet" is a
+    // to-do rather than a category someone navigates to.
+    return [...by.entries()].sort((a, b) => {
+      if (a[0] === "") return 1;
+      if (b[0] === "") return -1;
+      return b[1].length - a[1].length || a[0].localeCompare(b[0]);
+    });
+  }, [grouped]);
 
   // Recently updated pages (top 5, across all sections)
   const recentPages = useMemo(() => {
@@ -676,6 +701,21 @@ function WikiPanel(_props: PanelProps) {
             const limit = sectionLimits[s] ?? SECTION_PREVIEW_COUNT;
             const visibleItems = isCollapsed ? [] : items.slice(0, limit);
             const hiddenCount = isCollapsed ? items.length : Math.max(0, items.length - limit);
+            // When the section is split by class, each group pages
+            // independently; one shared limit truncated all of them to five
+            // and the "show more" row never appeared because the overall
+            // count had not exceeded the section limit yet.
+            const isTyped = s === "pages" && pagesByType.length > 0;
+            const typeLimit = (t: string): number =>
+              sectionLimits[`${s}/${t}`] ?? SECTION_PREVIEW_COUNT;
+            const typedHidden = isTyped
+              ? pagesByType.reduce(
+                  (n, [type, group]) =>
+                    n + (isCollapsed ? 0 : Math.max(0, group.length - typeLimit(type))),
+                  0,
+                )
+              : 0;
+            const anyHidden = isTyped ? typedHidden > 0 : hiddenCount > 0;
             return (
             <div key={s} className="mb-1">
               <button
@@ -691,9 +731,36 @@ function WikiPanel(_props: PanelProps) {
                   {items.length}
                 </span>
               </button>
-              {visibleItems.map((p) => (
+              {(isTyped
+                ? pagesByType.flatMap(([type, group]) => {
+                    const shown = isCollapsed ? [] : group.slice(0, typeLimit(type));
+                    const rest = isCollapsed ? 0 : Math.max(0, group.length - shown.length);
+                    const rows = shown.map((p) => ({ p, groupHeader: type, rest: 0 }));
+                    // The per-group counter lives on the last row of the
+                    // group: one "show N more" at the bottom of the whole
+                    // section is invisible when every group truncates at
+                    // five, because the reader never scrolls past 49 rows.
+                    if (rest > 0 && rows.length > 0) rows[rows.length - 1]!.rest = rest;
+                    return rows;
+                  })
+                : visibleItems.map((p) => ({ p, groupHeader: null as string | null, rest: 0 }))
+              ).map(({ p, groupHeader, rest }, idx, arr) => {
+                // A header is emitted once, before the first page of each class.
+                const prevHeader = idx > 0 ? arr[idx - 1]!.groupHeader : undefined;
+                const showHeader = groupHeader !== null && groupHeader !== prevHeader;
+                return (
+                <div key={p.path}>
+                  {showHeader && (
+                    <div className="flex items-center gap-1.5 px-3 pt-2 pb-0.5 text-[11px] font-medium uppercase tracking-wide text-fg-fainter">
+                      <span className="inline-block h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: p.type ? classColor(p.type) : "#6b7280" }} />
+                      {p.type || t("section.untyped")}
+                      <span className="ml-1 normal-case text-fg-fainter/70">
+                        {pagesByType.find(([k]) => k === (p.type ?? ""))?.[1].length ?? 0}
+                      </span>
+                    </div>
+                  )}
                 <button
-                  key={p.path}
                   onClick={() => openPage(p.path)}
                   className="group flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-bg-hover"
                 >
@@ -710,13 +777,46 @@ function WikiPanel(_props: PanelProps) {
                   </div>
                   <ChevronLeft size={12} className="shrink-0 rotate-180 text-fg-fainter opacity-0 group-hover:opacity-100 transition-opacity" />
                 </button>
-              ))}
-              {!isCollapsed && hiddenCount > 0 && (
+                {rest > 0 && groupHeader !== null && (
+                  <button
+                    onClick={() =>
+                      setSectionLimits((prev) => ({
+                        ...prev,
+                        [`${s}/${groupHeader}`]: typeLimit(groupHeader) + 20,
+                      }))
+                    }
+                    className="mb-1 ml-8 flex w-[calc(100%-2rem)] items-center justify-center gap-1 rounded-md px-3 py-1 text-[11px] text-fg-fainter hover:bg-bg-hover hover:text-fg-muted transition-colors"
+                  >
+                    <ChevronDown size={11} />
+                    {t("list.showMore", { n: rest })}
+                  </button>
+                )}
+                </div>
+                );
+              })}
+              {!isCollapsed && anyHidden && (
                 <button
-                  onClick={() => setSectionLimits((prev) => ({ ...prev, [s]: limit + 20 }))}
+                  onClick={() =>
+                    setSectionLimits((prev) => {
+                      const next = { ...prev };
+                      if (isTyped) {
+                        // Raise only the groups that still have hidden rows,
+                        // so expanding one does not inflate the others.
+                        for (const [type, group] of pagesByType) {
+                          const cur = next[`${s}/${type}`] ?? SECTION_PREVIEW_COUNT;
+                          if (group.length > cur) next[`${s}/${type}`] = cur + 20;
+                        }
+                      } else {
+                        next[s] = limit + 20;
+                      }
+                      return next;
+                    })
+                  }
                   className="flex w-full items-center justify-center gap-1 rounded-md px-3 py-1.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default transition-colors"
                 >
-                  Show {hiddenCount} more
+                  {t("list.showMore", {
+                    n: isTyped ? typedHidden : hiddenCount,
+                  })}
                 </button>
               )}
             </div>
@@ -904,6 +1004,25 @@ function OntologyTab() {
     { name: string; proposal: InstanceProposalView } | null
   >(null);
   const [inferring, setInferring] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [migrate, setMigrate] = useState<{
+    running: boolean;
+    mode?: "refile" | "materialize" | "entities";
+    log: string[];
+    journalDays?: number;
+    tags?: number;
+    subjects?: number;
+    threshold?: number;
+    months?: number;
+    monthsPending?: number;
+    monthPeriods?: string[];
+  } | null>(null);
+  /** Pages left inconsistent by the schema just applied. Cleared on re-file
+   *  or when the user dismisses the prompt; not a persisted state. */
+  const [pendingRefile, setPendingRefile] = useState<{
+    count: number;
+    samples: string[];
+  } | null>(null);
   const [preview, setPreview] = useState<{
     name: string;
     ttl: string;
@@ -922,11 +1041,20 @@ function OntologyTab() {
       fetch(`${API_BASE}/ontology-infer-status`, { credentials: "include" })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
+      fetch(`${API_BASE}/ontology-migrate-status`, { credentials: "include" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ])
-      .then(([o, st, inf]: [OntologyPayload, OntologyStatusPayload, InstanceStatusPayload | null]) => {
+      .then(([o, st, inf, mig]: [
+        OntologyPayload,
+        OntologyStatusPayload,
+        InstanceStatusPayload | null,
+        { running: boolean; log: string[] } | null,
+      ]) => {
         setData(o);
         setStatus(st);
         setInfer(inf);
+        setMigrate(mig);
       })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
@@ -938,10 +1066,10 @@ function OntologyTab() {
 
   // Poll while the worker runs so the log and proposal list stay live.
   useEffect(() => {
-    if (!status?.running && !infer?.running) return;
+    if (!status?.running && !infer?.running && !migrate?.running) return;
     const id = setInterval(load, 2500);
     return () => clearInterval(id);
-  }, [status?.running, infer?.running, load]);
+  }, [status?.running, infer?.running, migrate?.running, load]);
 
   const refine = () => {
     setBusy(true);
@@ -954,6 +1082,30 @@ function OntologyTab() {
       })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
+  };
+
+  const startMigrate = (mode: "refile" | "materialize" | "entities" = "refile") => {
+    setMigrating(true);
+    setErr(null);
+    fetch(`${API_BASE}/ontology-migrate`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    })
+      .then((r) => r.json())
+      .then((body: {
+        started?: boolean;
+        reason?: string;
+        pages?: number;
+        stale?: number;
+        subjects?: number;
+      }) => {
+        if (!body.started) setErr(body.reason || t("ontology.cannotStart"));
+        load();
+      })
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setMigrating(false));
   };
 
   const startInfer = () => {
@@ -1026,9 +1178,25 @@ function OntologyTab() {
       body: JSON.stringify({ name }),
     })
       .then(async (r) => {
-        const body = await r.json();
+        const body = (await r.json()) as {
+          message?: string;
+          error?: string;
+          needsRefile?: number;
+          staleSamples?: string[];
+        };
         if (!r.ok) throw new Error(body.message || body.error || `HTTP ${r.status}`);
         load();
+        // Applying a schema leaves pages typed under the old shape
+        // untouched. Say how many, and offer the next step rather than
+        // letting the mismatch surface later as "the graph looks wrong".
+        if (body.needsRefile && body.needsRefile > 0) {
+          setPendingRefile({
+            count: body.needsRefile,
+            samples: body.staleSamples ?? [],
+          });
+        } else {
+          setPendingRefile(null);
+        }
       })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
@@ -1116,69 +1284,60 @@ function OntologyTab() {
       {/* Instance inference: the schema names the classes, this fills them
           in. Runs a worker that reads every untyped page and records a
           verdict, then writes to frontmatter only after a human applies it. */}
+      {/* Re-file: after a schema change, pages typed under the old shape
+          are stale. This reads pages only (never the transcript) and
+          rewrites `type` where the schema no longer fits. */}
+
+      {/* Build: the one page-producing pass. Reads the monthly summaries,
+          extracts the entities they name, and writes pages against the
+          current schema — merging with what already exists and carrying the
+          entities it decided forward to the next month. */}
       <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
         <div className="mb-2 flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium text-fg-default">{t("ontology.inferTitle")}</div>
-            <div className="mt-0.5 text-[11px] text-fg-faint">{t("ontology.inferHelp")}</div>
+            <div className="text-xs font-medium text-fg-default">{t("ontology.buildTitle")}</div>
+            <div className="mt-0.5 text-[11px] text-fg-faint">{t("ontology.buildHelp")}</div>
           </div>
           <button
             type="button"
-            onClick={startInfer}
-            disabled={inferring || infer?.running || busy}
+            onClick={() => startMigrate("entities")}
+            disabled={migrating || migrate?.running || busy || status?.running}
             className="inline-flex shrink-0 items-center gap-1 rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
           >
-            <Sparkles size={10} className={infer?.running ? "animate-pulse" : undefined} />
-            {infer?.running ? t("ontology.inferring") : t("ontology.infer")}
+            <Boxes
+              size={10}
+              className={migrate?.running && migrate.mode === "entities" ? "animate-pulse" : undefined}
+            />
+            {migrate?.running && migrate.mode === "entities"
+              ? t("ontology.building")
+              : t("ontology.build")}
           </button>
         </div>
 
-        {infer?.running && (
-          <div className="mb-1.5 text-[11px] text-amber-500">
-            {t("ontology.inferProgress", { n: infer.classifiedSoFar })}
+        {!migrate?.running && migrate && (
+          <div className="text-[11px] text-fg-fainter">
+            {t("ontology.buildStats", {
+              months: migrate.months ?? 0,
+              pending: migrate.monthsPending ?? 0,
+            })}
+            {(migrate.monthPeriods?.length ?? 0) > 0 && (
+              <div className="mt-1 truncate font-mono text-[10px] text-fg-faint">
+                {migrate.monthPeriods!.join(" · ")}
+              </div>
+            )}
           </div>
         )}
 
-        {(infer?.proposals.length ?? 0) > 0 ? (
-          <div className="space-y-1">
-            {infer!.proposals.map((p) => (
-              <div key={p.name} className="flex items-center gap-1.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => openInferProposal(p.name)}
-                  className="min-w-0 flex-1 truncate text-left font-mono text-fg-muted hover:text-fg-default hover:underline"
-                  title={t("ontology.viewProposal")}
-                >
-                  {p.name}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyInferProposal(p.name)}
-                  disabled={busy}
-                  className="shrink-0 rounded border border-border-default px-1.5 py-0.5 text-fg-muted hover:bg-bg-hover hover:text-fg-default disabled:opacity-50"
-                >
-                  {t("ontology.inferApply")}
-                </button>
-              </div>
+        {migrate?.running && migrate.mode === "entities" && (
+          <div className="text-[11px] text-amber-500">{t("ontology.buildRunning")}</div>
+        )}
+
+        {migrate?.mode === "entities" && (migrate?.log.length ?? 0) > 0 && (
+          <div className="mt-1 max-h-40 space-y-0.5 overflow-y-auto rounded-md bg-bg-default/60 p-2 font-mono text-[10px] leading-relaxed text-fg-muted">
+            {migrate!.log.map((line, i) => (
+              <div key={i} className="truncate">{line}</div>
             ))}
           </div>
-        ) : (
-          !infer?.running && (
-            <div className="text-[11px] text-fg-fainter">{t("ontology.inferNone")}</div>
-          )
-        )}
-
-        {(infer?.log.length ?? 0) > 0 && (
-          <details className="mt-1.5">
-            <summary className="cursor-pointer text-[10px] text-fg-faint hover:text-fg-muted">
-              {t("ontology.log")}
-            </summary>
-            <div className="mt-1 max-h-32 overflow-y-auto font-mono text-[10px] leading-relaxed text-fg-fainter">
-              {infer!.log.map((line, i) => (
-                <div key={i}>{line}</div>
-              ))}
-            </div>
-          </details>
         )}
       </div>
 
@@ -2290,9 +2449,6 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
   const [stopping, setStopping] = useState(false);
   const [abortMsg, setAbortMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [auditing, setAuditing] = useState(false);
-  const [auditLog, setAuditLog] = useState<string[]>([]);
-  const [confirmAudit, setConfirmAudit] = useState(false);
   const nav = useChatNav();
 
   const fetchStatus = useCallback(() => {
@@ -2301,41 +2457,23 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
       fetch(`${API_BASE}/status`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
       fetch(`${API_BASE}/embedding-status`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
       fetch(`${API_BASE}/coverage`, { credentials: "include" }).then((r) => r.json()).catch(() => null),
-    ]).then(([kb, wiki, emb, cov]: [KbStatus | null, { running?: boolean; auditing?: boolean; auditLog?: string[]; progress?: number; indexedDays?: number; totalDays?: number; pendingDays?: number } | null, EmbeddingStatus | null, CoverageStatus | null]) => {
+    ]).then(([kb, wiki, emb, cov]: [KbStatus | null, { running?: boolean; progress?: number; indexedDays?: number; totalDays?: number; pendingDays?: number } | null, EmbeddingStatus | null, CoverageStatus | null]) => {
       setKbStatus(kb);
       setSessionStatus(wiki ? { running: !!wiki.running, progress: wiki.progress ?? 0, indexedDays: wiki.indexedDays ?? 0, totalDays: wiki.totalDays ?? 0, pendingDays: wiki.pendingDays ?? 0 } : null);
       setEmbStatus(emb);
       setCoverage(cov);
       const isRunning = !!wiki?.running || false;
-      const isAuditing = !!wiki?.auditing || false;
       setRunning(isRunning);
-      setAuditing(isAuditing);
-      if (wiki?.auditLog) setAuditLog(wiki.auditLog);
       setLoading(false);
     });
   }, []);
 
   useEffect(() => {
     fetchStatus();
-    const id = setInterval(fetchStatus, (running || auditing) ? 2000 : 8000);
+    const id = setInterval(fetchStatus, running ? 2000 : 8000);
     return () => clearInterval(id);
-  }, [fetchStatus, running, auditing]);
+  }, [fetchStatus, running]);
 
-  const triggerAudit = () => {
-    setAuditing(true);
-    setConfirmAudit(false);
-    fetch(`${API_BASE}/audit`, {
-      method: "POST", credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: nav.viewingSessionId ?? null }),
-    })
-      .then((r) => r.json())
-      .then((body: { started?: boolean }) => {
-        if (!body.started) setAuditing(false);
-        else setTimeout(fetchStatus, 2000);
-      })
-      .catch(() => setAuditing(false));
-  };
 
   /** Cancel whatever wiki background job is running for this user —
    *  record, audit or knowledge-base scan. The server aborts all three
@@ -2548,75 +2686,6 @@ function IndexingTab({ onIndexed }: { onIndexed?: () => void }) {
             <div className="text-xs text-fg-muted">{t("indexing.kbPlaceholder")}</div>
           )}
         </div>
-
-        {/* ③ Audit & cross-link */}
-        <div className="rounded-xl bg-bg-raised/50 p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center justify-center w-7 h-7 rounded-lg bg-purple-500/10">
-              <Share2 size={14} className="text-purple-400" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-medium text-fg-default">{t("indexing.audit")}</div>
-            </div>
-            {auditing ? (
-              <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium bg-purple-500/10 text-purple-400">
-                <Share2 size={10} className="animate-spin" />
-                {t("indexing.auditing")}
-              </span>
-            ) : (
-              <button
-                onClick={() => setConfirmAudit(true)}
-                disabled={running}
-                className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-purple-400 bg-purple-500/10 hover:bg-purple-500/20 transition-colors disabled:opacity-40"
-              >
-                <Share2 size={10} />
-                {t("indexing.runAudit")}
-              </button>
-            )}
-          </div>
-          <div className="text-xs text-fg-muted">
-            {t("indexing.auditDesc")}
-          </div>
-          {auditing && auditLog.length > 0 && (
-            <div className="mt-1 max-h-32 overflow-y-auto rounded-md bg-bg-default/60 p-2 text-xs text-fg-muted font-mono leading-relaxed space-y-0.5">
-              {auditLog.map((line, i) => (
-                <div key={i} className="truncate">{line}</div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Audit confirmation modal */}
-        <Modal
-          isOpen={confirmAudit}
-          onClose={() => !auditing && setConfirmAudit(false)}
-          title={t("audit.title") || "Run Wiki Audit"}
-          size="sm"
-          allowMaximize={false}
-        >
-          <div className="px-4 py-3 text-[13px] text-fg-muted">
-            <p>{t("audit.body1") || "This will scan all wiki pages and rebuild synthesis pages (entities, concepts, topics) with full cross-links."}</p>
-            <p className="mt-2">
-              <strong className="text-amber-500">{t("audit.body2") || "Outdated synthesis pages may be rewritten or deleted. Primary pages (sources, journal, knowledge) are never modified."}</strong>
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                onClick={() => setConfirmAudit(false)}
-                disabled={auditing}
-                className="rounded-md px-3 py-1.5 text-xs text-fg-muted hover:bg-bg-hover transition-colors"
-              >
-                {t("audit.cancel") || "Cancel"}
-              </button>
-              <button
-                onClick={triggerAudit}
-                disabled={auditing}
-                className="rounded-md bg-purple-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-purple-600 transition-colors disabled:opacity-60"
-              >
-                {auditing ? (t("audit.running") || "Running…") : (t("audit.confirm") || "Start Audit")}
-              </button>
-            </div>
-          </div>
-        </Modal>
 
         {/* ④ Semantic search / Embedding */}
         <div className="rounded-xl bg-bg-raised/50 p-3.5 space-y-2.5">

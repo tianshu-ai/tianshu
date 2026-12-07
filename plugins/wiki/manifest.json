@@ -137,6 +137,13 @@
         "group": "wiki"
       },
       {
+        "id": "wiki_lint",
+        "module": "WikiLintTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "wiki"
+      },
+      {
         "id": "wiki_reset",
         "module": "WikiResetTool",
         "since": "0.1.0",
@@ -238,11 +245,6 @@
         "method": "POST",
         "path": "/record",
         "handler": "record"
-      },
-      {
-        "method": "POST",
-        "path": "/audit",
-        "handler": "audit"
       },
       {
         "method": "GET",
@@ -353,7 +355,20 @@
         "method": "POST",
         "path": "/ontology-infer-apply",
         "handler": "ontology-infer-apply"
+      },
+      {
+        "method": "POST",
+        "path": "/ontology-migrate",
+        "handler": "ontology-migrate"
+      },
+      {
+        "method": "GET",
+        "path": "/ontology-migrate-status",
+        "handler": "ontology-migrate-status"
       }
+    ],
+    "styles": [
+      "client.css"
     ]
   }
 }

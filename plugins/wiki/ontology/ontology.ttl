@@ -5,68 +5,94 @@
 
 :ontology a owl:Ontology ;
     rdfs:label "Personal Memory Ontology" ;
-    owl:versionInfo "1.0.0" ;
-    rdfs:comment "The starting shape of the agent's wiki memory. Nine classes and seven relations cover what most conversations produce; anything else is added deliberately through the ontology page, not improvised while writing a page." .
+    owl:versionInfo "1.1.0" ;
+    rdfs:comment "The starting shape of the agent's wiki memory. Three abstract roots organise nine concrete classes; anything else is added deliberately through the ontology page, not improvised while writing a page." .
 
-# ─── The three kinds of node ─────────────────────────────────────
-# What the cast is, what they do, and what came of it. Every class below
-# is concrete: there is nothing here a writer has to look up a parent for.
+# ─── How to read this ────────────────────────────────────────────
+# Classes with children are abstract: a page's `type` must name a leaf.
+# That is what makes the hierarchy view meaningful — Actor groups a cast,
+# Work groups the things built, Outcome groups what came of it. When a
+# tenth class is needed, it attaches to one of the three roots instead of
+# floating next to them.
 
-# ─── Cast ────────────────────────────────────────────────────────
+# ─── Actor: who acts or is referred to ───────────────────────────
+
+:Actor a owl:Class ;
+    rdfs:label "Actor" ;
+    rdfs:comment "Abstract. Anything that acts or is referred to as an actor. Use Person or Organization." .
 
 :Person a owl:Class ;
+    rdfs:subClassOf :Actor ;
     rdfs:label "Person" ;
     rdfs:comment "A human the user works with, talks to, or refers to by name. One page per person, so a thread that spans months lands in one place." .
 
 :Organization a owl:Class ;
+    rdfs:subClassOf :Actor ;
     rdfs:label "Organization" ;
     rdfs:comment "A company, team, institution, or any group acting as one. Use this even for a department inside a larger company when the user talks about it as a unit." .
 
-# ─── Work ────────────────────────────────────────────────────────
+# ─── Work: what gets made ────────────────────────────────────────
+
+:Work a owl:Class ;
+    rdfs:label "Work" ;
+    rdfs:comment "Abstract. Something made or used in the making. Use Project, Artifact, Technology, or Plugin." .
 
 :Project a owl:Class ;
+    rdfs:subClassOf :Work ;
     rdfs:label "Project" ;
     rdfs:comment "Ongoing or finished effort with a goal: a product being built, a migration, a recurring pipeline. Use for the thing being worked on, not for one piece of its output." .
 
 :Artifact a owl:Class ;
+    rdfs:subClassOf :Work ;
     rdfs:label "Artifact" ;
     rdfs:comment "Something produced: a repository, document, board, script, dataset, report. If it can be opened or run, it is an artifact." .
 
 :Technology a owl:Class ;
+    rdfs:subClassOf :Work ;
     rdfs:label "Technology" ;
     rdfs:comment "Software, protocol, platform, framework, or tool the work is built on. Use for the piece of technology itself and how it behaves, not for a project that uses it." .
 
 :Plugin a owl:Class ;
+    rdfs:subClassOf :Technology ;
     rdfs:label "Plugin" ;
     rdfs:comment "An extension that can be enabled or disabled in the running system, with its own tools and configuration. A plugin that is also a project gets the more specific class: Plugin." .
 
-# ─── Outcome ─────────────────────────────────────────────────────
+# ─── Outcome: what came of it ────────────────────────────────────
+
+:Outcome a owl:Class ;
+    rdfs:label "Outcome" ;
+    rdfs:comment "Abstract. A result of the work: a choice, an occurrence, or something still open. Use Decision, Event, or OpenItem." .
 
 :Decision a owl:Class ;
+    rdfs:subClassOf :Outcome ;
     rdfs:label "Decision" ;
     rdfs:comment "A choice that was settled and is meant to be followed. Example: we will do X instead of Y; providers cannot be deleted. Not for options still under discussion." .
 
 :Event a owl:Class ;
+    rdfs:subClassOf :Outcome ;
     rdfs:label "Event" ;
     rdfs:comment "Something that happened at a point in time: a first working run, an end-to-end verification, a dated test and its result. Use when the page is about the occurrence, not the thing." .
 
 :OpenItem a owl:Class ;
+    rdfs:subClassOf :Outcome ;
     rdfs:label "OpenItem" ;
     rdfs:comment "An unresolved question, unfinished task, or unverified claim carried forward. One page collecting many is fine; each must cite the day it came up." .
 
 # ─── Relations ───────────────────────────────────────────────────
 # Domain is the class of the page holding the relation; range is the
-# class of the page it points at. Both are enforced on write.
+# class of the page it points at. Both are enforced on write, and a
+# subclass counts as its parent, so :Actor covers both Person and
+# Organization without listing them twice.
 
 :mentions a owl:ObjectProperty ;
     rdfs:label "mentions" ;
-    rdfs:domain :Person, :Organization ;
-    rdfs:range :Project, :Artifact, :Technology, :Plugin ;
+    rdfs:domain :Actor ;
+    rdfs:range :Work ;
     rdfs:comment "A person or organization is involved with something. Use for participation and reference; for creation use :produced." .
 
 :produced a owl:ObjectProperty ;
     rdfs:label "produced" ;
-    rdfs:domain :Person, :Organization ;
+    rdfs:domain :Actor ;
     rdfs:range :Project, :Artifact ;
     rdfs:comment "Someone made something. Prefer this over :mentions when the page records who built or delivered it." .
 
@@ -74,7 +100,7 @@
     rdfs:label "part of" ;
     rdfs:domain :Artifact, :Plugin, :Technology ;
     rdfs:range :Project, :Artifact ;
-    rdfs:comment "A thing belongs to a larger thing: a script belongs to a repository, a plugin to a platform project. Do not chain this to build a deep hierarchy; one level is enough." ;
+    rdfs:comment "A thing belongs to a larger thing: a script belongs to a repository, a plugin to a platform. Do not chain this to build a deep hierarchy; one level is enough." .
 
 :uses a owl:ObjectProperty ;
     rdfs:label "uses" ;
@@ -85,8 +111,8 @@
 :decided a owl:ObjectProperty ;
     rdfs:label "decided" ;
     rdfs:domain :Decision ;
-    rdfs:range :Project, :Artifact, :Technology, :Plugin ;
-    rdfs:comment "A decision that shaped something. Every Decision page should carry at least one, or it will not be reachable from the work it affects." ;
+    rdfs:range :Work ;
+    rdfs:comment "A decision that shaped something. Every Decision page should carry at least one, or it will not be reachable from the work it affects." .
 
 :evidencedBy a owl:ObjectProperty ;
     rdfs:label "evidenced by" ;
