@@ -3106,11 +3106,22 @@ function buildRoutes(
   ): Array<{ name: string; days: number; months: number; days_list: string[] }> => {
     const daysByName = new Map<string, Set<string>>();
 
+    // Words that are structurally frequent in any technical note and carry
+    // no entity meaning. A blocklist is never complete; it exists to keep
+    // the first screen short enough for a human to read.
+    const STOP = new Set([
+      "the", "and", "with", "from", "this", "that", "module", "plugin", "page", "wiki",
+      "today", "yesterday", "todo", "api", "url", "http", "https", "json", "yaml",
+      "ai", "agent", "agents", "llm", "llms", "git", "pr", "ci", "ok", "id", "ui", "ux",
+      "日志", "记录", "文档", "项目", "系统", "功能", "问题", "内容", "方式", "时间",
+      "需要", "可以", "应该", "已经", "现在", "今天", "昨天", "然后", "所以", "因为",
+      "使用", "支持", "实现", "检查", "确认", "完成", "开始", "继续", "出现",
+    ]);
+
     const add = (name: string, period: string): void => {
       const trimmed = name.trim();
       if (trimmed.length < 2) return;
-      // Ignore the vocabulary of process notes.
-      if (/^(the|and|with|from|this|that|module|plugin|page|wiki|today|yesterday)$/i.test(trimmed)) return;
+      if (STOP.has(trimmed.toLowerCase()) || STOP.has(trimmed)) return;
       const set = daysByName.get(trimmed) ?? new Set<string>();
       set.add(period);
       daysByName.set(trimmed, set);
@@ -3523,11 +3534,15 @@ function buildRoutes(
         });
       }
       const counts = countEntityCandidates(entries);
-      const eligible = counts.filter((c) => c.days >= MIN_INSTANCES);
+      // Two thresholds, not one: days for recurrence, months for reach. A
+      // name that only ever appears inside a single month is usually one
+      // episode, not a standing entity — and single-month names were the
+      // bulk of the 397 the raw count produced.
+      const eligible = counts.filter((c) => c.days >= MIN_INSTANCES && c.months >= 2);
       if (eligible.length === 0) {
         return void res.json({
           started: false,
-          reason: `no candidate appeared on ${MIN_INSTANCES} or more days`,
+          reason: `no candidate appeared on ${MIN_INSTANCES}+ days across 2+ months`,
         });
       }
 
