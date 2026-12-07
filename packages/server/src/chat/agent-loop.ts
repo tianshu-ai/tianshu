@@ -349,6 +349,28 @@ export async function runAgentLoop(
     `[worker-tools] tenant=${ctx.tenantId} role=${req.workerRole ?? "-"} after-allow=${pluginTools.length} [${pluginTools.map((t) => t.tool.schema.name).join(",")}]`,
   );
 
+  // A worker that declared its tools explicitly keeps them, whatever the
+  // classifier decided afterwards. The classifier runs on the task text and
+  // answers "which groups does this look like it needs" — a question that has
+  // no bearing on a worker whose caller already named the tools. It answered
+  // "0 groups" for the wiki entity pass and stripped wiki_read and
+  // wiki_write_page from a run whose entire purpose was to call them.
+  if (req.toolScope === "explicit" && allowList) {
+    const wanted = new Set(allowList);
+    const present = new Set(pluginTools.map((t) => t.tool.schema.name));
+    const restored = allPluginTools.filter(
+      (t) => wanted.has(t.tool.schema.name) && !present.has(t.tool.schema.name),
+    );
+    if (restored.length > 0) {
+      pluginTools = [...pluginTools, ...restored];
+      console.error(
+        `[worker-tools] restored ${restored.length} tool(s) after classifier: ${restored
+          .map((t) => t.tool.schema.name)
+          .join(",")}`,
+      );
+    }
+  }
+
   // ── Clef tool group pre-filtering for workers ──────────────
   // Same two-phase approach as handler.ts but simpler: no history
   // depth (workers run a single task), use task objective as state.
