@@ -3787,6 +3787,15 @@ toolScope: "explicit",
             // person under a slightly different slug. Without it every month
             // starts from zero knowledge of the months before it.
             const existing = pagesAlreadyNamed(home);
+            // Diagnostic: record what the host believes it is handing over.
+            // The worker twice reported "wiki plugin not mounted" with an
+            // empty Available list while the plugin page said active; the
+            // allow-list below is what the plugin asked for, and comparing it
+            // with the worker's own report localises the gap.
+            pushOntologyLog(
+              entityKey,
+              `dispatch ${month.period}: tools=${ONTOLOGY_ENTITY_TOOLS.join(",")} workerRole=wiki-entity toolScope=explicit`,
+            );
             const r = await runner.run({
               userId,
               workerRole: "wiki-entity",
