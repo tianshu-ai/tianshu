@@ -6,6 +6,14 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.156.0](https://github.com/tianshu-ai/tianshu/compare/v0.155.0...v0.156.0) (2026-12-07)
+
+
+### Features
+
+* **wiki:** agent-readable wiki map, ontology instance coverage, class filter ([#778](https://github.com/tianshu-ai/tianshu/issues/778)) ([8a6fb6a](https://github.com/tianshu-ai/tianshu/commit/8a6fb6a62c5eb4ccdc8981edc415f31585a430db))
+* **wiki:** ontology-driven pipeline — tag journals, build pages, refile on schema change ([#786](https://github.com/tianshu-ai/tianshu/issues/786)) ([5877b46](https://github.com/tianshu-ai/tianshu/commit/5877b46c3f6805398aa19d1383ef3cc435771cbd))
+
 ## [0.155.0](https://github.com/tianshu-ai/tianshu/compare/v0.154.2...v0.155.0) (2026-12-04)
 
 
