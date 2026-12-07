@@ -2127,15 +2127,41 @@ function ontologyEntityPrompt(parsed: ReturnType<typeof parseOntology>): string 
     "     - a body of three to six sentences: what it is, what it did in these",
     "       days, and why it mattered. Link the days it appears in with",
     "       [[journal/daily/YYYY-MM-DD]].",
-    "     - `relations` where the journals state a relationship (use only the",
-    "       object properties below, respecting domain → range).",
+    "     - `relations` where the journals state a relationship. Use ONLY the",
+    "       object properties listed above, and only where the subject's class",
+    "       fits the property's domain and the target's class fits its range.",
+    "       This is enforced on write: a relation with the wrong domain or range",
+    "       is rejected and the page is not saved.",
+    "",
+    "## Relations matter as much as the page",
+    "A page with no relations is an island: it will not be reachable from the",
+    "graph, and the ontology cannot tell whether the entity is used. So for every",
+    "page, also connect it:",
+    "  - to the theme pages it belongs under (partOf / uses / mentions)",
+    "  - to the days it appears in, via a relation when one applies",
+    "  - to the other entities this page's own text names",
+    "If no declared property fits a relationship you are certain about, write the",
+    "relationship in prose AND say in your summary that a property is missing —",
+    "that is a schema gap worth reporting, not something to fake.",
+    "",
+    "## Merging with what exists",
+    "The pages listed as existing were built from earlier months and earlier",
+    "runs. They are not a suggestion; they are the current state of the vault.",
+    "- If an entity already has a page, it is a LINK TARGET, not a new page.",
+    "  Read it first. If this month adds facts, rewrite that page with the old",
+    "  and new content merged — never drop what a previous month recorded.",
+    "- If two existing pages describe the same thing under different slugs, say",
+    "  so in the summary; do not create a third.",
+    "- If an existing page uses a class that the current schema no longer",
+    "  honours, use the current class and note the change.",
     "",
     "## Rules",
     "- One page per entity. If the slug exists, update rather than duplicate.",
     "- Never type a page with an ABSTRACT class.",
     "- Do not invent facts the journals do not contain.",
     "- A candidate you cannot place goes in the skipped list with one line of why.",
-    "- Finish with: created (slug → class), skipped (reason).",
+    "- Finish with: created (slug → class → relations), updated (slug → what changed),",
+    "  skipped (reason).",
   ].join("\n");
 }
 
@@ -3242,10 +3268,23 @@ function buildRoutes(
    *  duplicates what earlier months already created. */
   const pagesAlreadyNamed = (
     home: string,
-  ): Array<{ path: string; title: string; type?: string }> => {
+  ): Array<{
+    path: string;
+    title: string;
+    type?: string;
+    relations?: Record<string, string | string[]>;
+  }> => {
     return listPages(home)
       .filter((p) => p.section === "pages")
-      .map((p) => ({ path: p.path, title: p.title, type: p.type }));
+      .map((p) => {
+        const md = readPage(home, p.section, p.slug);
+        return {
+          path: p.path,
+          title: p.title,
+          type: p.type,
+          ...(md ? { relations: parseRelations(md) } : {}),
+        };
+      });
   };
 
   const readJournalEntries = (
@@ -3686,10 +3725,17 @@ function buildRoutes(
                   : "",
                 "",
                 existing.length
-                  ? `## Pages that already exist (link to these; do not create a second page)\n${existing
-                      .slice(0, 120)
-                      .map((p) => `- ${p.path} — ${p.title}${p.type ? ` (${p.type})` : ""}`)
-                      .join("\n")}`
+                  ? `## Pages that already exist — link targets, not new pages\n${existing
+                      .slice(0, 150)
+                      .map((p) => {
+                        const rels = p.relations
+                          ? Object.entries(p.relations)
+                              .map(([k, v]) => `${k}:${Array.isArray(v) ? v.join("|") : v}`)
+                              .join(", ")
+                          : "";
+                        return `- ${p.path} — ${p.title} (${p.type ?? "untyped"})${rels ? ` · ${rels}` : ""}`;
+                      })
+                      .join("\n")}\n\nThese already carry types and relations. Merge into them; do not shadow them with near-duplicate slugs.`
                   : "## No pages exist yet.",
               ].join("\n"),
               toolsAllow: ONTOLOGY_ENTITY_TOOLS,
