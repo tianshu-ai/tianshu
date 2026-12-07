@@ -328,6 +328,12 @@ export async function runAgentLoop(
     }
   }
   const allPluginTools = pluginRegistry?.toolsForTenant(ctx.tenantId, { userId, db: ctx.db }) ?? [];
+  // Measure, do not infer. A worker that reports an empty toolset is
+  // indistinguishable from a plugin that contributed nothing, and the two
+  // need different fixes.
+  console.error(
+    `[worker-tools] tenant=${ctx.tenantId} role=${req.workerRole ?? "-"} registry=${pluginRegistry ? "yes" : "no"} available=${allPluginTools.length} [${[...new Set(allPluginTools.map((t) => t.pluginId))].join(",")}]`,
+  );
   const allowList = req.toolsAllow ?? null;
   const denyList = req.toolsDeny ?? null;
   let pluginTools = allPluginTools.filter(({ pluginId, tool }) => {
@@ -338,6 +344,10 @@ export async function runAgentLoop(
     if (denyList && (matchesAny(name, denyList) || denyList.includes(pluginId))) return false;
     return true;
   });
+
+  console.error(
+    `[worker-tools] tenant=${ctx.tenantId} role=${req.workerRole ?? "-"} after-allow=${pluginTools.length} [${pluginTools.map((t) => t.tool.schema.name).join(",")}]`,
+  );
 
   // ── Clef tool group pre-filtering for workers ──────────────
   // Same two-phase approach as handler.ts but simpler: no history
