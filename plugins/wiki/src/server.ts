@@ -364,9 +364,24 @@ function runKey(tenantId: string, userId: string): string {
 // The main agent should only see the read/query tools day-to-day; the
 // ability to WRITE the wiki exists solely during a record run. Gated
 // per-turn via AgentTool.available so a stray config can't expose them.
+/**
+ * Whether a write tool should be exposed to the calling worker.
+ *
+ * The wiki has several worker roles — record ("wiki"), ontology
+ * ("wiki-ontology"), materialise and migrate — and they share one set of
+ * tools. Requiring the exact role name "wiki" silently hid
+ * wiki_write_page from the two roles that exist to write pages, so
+ * materialise ran, reasoned correctly, and then reported it had no write
+ * tool at all.
+ *
+ * Match the family, not the exact string. Roles are namespaced with
+ * "wiki-", so this stays narrow.
+ */
 function isWikiWorker(ctx: AgentToolContext): boolean {
   const scope = ctx.agentScope;
-  return scope?.kind === "worker" && scope.workerKind === WIKI_WORKER_ROLE;
+  if (scope?.kind !== "worker") return false;
+  const kind = scope.workerKind ?? "";
+  return kind === WIKI_WORKER_ROLE || kind.startsWith("wiki-");
 }
 
 // ─── agent tools ────────────────────────────────────────────────
