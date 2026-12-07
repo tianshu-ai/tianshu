@@ -324,7 +324,11 @@ export function tallyFromJournals(
  * every interruption would re-litigate the same handful of theme tags.
  */
 export interface MaterializeProgress {
-  done: string[];
+  /** Subjects processed, with the source's mtime at the time of processing.
+   *
+   * Legacy files hold a bare string array. Both shapes are read; new writes
+   * always use the record form. */
+  done: Record<string, { at: string; mtime?: number }>;
   updatedAt: string;
 }
 
@@ -335,25 +339,72 @@ function progressFile(home: string): string {
 export function readMaterializeProgress(home: string): MaterializeProgress {
   try {
     const raw = fs.readFileSync(progressFile(home), "utf8");
-    const parsed = JSON.parse(raw) as Partial<MaterializeProgress>;
+    const parsed = JSON.parse(raw) as { done?: unknown; updatedAt?: unknown };
+    const done: Record<string, { at: string; mtime?: number }> = {};
+    if (Array.isArray(parsed.done)) {
+      // Old shape: a list of names, no timings. Treat as processed long ago
+      // so a source that changed since then is recognised as stale.
+      for (const v of parsed.done) {
+        if (typeof v === "string") done[v] = { at: "" };
+      }
+    } else if (parsed.done && typeof parsed.done === "object") {
+      for (const [k, v] of Object.entries(parsed.done as Record<string, unknown>)) {
+        const rec = (v ?? {}) as { at?: unknown; mtime?: unknown };
+        done[k] = {
+          at: typeof rec.at === "string" ? rec.at : "",
+          ...(typeof rec.mtime === "number" ? { mtime: rec.mtime } : {}),
+        };
+      }
+    }
     return {
-      done: Array.isArray(parsed.done) ? parsed.done.filter((t) => typeof t === "string") : [],
+      done,
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
     };
   } catch {
-    return { done: [], updatedAt: "" };
+    return { done: {}, updatedAt: "" };
   }
 }
 
-export function markMaterialized(home: string, tags: string[]): void {
+/**
+ * Record subjects as processed, with the mtime of the source each one came
+ * from.
+ *
+ * The mtime is what makes the next run correct: a month whose summary is
+ * regenerated has a newer file than the record, so it is treated as stale and
+ * processed again. Without it "processed" meant "forever", and a vault that
+ * kept growing stayed frozen at the day of its first pass.
+ */
+export function markMaterialized(
+  home: string,
+  tags: string[],
+  sourceMtime?: number,
+): void {
   if (tags.length === 0) return;
   const prev = readMaterializeProgress(home);
-  const merged = [...new Set([...prev.done, ...tags])];
+  const at = new Date().toISOString();
+  const done = { ...prev.done };
+  for (const t of tags) {
+    done[t] = { at, ...(typeof sourceMtime === "number" ? { mtime: sourceMtime } : {}) };
+  }
   const file = progressFile(home);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify({ done: merged, updatedAt: new Date().toISOString() }, null, 2), "utf8");
+  fs.writeFileSync(tmp, JSON.stringify({ done, updatedAt: at }, null, 2), "utf8");
   fs.renameSync(tmp, file);
+}
+
+/** Whether a subject needs (re)processing given the current source mtime. */
+export function needsProcessing(
+  progress: MaterializeProgress,
+  key: string,
+  sourceMtime: number | undefined,
+): boolean {
+  const rec = progress.done[key];
+  if (!rec) return true;
+  // No recorded mtime (legacy record, or a source that vanished): treat as
+  // processed unless the caller knows better.
+  if (typeof rec.mtime !== "number" || typeof sourceMtime !== "number") return false;
+  return sourceMtime > rec.mtime + 1000;
 }
 
 export function resetMaterializeProgress(home: string): void {

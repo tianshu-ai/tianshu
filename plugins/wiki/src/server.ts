@@ -72,6 +72,7 @@ import {
   eligibleTags,
   readMaterializeProgress,
   markMaterialized,
+  needsProcessing,
   renderLedger,
   eligibleKinds,
   MIN_INSTANCES,
@@ -3754,7 +3755,7 @@ toolScope: "explicit",
         return void res.json({ started: false, reason: "entity extraction already running" });
       }
       const progress = readMaterializeProgress(home);
-      const done = new Set(progress.done.map((d) => `month:${d}`));
+      const done = new Set(Object.keys(progress.done).map((d) => `month:${d}`));
       const picks = months.filter((m) => !done.has(`month:${m.period}`));
       if (picks.length === 0) {
         return void res.json({
@@ -3869,7 +3870,14 @@ toolScope: "explicit",
                   extracted.push({ name: m[1]!.trim(), type: m[2]!, month: month.period });
                 }
               }
-              markMaterialized(home, [`month:${month.period}`]);
+              {
+                const mfile = resolvePage(home, "journal/monthly", month.period);
+                markMaterialized(
+                  home,
+                  [`month:${month.period}`],
+                  mfile ? fs.statSync(mfile).mtimeMs : undefined,
+                );
+              }
               pushOntologyLog(
                 entityKey,
                 `${month.period}: ${extracted.length} entity/entities known so far`,
@@ -3913,7 +3921,7 @@ toolScope: "explicit",
       // would otherwise re-examine every subject it already judged, and
       // subjects ruled out as themes would be re-litigated each time.
       const progress = readMaterializeProgress(home);
-      const doneSet = new Set(progress.done);
+      const doneSet = new Set(Object.keys(progress.done));
       const all = eligibleTags(ledger);
       const picks = all.filter((t) => !doneSet.has(t.tag));
       if (all.length === 0) {
@@ -4108,7 +4116,9 @@ toolScope: "explicit",
     // four months described a mechanism that no longer exists.
     const monthList = readMonthlySummaries(ctx.userHomeDir(userId));
     const monthProgress = readMaterializeProgress(ctx.userHomeDir(userId));
-    const monthsDone = new Set(monthProgress.done.filter((d) => d.startsWith("month:")));
+    const monthsDone = new Set(
+      Object.keys(monthProgress.done).filter((d) => d.startsWith("month:")),
+    );
 
     const liveKey = running.has(entityKey) ? entityKey : using;
     res.json({
