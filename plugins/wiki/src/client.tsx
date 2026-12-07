@@ -1370,6 +1370,59 @@ function OntologyTab() {
         )}
       </div>
 
+      {/* Build: the one page-producing pass. Reads the monthly summaries,
+          extracts the entities they name, and writes pages against the
+          current schema — merging with what already exists and carrying the
+          entities it decided forward to the next month. */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-fg-default">{t("ontology.buildTitle")}</div>
+            <div className="mt-0.5 text-[11px] text-fg-faint">{t("ontology.buildHelp")}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => startMigrate("entities")}
+            disabled={migrating || migrate?.running || busy || status?.running}
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+          >
+            <Boxes
+              size={10}
+              className={migrate?.running && migrate.mode === "entities" ? "animate-pulse" : undefined}
+            />
+            {migrate?.running && migrate.mode === "entities"
+              ? t("ontology.building")
+              : t("ontology.build")}
+          </button>
+        </div>
+
+        {!migrate?.running && migrate && (
+          <div className="text-[11px] text-fg-fainter">
+            {t("ontology.buildStats", {
+              months: migrate.months ?? 0,
+              pending: migrate.monthsPending ?? 0,
+            })}
+            {(migrate.monthPeriods?.length ?? 0) > 0 && (
+              <div className="mt-1 truncate font-mono text-[10px] text-fg-faint">
+                {migrate.monthPeriods!.join(" · ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {migrate?.running && migrate.mode === "entities" && (
+          <div className="text-[11px] text-amber-500">{t("ontology.buildRunning")}</div>
+        )}
+
+        {migrate?.mode === "entities" && (migrate?.log.length ?? 0) > 0 && (
+          <div className="mt-1 max-h-40 space-y-0.5 overflow-y-auto rounded-md bg-bg-default/60 p-2 font-mono text-[10px] leading-relaxed text-fg-muted">
+            {migrate!.log.map((line, i) => (
+              <div key={i} className="truncate">{line}</div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
         <div className="mb-2 flex items-start justify-between gap-2">
           <div className="min-w-0">

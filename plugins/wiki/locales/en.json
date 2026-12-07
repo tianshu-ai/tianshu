@@ -225,5 +225,5 @@
   "ontology.build": "Build",
   "ontology.building": "Building…",
   "ontology.buildRunning": "Creating pages from the journals…",
-  "ontology.buildStats": "{months} monthly summar(y/ies) · {pending} pending · {pages} page(s) in the vault"
+  "ontology.buildStats": "{months} monthly summar(y/ies) · {pending} pending"
 }

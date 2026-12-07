@@ -225,5 +225,5 @@
   "ontology.build": "构建",
   "ontology.building": "构建中…",
   "ontology.buildRunning": "正在从 journal 创建页面…",
-  "ontology.buildStats": "{months} 个月份总结 · {pending} 个待处理 · 仓库现有 {pages} 个页面"
+  "ontology.buildStats": "{months} 个月份总结 · {pending} 个待处理"
 }

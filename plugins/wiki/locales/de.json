@@ -188,5 +188,5 @@
   "ontology.build": "Aufbauen",
   "ontology.building": "Wird aufgebaut…",
   "ontology.buildRunning": "Seiten werden aus den Journalen erstellt…",
-  "ontology.buildStats": "{months} Monatszusammenfassung(en) · {pending} ausstehend · {pages} Seite(n)"
+  "ontology.buildStats": "{months} Monatszusammenfassung(en) · {pending} ausstehend"
 }
