@@ -355,30 +355,6 @@ export async function runAgentLoop(
   // no bearing on a worker whose caller already named the tools. It answered
   // "0 groups" for the wiki entity pass and stripped wiki_read and
   // wiki_write_page from a run whose entire purpose was to call them.
-  // An allow-list of concrete tool names IS the declaration. toolScope was
-  // meant to say the same thing, but workboard rebuilds the request when it
-  // dispatches a worker and the flag does not survive; the allow-list does.
-  const namedExplicitly =
-    allowList !== null &&
-    allowList.length > 0 &&
-    !allowList.includes("*") &&
-    !allowList.some((n) => n.includes("*"));
-  if ((req.toolScope === "explicit" || namedExplicitly) && allowList) {
-    const wanted = new Set(allowList);
-    const present = new Set(pluginTools.map((t) => t.tool.schema.name));
-    const restored = allPluginTools.filter(
-      (t) => wanted.has(t.tool.schema.name) && !present.has(t.tool.schema.name),
-    );
-    if (restored.length > 0) {
-      pluginTools = [...pluginTools, ...restored];
-      console.error(
-        `[worker-tools] restored ${restored.length} tool(s) after classifier: ${restored
-          .map((t) => t.tool.schema.name)
-          .join(",")}`,
-      );
-    }
-  }
-
   // ── Clef tool group pre-filtering for workers ──────────────
   // Same two-phase approach as handler.ts but simpler: no history
   // depth (workers run a single task), use task objective as state.
@@ -474,6 +450,29 @@ export async function runAgentLoop(
           log.info(`[decision:worker] filtering failed, keeping all tools: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+    }
+  }
+
+  // Restore after classification, not before: the classifier's own filter
+  // runs inside the block above and strips every non-always-on plugin, so a
+  // restore placed earlier is undone a few lines later. A concrete allow-list
+  // is a declaration — the worker's caller decided what it may use, and a
+  // classifier answering "no tool groups needed" is not a reason to take them
+  // away. toolScope was the intended signal but does not survive workboard's
+  // request rebuild; the allow-list does.
+  if (allowList && allowList.length > 0 && !allowList.some((n) => n.includes("*"))) {
+    const wanted = new Set(allowList);
+    const present = new Set(pluginTools.map((t) => t.tool.schema.name));
+    const restored = allPluginTools.filter(
+      (t) => wanted.has(t.tool.schema.name) && !present.has(t.tool.schema.name),
+    );
+    if (restored.length > 0) {
+      pluginTools = [...pluginTools, ...restored];
+      console.error(
+        `[worker-tools] restored ${restored.length} tool(s) after classifier: ${restored
+          .map((t) => t.tool.schema.name)
+          .join(",")}`,
+      );
     }
   }
 
