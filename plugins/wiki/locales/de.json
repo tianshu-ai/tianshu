@@ -182,5 +182,11 @@
   "ontology.entity": "Extrahieren",
   "ontology.entityRunning": "Extrahiere…",
   "ontology.entityRunningNow": "Entitätsseiten werden aus den Journalen extrahiert…",
-  "ontology.entityStats": "{months} Monatszusammenfassung(en), {pending} ausstehend"
+  "ontology.entityStats": "{months} Monatszusammenfassung(en), {pending} ausstehend",
+  "ontology.buildTitle": "Seiten aufbauen",
+  "ontology.buildHelp": "Liest die Monatszusammenfassungen und erstellt die beschriebenen Seiten — Personen, Organisationen, Entscheidungen, Meilensteine.",
+  "ontology.build": "Aufbauen",
+  "ontology.building": "Wird aufgebaut…",
+  "ontology.buildRunning": "Seiten werden aus den Journalen erstellt…",
+  "ontology.buildStats": "{months} Monatszusammenfassung(en) · {pending} ausstehend · {pages} Seite(n)"
 }

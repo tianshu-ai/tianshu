@@ -219,5 +219,11 @@
   "ontology.entity": "Extract",
   "ontology.entityRunning": "Extracting…",
   "ontology.entityRunningNow": "Extracting entity pages from the journals…",
-  "ontology.entityStats": "{months} monthly summar(y/ies), {pending} still to process"
+  "ontology.entityStats": "{months} monthly summar(y/ies), {pending} still to process",
+  "ontology.buildTitle": "Build pages",
+  "ontology.buildHelp": "Reads the monthly summaries and creates the pages they describe — people, organisations, decisions, milestones — merged with what already exists and typed against the current schema.",
+  "ontology.build": "Build",
+  "ontology.building": "Building…",
+  "ontology.buildRunning": "Creating pages from the journals…",
+  "ontology.buildStats": "{months} monthly summar(y/ies) · {pending} pending · {pages} page(s) in the vault"
 }

@@ -219,5 +219,11 @@
   "ontology.entity": "抽取",
   "ontology.entityRunning": "抽取中…",
   "ontology.entityRunningNow": "正在从 journal 抽取实体页…",
-  "ontology.entityStats": "{months} 个月份总结，{pending} 个待处理"
+  "ontology.entityStats": "{months} 个月份总结，{pending} 个待处理",
+  "ontology.buildTitle": "构建页面",
+  "ontology.buildHelp": "读月总结，创建它们描述的人物、组织、决策、里程碑页面。自动合并已有页面，并按当前 schema 分类。",
+  "ontology.build": "构建",
+  "ontology.building": "构建中…",
+  "ontology.buildRunning": "正在从 journal 创建页面…",
+  "ontology.buildStats": "{months} 个月份总结 · {pending} 个待处理 · 仓库现有 {pages} 个页面"
 }
