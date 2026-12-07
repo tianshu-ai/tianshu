@@ -4737,6 +4737,11 @@ function buildIngestCapability(ctx: PluginContext): WikiIngestCapability {
 
 const plugin: PluginServerModule = {
   activate(ctx: PluginContext): PluginServerExports {
+    // Entry marker on stderr: if this never appears, the plugin is not being
+    // activated at all (disabled, failed discovery, incompatible manifest).
+    // Its absence is the diagnosis — every worker then sees an empty toolset
+    // and reports the wiki group as unknown.
+    console.error(`[wiki-boot] activate() tenant=${ctx.tenantId}`);
     // The embedding MODEL is configured in Settings → Models; the wiki
     // plugin config only stores which one to use (`embeddingModelId`).
     // The host resolves that id → a full { baseUrl, model, apiKey,
@@ -4776,8 +4781,12 @@ const plugin: PluginServerModule = {
     };
     // A worker that reports an empty Available list while this line shows
     // twenty tools localises the loss to the host, not the plugin.
-    ctx.log.info(
-      `wiki tools exported: ${Object.keys(toolExports).length} (${Object.values(toolExports)
+    // stderr, not ctx.log: this line has to survive whatever log level the
+    // host runs at. Its absence was itself the diagnosis — the plugin was
+    // never reaching activate(), so no tools were exported and every worker
+    // saw an empty toolset.
+    console.error(
+      `[wiki-boot] tools exported: ${Object.keys(toolExports).length} (${Object.values(toolExports)
         .map((t) => t.schema.name)
         .join(", ")})`,
     );
