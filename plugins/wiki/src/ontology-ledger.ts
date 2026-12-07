@@ -422,6 +422,12 @@ export function reprocessReason(
 ): ReprocessReason {
   const rec = progress.done[key];
   if (!rec) return "new";
+  // A record from before timings were stored says "processed" and nothing
+  // more. There is no basis for judging it fresh, and treating it as fresh
+  // is what froze entire vaults: six months marked done by the old code
+  // stayed done forever, and the pass reported "all months up to date" while
+  // the pages it should have written did not exist.
+  if (!rec.at) return "new";
 
   const doneAt = rec.at ? Date.parse(rec.at) : 0;
   const updatedAt = summaryUpdatedAt ? Date.parse(summaryUpdatedAt) : 0;
