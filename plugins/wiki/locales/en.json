@@ -219,5 +219,5 @@
   "ontology.entity": "Extract",
   "ontology.entityRunning": "Extracting…",
   "ontology.entityRunningNow": "Extracting entity pages from the journals…",
-  "ontology.entityStats": "{candidates} candidate(s) appeared on at least {n} days"
+  "ontology.entityStats": "{months} monthly summar(y/ies), {pending} still to process"
 }

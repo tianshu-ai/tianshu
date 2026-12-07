@@ -1013,9 +1013,9 @@ function OntologyTab() {
     tags?: number;
     subjects?: number;
     threshold?: number;
-    candidates?: number;
-    eligibleEntities?: number;
-    topEntities?: Array<{ name: string; days: number }>;
+    months?: number;
+    monthsPending?: number;
+    monthPeriods?: string[];
   } | null>(null);
   /** Pages left inconsistent by the schema just applied. Cleared on re-file
    *  or when the user dismisses the prompt; not a persisted state. */
@@ -1399,12 +1399,12 @@ function OntologyTab() {
         {!migrate?.running && migrate && (
           <div className="text-[11px] text-fg-fainter">
             {t("ontology.entityStats", {
-              candidates: migrate.eligibleEntities ?? 0,
-              n: migrate.threshold ?? 3,
+              months: migrate.months ?? 0,
+              pending: migrate.monthsPending ?? 0,
             })}
-            {(migrate.topEntities?.length ?? 0) > 0 && (
+            {(migrate.monthPeriods?.length ?? 0) > 0 && (
               <div className="mt-1 truncate font-mono text-[10px] text-fg-faint">
-                {migrate.topEntities!.slice(0, 6).map((e) => `${e.name}(${e.days})`).join(" · ")}
+                {migrate.monthPeriods!.join(" · ")}
               </div>
             )}
           </div>

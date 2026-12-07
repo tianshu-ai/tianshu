@@ -219,5 +219,5 @@
   "ontology.entity": "抽取",
   "ontology.entityRunning": "抽取中…",
   "ontology.entityRunningNow": "正在从 journal 抽取实体页…",
-  "ontology.entityStats": "{candidates} 个候选在至少 {n} 天里出现过"
+  "ontology.entityStats": "{months} 个月份总结，{pending} 个待处理"
 }

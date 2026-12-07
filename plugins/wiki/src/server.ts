@@ -3924,9 +3924,12 @@ function buildRoutes(
     const subjects = eligibleTags(tallyFromJournals(journalDays)).length;
 
     const entityKey = base + ":entities";
-    const entries = readJournalEntries(ctx.userHomeDir(userId));
-    const candidates = entries.length ? countEntityCandidates(entries) : [];
-    const eligibleEntities = candidates.filter((c) => c.days >= MIN_INSTANCES);
+    // Entity extraction works month by month now; the panel counts months,
+    // not name candidates. Reporting 378 candidates while the pass walks
+    // four months described a mechanism that no longer exists.
+    const monthList = readMonthlySummaries(ctx.userHomeDir(userId));
+    const monthProgress = readMaterializeProgress(ctx.userHomeDir(userId));
+    const monthsDone = new Set(monthProgress.done.filter((d) => d.startsWith("month:")));
 
     const liveKey = running.has(entityKey) ? entityKey : using;
     res.json({
@@ -3941,9 +3944,9 @@ function buildRoutes(
       tags,
       subjects,
       threshold: MIN_INSTANCES,
-      candidates: candidates.length,
-      eligibleEntities: eligibleEntities.length,
-      topEntities: eligibleEntities.slice(0, 12).map((c) => ({ name: c.name, days: c.days })),
+      months: monthList.length,
+      monthsPending: monthList.filter((m) => !monthsDone.has(`month:${m.period}`)).length,
+      monthPeriods: monthList.map((m) => m.period),
     });
   };
 

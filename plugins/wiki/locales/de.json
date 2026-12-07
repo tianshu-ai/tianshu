@@ -182,5 +182,5 @@
   "ontology.entity": "Extrahieren",
   "ontology.entityRunning": "Extrahiere…",
   "ontology.entityRunningNow": "Entitätsseiten werden aus den Journalen extrahiert…",
-  "ontology.entityStats": "{candidates} Kandidat(en) an mindestens {n} Tagen"
+  "ontology.entityStats": "{months} Monatszusammenfassung(en), {pending} ausstehend"
 }
