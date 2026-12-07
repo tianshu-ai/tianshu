@@ -521,6 +521,13 @@ export async function runAgentLoop(
   const toolset = await buildToolset({
     pluginTools,
     hostTools: workerHostTools,
+    // A worker that declared its tool list should not have to unlock those
+    // tools through activate_tools: the on-demand groups are built from the
+    // filtered list, so the group it needs does not exist until it has
+    // already been loaded.
+    ...(req.toolScope === "explicit" && req.toolsAllow
+      ? { eagerLoad: { allowNames: new Set(req.toolsAllow) } }
+      : {}),
     toolContext: {
       tenantId: ctx.tenantId,
       userId,
