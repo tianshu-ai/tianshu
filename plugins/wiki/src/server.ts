@@ -2036,6 +2036,87 @@ const ONTOLOGY_MATERIALIZE_TOOLS = [
 ];
 
 /**
+ * Tools for the entity pass.
+ *
+ * Distinct from materialise: that one creates one page per recurring theme,
+ * which by construction produces no actors and no decisions — a tag names an
+ * area, not a thing. This pass reads the journal prose, counts how often each
+ * candidate appears, and creates a page only for those above the threshold.
+ *
+ * wiki_read is here so a candidate can be confirmed against the entry it came
+ * from; wiki_search finds the other days the same name shows up in.
+ */
+const ONTOLOGY_ENTITY_TOOLS = [
+  "wiki_search",
+  "wiki_list_pages",
+  "wiki_read",
+  "ontology_read",
+  "wiki_write_page",
+];
+
+/** Prompt for the entity-extraction pass. */
+function ontologyEntityPrompt(parsed: ReturnType<typeof parseOntology>): string {
+  const children = new Set<string>();
+  for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+
+  const classes = [...parsed.classes.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => {
+      const marks = [
+        c.subClassOf?.length ? `subClassOf ${c.subClassOf.join(", ")}` : "root",
+        children.has(c.id) ? "ABSTRACT — not usable as a type" : "leaf",
+      ];
+      return `- ${c.id} (${marks.join("; ")})${c.comment ? ` — ${c.comment}` : ""}`;
+    })
+    .join("\n");
+
+  return [
+    "You are filling the vault with concrete entities, working from the daily journals.",
+    "",
+    "The vault already has one page per recurring theme. What it lacks is the cast:",
+    "the people, the organisations, the decisions that were settled, the things that",
+    "first worked. A theme page says 'bridge'; an entity page says who built it, what",
+    "it replaced, and what it made possible.",
+    "",
+    "## Classes",
+    classes,
+    "",
+    "## You are given",
+    "A list of candidates already counted across the journals, each with the number of",
+    "days it appeared and the days themselves. Counting was done in code — do not",
+    "recount, and do not add new candidates of your own.",
+    "",
+    "## Procedure, per candidate",
+    "1. `wiki_read` two or three of the listed days to confirm what this thing IS.",
+    "   A name that turns out to be a product, not a person, gets that class instead.",
+    "2. Decide with this order, taking the first that applies:",
+    "     a. A human named in the journals?                     → Person",
+    "     b. A company, team, institution or collective?        → Organization",
+    "     c. A settled choice meant to be followed?             → Decision",
+    "     d. A first-time success or verified capability?       → Event",
+    "     e. Something produced (repo, board, document, data)?  → Artifact",
+    "     f. Software, protocol, platform, framework?           → Technology",
+    "     g. None of these — a topic the vault already covers.  → skip, say so",
+    "3. `wiki_write_page` with:",
+    "     - a kebab-case slug in ASCII",
+    "     - a human title",
+    "     - the chosen `type`",
+    "     - a body of three to six sentences: what it is, what it did in these",
+    "       days, and why it mattered. Link the days it appears in with",
+    "       [[journal/daily/YYYY-MM-DD]].",
+    "     - `relations` where the journals state a relationship (use only the",
+    "       object properties below, respecting domain → range).",
+    "",
+    "## Rules",
+    "- One page per entity. If the slug exists, update rather than duplicate.",
+    "- Never type a page with an ABSTRACT class.",
+    "- Do not invent facts the journals do not contain.",
+    "- A candidate you cannot place goes in the skipped list with one line of why.",
+    "- Finish with: created (slug → class), skipped (reason).",
+  ].join("\n");
+}
+
+/**
  * Prompt for creating entity pages from a journal tag.
  *
  * The journal says a subject recurred; it does not say what the subject is.
@@ -3002,6 +3083,97 @@ function buildRoutes(
   };
 
   /**
+   * Every daily entry with its body, for entity extraction.
+   *
+   * Entity pages need the prose, not the tag list: a tag says what a day was
+   * about, the body says who was involved, what was decided, what shipped.
+   * Counting occurrences of a name across these bodies is what decides
+   * whether it deserves a page — same threshold as tags, measured the same
+   * way.
+   */
+  /**
+   * Candidates for entity pages, counted from the journal prose.
+   *
+   * Heuristic extraction, deliberately: the counting has to be reproducible
+   * and cheap, and the model gets the last word on what each candidate IS,
+   * not on whether it appeared. Names are matched on word boundaries and
+   * Chinese runs of 2+ characters, which is crude but stable — a false
+   * positive gets a page and can be deleted; a false negative is invisible
+   * forever.
+   */
+  const countEntityCandidates = (
+    entries: Array<{ period: string; body: string }>,
+  ): Array<{ name: string; days: number; months: number; days_list: string[] }> => {
+    const daysByName = new Map<string, Set<string>>();
+
+    const add = (name: string, period: string): void => {
+      const trimmed = name.trim();
+      if (trimmed.length < 2) return;
+      // Ignore the vocabulary of process notes.
+      if (/^(the|and|with|from|this|that|module|plugin|page|wiki|today|yesterday)$/i.test(trimmed)) return;
+      const set = daysByName.get(trimmed) ?? new Set<string>();
+      set.add(period);
+      daysByName.set(trimmed, set);
+    };
+
+    for (const e of entries) {
+      // Latin proper nouns: capitalised mid-sentence, 2+ chars.
+      for (const m of e.body.matchAll(/(?<![.!?\n]\s)(?<![A-Za-z0-9])\b([A-Z][A-Za-z0-9.+#-]{1,30})\b/g)) {
+        add(m[1]!, e.period);
+      }
+      // All-caps acronyms (A2A, SAP, CDP) — often the most useful entities.
+      for (const m of e.body.matchAll(/\b([A-Z][A-Z0-9+#-]{1,12})\b/g)) {
+        add(m[1]!, e.period);
+      }
+      // Chinese names: a short run followed by a role or a verb marker.
+      for (const m of e.body.matchAll(/([\u4e00-\u9fff]{2,4})(?=[，。、）\s]|说|问|要|让|把|给|在)/g)) {
+        add(m[1]!, e.period);
+      }
+    }
+
+    const out: Array<{ name: string; days: number; months: number; days_list: string[] }> = [];
+    for (const [name, days] of daysByName) {
+      const list = [...days].sort();
+      out.push({
+        name,
+        days: days.size,
+        months: new Set(list.map((d) => d.slice(0, 7))).size,
+        days_list: list,
+      });
+    }
+    return out.sort((a, b) => b.days - a.days || a.name.localeCompare(b.name));
+  };
+
+  const readJournalEntries = (
+    home: string,
+  ): Array<{ period: string; body: string }> => {
+    const dir = path.join(wikiRoot(home), "journal", "daily");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; body: string }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      const fm = fmEnd >= 0 ? raw.slice(0, fmEnd) : "";
+      const period =
+        (fm.match(/^period:\s*(.+)$/m) ?? [])[1]?.trim().replace(/^"|"$/g, "") ??
+        name.slice(0, -3);
+      const body = fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1).trim() : raw.trim();
+      if (body) out.push({ period, body });
+    }
+    return out.sort((a, b) => a.period.localeCompare(b.period));
+  };
+
+  /**
    * Slice the conversation timeline into fixed-size chunks.
    *
    * The schema pass used to be told to call wiki_next_day in a loop. Three
@@ -3334,9 +3506,109 @@ function buildRoutes(
     //   materialize — journal tags, creation of pages that never existed
     // Keeping them as one endpoint avoids a second copy of the schema
     // prompt drifting from this one.
-    const mode = (req.body as { mode?: unknown })?.mode === "materialize"
-      ? "materialize"
-      : "refile";
+    const rawMode = (req.body as { mode?: unknown })?.mode;
+    const mode: "refile" | "materialize" | "entities" =
+      rawMode === "materialize" ? "materialize" : rawMode === "entities" ? "entities" : "refile";
+
+    if (mode === "entities") {
+      // Candidates come from counting names in the journal prose, not from
+      // asking the model what it noticed. A model asked "who appears often?"
+      // answers with whoever caught its attention; a count answers with
+      // whoever actually appears. Only the count decides what gets a page.
+      const entries = readJournalEntries(home);
+      if (entries.length === 0) {
+        return void res.json({
+          started: false,
+          reason: "no journals yet — run 更新 Wiki first",
+        });
+      }
+      const counts = countEntityCandidates(entries);
+      const eligible = counts.filter((c) => c.days >= MIN_INSTANCES);
+      if (eligible.length === 0) {
+        return void res.json({
+          started: false,
+          reason: `no candidate appeared on ${MIN_INSTANCES} or more days`,
+        });
+      }
+
+      const entityKey = key + ":entities";
+      if (running.has(entityKey)) {
+        return void res.json({ started: false, reason: "entity extraction already running" });
+      }
+      const progress = readMaterializeProgress(home);
+      const done = new Set(progress.done.map((d) => `entity:${d}`));
+      const picks = eligible.filter((c) => !done.has(`entity:${c.name}`));
+      if (picks.length === 0) {
+        return void res.json({
+          started: false,
+          reason: `all ${eligible.length} candidate(s) already processed`,
+        });
+      }
+
+      running.add(entityKey);
+      const eac = new AbortController();
+      wikiRunAborts.set(entityKey, eac);
+      pushOntologyLog(
+        entityKey,
+        `👥 extracting entities: ${picks.length} candidate(s)` +
+          (done.size ? ` (${done.size} already done)` : ""),
+      );
+
+      void (async () => {
+        try {
+          for (let i = 0; i < picks.length; i += 6) {
+            if (eac.signal.aborted) break;
+            const batch = picks.slice(i, i + 6);
+            pushOntologyLog(
+              entityKey,
+              `batch ${Math.floor(i / 6) + 1}: ${batch.map((b) => b.name).join(", ")}`,
+            );
+            const r = await runner.run({
+              userId,
+              workerRole: "wiki-entity",
+              systemPrompt: ontologyEntityPrompt(parsed),
+              initialUserMessage: [
+                "Create one page per candidate below. Counts and days are given — read",
+                "two or three of those days to confirm what each thing is.",
+                "",
+                ...batch.map(
+                  (c) =>
+                    `- ${c.name} — appeared on ${c.days} day(s), ${c.months} month(s); e.g. ${c.days_list.slice(0, 4).join(", ")}`,
+                ),
+              ].join("\n"),
+              toolsAllow: ONTOLOGY_ENTITY_TOOLS,
+              timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
+              signal: eac.signal,
+            });
+            const text = (r.summary ?? "").replace(/\s+/g, " ").trim();
+            pushOntologyLog(
+              entityKey,
+              `batch ${Math.floor(i / 6) + 1} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
+            );
+            if (r.status === "done") {
+              markMaterialized(home, batch.map((c) => `entity:${c.name}`));
+            }
+          }
+          pushOntologyLog(entityKey, `✅ done — ${picks.length} candidate(s) processed`);
+        } catch (err) {
+          pushOntologyLog(
+            entityKey,
+            `❌ entity pass failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          running.delete(entityKey);
+          wikiRunAborts.delete(entityKey);
+          setTimeout(() => ontologyLogs.delete(entityKey), 5 * 60_000);
+        }
+      })();
+
+      return void res.json({
+        started: true,
+        mode,
+        candidates: picks.length,
+        days: entries.length,
+      });
+    }
 
     if (mode === "materialize") {
       const journalDays = readJournalTags(home);
@@ -3538,14 +3810,27 @@ function buildRoutes(
     const tags = Object.keys(tallyFromJournals(journalDays).tags).length;
     const subjects = eligibleTags(tallyFromJournals(journalDays)).length;
 
+    const entityKey = base + ":entities";
+    const entries = readJournalEntries(ctx.userHomeDir(userId));
+    const candidates = entries.length ? countEntityCandidates(entries) : [];
+    const eligibleEntities = candidates.filter((c) => c.days >= MIN_INSTANCES);
+
+    const liveKey = running.has(entityKey) ? entityKey : using;
     res.json({
-      running: running.has(refileKey) || running.has(matKey),
-      mode: running.has(matKey) ? "materialize" : "refile",
-      log: ontologyLogs.get(using) ?? [],
+      running: running.has(refileKey) || running.has(matKey) || running.has(entityKey),
+      mode: running.has(entityKey)
+        ? "entities"
+        : running.has(matKey)
+          ? "materialize"
+          : "refile",
+      log: ontologyLogs.get(liveKey) ?? [],
       journalDays: journalDays.length,
       tags,
       subjects,
       threshold: MIN_INSTANCES,
+      candidates: candidates.length,
+      eligibleEntities: eligibleEntities.length,
+      topEntities: eligibleEntities.slice(0, 12).map((c) => ({ name: c.name, days: c.days })),
     });
   };
 

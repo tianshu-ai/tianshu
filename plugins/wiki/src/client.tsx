@@ -6,7 +6,7 @@
 // GET /api/p/wiki/{list,read,search}. Refreshes on workspace changes.
 
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, ChevronRight, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus } from "lucide-react";
+import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, ChevronRight, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus, User } from "lucide-react";
 
 // react-force-graph-2d pulls in the whole d3-force / canvas stack, so
 // load it lazily — it only ships in a separate chunk fetched when the
@@ -1007,12 +1007,15 @@ function OntologyTab() {
   const [migrating, setMigrating] = useState(false);
   const [migrate, setMigrate] = useState<{
     running: boolean;
-    mode?: "refile" | "materialize";
+    mode?: "refile" | "materialize" | "entities";
     log: string[];
     journalDays?: number;
     tags?: number;
     subjects?: number;
     threshold?: number;
+    candidates?: number;
+    eligibleEntities?: number;
+    topEntities?: Array<{ name: string; days: number }>;
   } | null>(null);
   /** Pages left inconsistent by the schema just applied. Cleared on re-file
    *  or when the user dismisses the prompt; not a persisted state. */
@@ -1081,7 +1084,7 @@ function OntologyTab() {
       .finally(() => setBusy(false));
   };
 
-  const startMigrate = (mode: "refile" | "materialize" = "refile") => {
+  const startMigrate = (mode: "refile" | "materialize" | "entities" = "refile") => {
     setMigrating(true);
     setErr(null);
     fetch(`${API_BASE}/ontology-migrate`, {
@@ -1364,6 +1367,59 @@ function OntologyTab() {
               ))}
             </div>
           </details>
+        )}
+      </div>
+
+      {/* Entities: themes are already covered by materialise, but a theme
+          page says "bridge" and an entity page says who built it. Actors,
+          organisations, settled decisions and one-off milestones only exist
+          as entities, so they need their own pass. */}
+      <div className="rounded-lg border border-border-subtle bg-bg-elevated/60 p-3">
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-fg-default">{t("ontology.entityTitle")}</div>
+            <div className="mt-0.5 text-[11px] text-fg-faint">{t("ontology.entityHelp")}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => startMigrate("entities")}
+            disabled={migrating || migrate?.running || busy || status?.running}
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-brand-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+          >
+            <User
+              size={10}
+              className={migrate?.running && migrate.mode === "entities" ? "animate-pulse" : undefined}
+            />
+            {migrate?.running && migrate.mode === "entities"
+              ? t("ontology.entityRunning")
+              : t("ontology.entity")}
+          </button>
+        </div>
+
+        {!migrate?.running && migrate && (
+          <div className="text-[11px] text-fg-fainter">
+            {t("ontology.entityStats", {
+              candidates: migrate.eligibleEntities ?? 0,
+              n: migrate.threshold ?? 3,
+            })}
+            {(migrate.topEntities?.length ?? 0) > 0 && (
+              <div className="mt-1 truncate font-mono text-[10px] text-fg-faint">
+                {migrate.topEntities!.slice(0, 6).map((e) => `${e.name}(${e.days})`).join(" · ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {migrate?.running && migrate.mode === "entities" && (
+          <div className="text-[11px] text-amber-500">{t("ontology.entityRunningNow")}</div>
+        )}
+
+        {migrate?.mode === "entities" && (migrate?.log.length ?? 0) > 0 && (
+          <div className="mt-1 max-h-40 space-y-0.5 overflow-y-auto rounded-md bg-bg-default/60 p-2 font-mono text-[10px] leading-relaxed text-fg-muted">
+            {migrate!.log.map((line, i) => (
+              <div key={i} className="truncate">{line}</div>
+            ))}
+          </div>
         )}
       </div>
 

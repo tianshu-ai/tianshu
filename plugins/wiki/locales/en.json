@@ -213,5 +213,11 @@
   "ontology.materialize": "Create pages",
   "ontology.materializing": "Creating…",
   "ontology.materializeRunning": "Creating entity pages from the journals…",
-  "ontology.materializeStats": "{days} day(s) of journal · {tags} tag(s) · {subjects} with at least {n} days"
+  "ontology.materializeStats": "{days} day(s) of journal · {tags} tag(s) · {subjects} with at least {n} days",
+  "ontology.entityTitle": "Extract entities",
+  "ontology.entityHelp": "Theme pages say what an area is. This finds the cast: people, organisations, settled decisions, first-time milestones — counted across the journals, created only above the threshold.",
+  "ontology.entity": "Extract",
+  "ontology.entityRunning": "Extracting…",
+  "ontology.entityRunningNow": "Extracting entity pages from the journals…",
+  "ontology.entityStats": "{candidates} candidate(s) appeared on at least {n} days"
 }

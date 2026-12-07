@@ -213,5 +213,11 @@
   "ontology.materialize": "生成页面",
   "ontology.materializing": "生成中…",
   "ontology.materializeRunning": "正在从 journal 生成实体页…",
-  "ontology.materializeStats": "journal {days} 天 · 共 {tags} 个 tag · {subjects} 个达到 {n} 天"
+  "ontology.materializeStats": "journal {days} 天 · 共 {tags} 个 tag · {subjects} 个达到 {n} 天",
+  "ontology.entityTitle": "抽取实体",
+  "ontology.entityHelp": "主题页说明的是某个领域，这一步找出具体的人和事：人物、组织、已定决策、首次达成的里程碑。按 journal 里的出现天数统计，达到阈值才建页。",
+  "ontology.entity": "抽取",
+  "ontology.entityRunning": "抽取中…",
+  "ontology.entityRunningNow": "正在从 journal 抽取实体页…",
+  "ontology.entityStats": "{candidates} 个候选在至少 {n} 天里出现过"
 }

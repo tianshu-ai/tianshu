@@ -176,5 +176,11 @@
   "ontology.materialize": "Seiten erstellen",
   "ontology.materializing": "Wird erstellt…",
   "ontology.materializeRunning": "Entitätsseiten werden aus den Journalen erstellt…",
-  "ontology.materializeStats": "{days} Journaltag(e) · {tags} Tag(s) · {subjects} mit mindestens {n} Tagen"
+  "ontology.materializeStats": "{days} Journaltag(e) · {tags} Tag(s) · {subjects} mit mindestens {n} Tagen",
+  "ontology.entityTitle": "Entitäten extrahieren",
+  "ontology.entityHelp": "Themenseiten beschreiben einen Bereich. Dieser Schritt findet die Beteiligten: Personen, Organisationen, getroffene Entscheidungen, erstmals erreichte Meilensteine.",
+  "ontology.entity": "Extrahieren",
+  "ontology.entityRunning": "Extrahiere…",
+  "ontology.entityRunningNow": "Entitätsseiten werden aus den Journalen extrahiert…",
+  "ontology.entityStats": "{candidates} Kandidat(en) an mindestens {n} Tagen"
 }
