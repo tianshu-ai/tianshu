@@ -2907,6 +2907,8 @@ function buildRoutes(
           ),
           workerRole: WIKI_WORKER_ROLE,
           workerSlug: WIKI_WORKER_ROLE,
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
           sessionTitle: "Wiki update",
           toolsAllow: WIKI_WORKER_TOOLS,
           parentSessionId,
@@ -3515,6 +3517,8 @@ function buildRoutes(
         const result = await runner.run({
           userId,
           workerRole: "wiki-ontology",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
           systemPrompt: ontologyRefinePrompt(cfg),
           initialUserMessage:
             scope +
@@ -3709,6 +3713,8 @@ function buildRoutes(
               userId,
               workerRole: "wiki-entity",
               workerSlug: "wiki-entity",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
               systemPrompt: ontologyEntityPrompt(parsed),
               initialUserMessage: [
                 `Read the summary for ${month.period} and record the entities in it.`,
@@ -3825,6 +3831,8 @@ function buildRoutes(
               userId,
               workerRole: "wiki-materialize",
               workerSlug: "wiki-materialize",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
               systemPrompt: ontologyMaterializePrompt(parsed),
               initialUserMessage: [
                 "Create entity pages for these subjects, using the daily journals as evidence.",
@@ -3926,6 +3934,8 @@ function buildRoutes(
             userId,
             workerRole: "wiki-migrate",
             workerSlug: "wiki-migrate",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
             systemPrompt: ontologyMigratePrompt(parsed),
             initialUserMessage: [
               "Re-file these pages against the current ontology.",
@@ -4168,6 +4178,8 @@ function buildRoutes(
           await runner.run({
             userId,
             workerRole: "wiki-infer",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
             systemPrompt: ontologyInferPrompt(parsed),
             initialUserMessage: [
               "Classify these wiki pages against the ontology.",

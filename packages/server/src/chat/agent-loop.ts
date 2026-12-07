@@ -83,6 +83,22 @@ export interface AgentLoopRequest {
   modelId?: string;
   /** Allow-list of tool names. `null` / undefined = all available. */
   toolsAllow?: string[] | null;
+  /**
+   * How the tool list is decided.
+   *
+   *   "auto" (default) — the decision model may narrow plugin tools by
+   *       task objective. Good for the main chat, where the toolset is
+   *       large and mostly irrelevant per turn.
+   *   "explicit" — `toolsAllow` is the whole truth; the decision model is
+   *       not consulted. Use for dedicated background workers whose job is
+   *       fixed: a wiki pass that reads and writes wiki pages should not
+   *       lose its tools because a classifier returned an empty group.
+   *
+   * Declared at the call site rather than inferred from the role name, so
+   * the intent is visible where it matters and no string prefix carries
+   * hidden meaning.
+   */
+  toolScope?: "auto" | "explicit";
   /** Deny-list applied AFTER `toolsAllow`; see `AgentLoopRunnerRequest`. */
   toolsDeny?: string[] | null;
   /** Allow-list of skill names. */
@@ -333,7 +349,7 @@ export async function runAgentLoop(
   {
     const decisionBlock = (ctx.config as any)?.plugins?.decision as Record<string, unknown> | undefined;
     const dCfg = (decisionBlock?.config as Record<string, unknown>) ?? decisionBlock;
-    if (dCfg && decisionBlock?.enabled !== false) {
+    if (dCfg && decisionBlock?.enabled !== false && req.toolScope !== "explicit") {
       const endpoint = (dCfg.endpoint as string) || "http://127.0.0.1:8710/v1/systemone";
       const modelName = (dCfg.model as string) || "clef-flash";
       const callDecision = async (state: string, questions: Record<string, unknown>) => {

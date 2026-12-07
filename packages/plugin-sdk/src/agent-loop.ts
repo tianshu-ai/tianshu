@@ -22,6 +22,19 @@ export interface AgentLoopRunnerRequest {
   modelId?: string;
   /** Allow-list of tool names. `null` / undefined = all available. */
   toolsAllow?: string[] | null;
+  /**
+   * How the tool list is decided.
+   *
+   *   "auto" (default) — the host may narrow plugin tools by task
+   *       objective before the run starts.
+   *   "explicit" — `toolsAllow` is the whole truth; the host does not
+   *       consult its classifier.
+   *
+   * For dedicated background workers whose job is fixed, a classifier that
+   * returns an empty group silently strips every tool the worker needs. Say
+   * so here rather than relying on a role-name convention.
+   */
+  toolScope?: "auto" | "explicit";
   /** Deny-list applied AFTER `toolsAllow`. Used by worker pools to
    *  scrub tools that are unsafe in worker context (e.g. workboard's
    *  task_create) regardless of what the agent's allow-list says. */
