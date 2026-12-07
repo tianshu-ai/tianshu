@@ -108,7 +108,7 @@
     "@tianshu-ai/plugin-sdk"
   ],
   "optionalDependencies": {
-    "sherpa-onnx-node": "^1.13.7"
+    "sherpa-onnx-node": "^2.0.3"
   },
   "overrides": {
     "openai": "7.52.0"

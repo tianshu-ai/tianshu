@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "@tianshu-ai/plugin-sdk": "*",
-    "croner": "^11.0.0",
+    "croner": "^11.0.1",
     "typebox": "1.4.7"
   },
   "devDependencies": {
