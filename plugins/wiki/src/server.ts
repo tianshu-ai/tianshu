@@ -5013,6 +5013,56 @@ function renderWikiMap(input: { homeDir?: string }): string {
   const nodeList = [...nodes.values()];
   const untyped = nodeList.filter((n) => !n.type).length;
 
+  // ── Top level ────────────────────────────────────────────────
+  //
+  // The map used to be a flat list ordered by degree, which answered "what
+  // exists" and not "what is this vault about". Two structures carry that
+  // answer: which classes hold the most, and which entities are actually
+  // cited by others. Both are read before the detail, so the reader can place
+  // every later line in a frame.
+  const byType = new Map<string, number>();
+  for (const n of nodeList) {
+    const k = n.type ?? "untyped";
+    byType.set(k, (byType.get(k) ?? 0) + 1);
+  }
+  const typeRanks = [...byType.entries()].sort((a, b) => b[1] - a[1]);
+
+  lines.push(
+    `TOP — ${nodeList.length} entities across ${typeRanks.length} classes, ${edges.length} typed relations`,
+  );
+  lines.push(
+    "  " + typeRanks.map(([t, n]) => `${t} ${n}`).join(" · "),
+  );
+
+  // Root objects: the entities other entities point at. These are the ones a
+  // question is most likely to be about, and the ones worth opening first.
+  const hubs = [...inCount.entries()]
+    .filter(([, d]) => d > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 15);
+  if (hubs.length) {
+    lines.push("");
+    lines.push("ROOTS — the entities the vault points at most (open these first):");
+    for (const [path_, d] of hubs) {
+      const n = nodes.get(path_);
+      if (!n) continue;
+      const outs = edges.filter((e) => e.from === path_).slice(0, 3);
+      const via = outs.length ? ` → ${outs.map((o) => `${o.rel}:${short(o.to)}`).join(", ")}` : "";
+      lines.push(`  ${short(path_)} [${n.type ?? "untyped"}, ←${d}]${via}`);
+    }
+  }
+
+  // Relation vocabulary: which relations exist and how much traffic each
+  // carries. Without this the edge list reads as a wall of links.
+  if (edges.length) {
+    const byRel = new Map<string, number>();
+    for (const e of edges) byRel.set(e.rel, (byRel.get(e.rel) ?? 0) + 1);
+    const relRanks = [...byRel.entries()].sort((a, b) => b[1] - a[1]);
+    lines.push("");
+    lines.push("RELATIONS IN USE — " + relRanks.map(([r, n]) => `${r} ${n}`).join(" · "));
+  }
+
+  lines.push("");
   lines.push(`NODES — ${nodeList.length} pages${untyped ? ` (${untyped} untyped)` : ""}`);
   // Hubs first: the pages the rest of the vault points at are the ones a
   // reader sees at the centre of the graph.
