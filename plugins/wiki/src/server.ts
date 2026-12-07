@@ -3237,6 +3237,46 @@ toolScope: "explicit",
     return [...wanted].sort();
   };
 
+  /** The yearly summaries, newest first. Navigation only: a year says which
+   *  months mattered, not what happened in them. */
+  const readYearSummaries = (home: string): Array<{ period: string; body: string }> => {
+    const dir = path.join(wikiRoot(home), "journal", "yearly");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; body: string }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      const body = fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1).trim() : raw.trim();
+      if (body) out.push({ period: name.slice(0, -3), body });
+    }
+    return out.sort((a, b) => b.period.localeCompare(a.period));
+  };
+
+  /**
+   * Entities already extracted during this run, carried forward.
+   *
+   * Without this each month starts from the same blank slate and re-derives
+   * the same people under slightly different names. The page list tells the
+   * worker what exists on disk; this tells it what this run has already
+   * decided, including entities it judged to be themes.
+   */
+  interface ExtractedEntity {
+    name: string;
+    type: string;
+    month: string;
+    slug?: string;
+  }
+
   const readMonthlySummaries = (
     home: string,
   ): Array<{ period: string; body: string }> => {
@@ -3700,6 +3740,21 @@ toolScope: "explicit",
 
       void (async () => {
         try {
+          // Navigation, not extraction: the year says which months mattered,
+          // so each month knows where it sits in the story.
+          const years = readYearSummaries(home);
+          const yearContext = years.length
+            ? `## The year(s) this month belongs to\n${years
+                .slice(0, 2)
+                .map((y) => y.body)
+                .join("\n\n")}\n\nUse this for context only — do not extract entities from it.\n`
+            : "";
+
+          // Entities extracted in earlier months of THIS run. Each month is a
+          // separate worker call, so without carrying this forward every month
+          // re-derives the same people under different slugs.
+          const extracted: ExtractedEntity[] = [];
+
           for (const month of picks) {
             if (eac.signal.aborted) break;
             pushOntologyLog(entityKey, `month ${month.period}`);
@@ -3717,10 +3772,17 @@ toolScope: "explicit",
 toolScope: "explicit",
               systemPrompt: ontologyEntityPrompt(parsed),
               initialUserMessage: [
+                yearContext,
                 `Read the summary for ${month.period} and record the entities in it.`,
                 "",
                 "## Monthly summary",
                 month.body,
+                "",
+                extracted.length
+                  ? `## Already extracted in this run (earlier months) — link to these, do not re-create\n${extracted
+                      .map((e) => `- ${e.name} → ${e.type}${e.slug ? ` (${e.slug})` : ""}  [${e.month}]`)
+                      .join("\n")}`
+                  : "",
                 "",
                 weeksForMonth(home, month.period).length
                   ? `## Weekly entries for ${month.period} (read these before going to days)\n${weeksForMonth(
@@ -3754,7 +3816,23 @@ toolScope: "explicit",
               entityKey,
               `${month.period} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
             );
-            if (r.status === "done") markMaterialized(home, [`month:${month.period}`]);
+            // Record what this month produced so the next month can link to
+            // it. Pages on disk cover what was written; this covers what was
+            // decided, including entities judged to be themes or judged
+            // already-present under another slug.
+            if (r.status === "done") {
+              for (const line of text.split(/\n|;|、/)) {
+                const m = line.match(/([A-Za-z0-9_\-\u4e00-\u9fff]{2,40})\s*(?:→|->|：|:)\s*([A-Z][A-Za-z]+)/);
+                if (m) {
+                  extracted.push({ name: m[1]!.trim(), type: m[2]!, month: month.period });
+                }
+              }
+              markMaterialized(home, [`month:${month.period}`]);
+              pushOntologyLog(
+                entityKey,
+                `${month.period}: ${extracted.length} entity/entities known so far`,
+              );
+            }
           }
           pushOntologyLog(entityKey, `✅ done — ${picks.length} month(s) processed`);
         } catch (err) {
