@@ -63,6 +63,21 @@ import {
   type JournalLevel,
 } from "./vault.js";
 import { ingestSource } from "./ingest.js";
+import {
+  readLedger,
+  writeLedger,
+  applyObservation,
+  applyTags,
+  tallyFromJournals,
+  eligibleTags,
+  readMaterializeProgress,
+  markMaterialized,
+  reprocessReason,
+  renderLedger,
+  eligibleKinds,
+  MIN_INSTANCES,
+  type OntologyLedger,
+} from "./ontology-ledger.js";
 import { migrateJournalTitles } from "./migrate-titles.js";
 import {
   embed,
@@ -113,16 +128,15 @@ import {
 const RECORD_WIKI_STEPS = [
   "You are updating the user's LLM Wiki from their conversation timeline. Work one DAY at a time, chronologically:",
   "1. Call wiki_next_day to fetch the next unrecorded day's raw transcript (timestamped messages, merged across all sessions) + that day's tasks + progress.",
-  "2. Read it, then record across BOTH layers for that day:",
-  "   • TIME (wiki_journal_write): write the daily entry — level=daily, period=<that YYYY-MM-DD> — noting what was done that day, cross-linking the pages it touched with [[pages/slug]].",
-  "   • THEMATIC (wiki_write_page): every synthesis page goes to section=pages. The page's identity comes from the ontology, not from a hand-made category: call ontology_read FIRST in the run, then pass `type` = exactly one of the class ids it lists. Never invent a class id. Put typed edges in `relations` using only the relation ids it lists, and only where the page's class fits the relation's domain and the target's class fits its range. There is no entities/concepts/topics split any more — a cross-day thread is just a page whose type is whatever the ontology says it is.",
-  "   • INSTANCE DISCOVERY — the schema is a checklist, not decoration. Before writing, scan the transcript for each of these and open a page when it is missing:",
-  "       - A person or company named by the user → Person / Organization. A name that only appears inside a technology page is a lost node; the schema has these classes so actors can be linked, once each, across days.",
-  "       - A choice that was settled ('we will do X instead of Y', 'providers cannot be deleted') → Decision. Do not bury a decision inside a summary paragraph.",
-  "       - A capability that started working or was verified end to end ('first run', 'verified on all channels') → Milestone.",
-  "       - A dated empirical check of the platform ('tested X, got Y') → TestRecord.",
-  "       - Something produced (repo, doc, board, script, dataset, output directory) → the matching Artifact subclass.",
-  "     If an existing page already covers the instance, link to it with a relation instead of creating a duplicate. The test is whether a reader could reach it from the graph, not whether the fact appears somewhere in prose.",
+  "2. Read it, then record the day as a TIME entry with TAGS:",
+  "   • TIME (wiki_journal_write): write the daily entry — level=daily, period=<that YYYY-MM-DD> — noting what was done that day. Link to other journal entries with [[journal/...]] where a thread continues.",
+  "   • TAGGING — this is the part the schema depends on. While writing the day, notice the subjects that RECUR: the same tool, system, project, person, problem, or idea showing up again and again. Give each one a tag.",
+  "       - Lowercase kebab-case, in English: `a2a`, `bridge`, `context-compaction`.",
+  "       - Reuse the EXACT label from earlier entries. If unsure how it was written before, search the wiki first (wiki_search) rather than inventing a variant — a synonym splits the count and the ontology pass reads the count.",
+  "       - Tag subjects, not events. `bridge` yes; `fixed-a-bug` no.",
+  "       - A name mentioned once is not a tag. Three mentions on one day is still one day.",
+  "       - A tag does not need a page, and must not be chosen from the current ontology classes. Tags describe what the conversation is about; classes describe what kind of thing exists. Keeping them independent is what lets the ontology learn something it did not already know.",
+  "   • DO NOT create thematic pages (wiki_write_page) in this pass. The vault holds summaries and tags only until the schema has been settled; entity pages are written afterwards, against a schema worth filing them under.",
   "   • TURN INDEX: each transcript line is prefixed with [turn N]. When writing ANY wiki page (journal or thematic), group related messages by topic and note the turn range: '(turns X-Y → recall_range(X, Y))'. This lets a future reader pull back the exact original conversation with recall_range. Always include the turn range — it is the primary index into the session history.",
   "3. Call wiki_day_done({ throughMs }) with the throughMs from wiki_next_day to advance the cursor past that day.",
   "4. ROLL-UPS ARE MANDATORY, not optional. Immediately after wiki_day_done for a day, check whether that day CLOSES a period:",
@@ -141,84 +155,6 @@ const RECORD_WIKI_STEPS = [
   "   Re-run wiki_lint once after cleaning until error-severity issues are zero. Only then report.",
   "Reuse wiki_search / wiki_list_pages / wiki_read first so you extend existing pages instead of duplicating them.",
   "KNOWLEDGE LINKING: before writing any page, search the wiki (wiki_search) for related existing pages and prior journal entries. In the new page, link every related page with [[pages/slug]] wikilinks, and record the typed edges in `relations` so they are queryable rather than only readable. Also UPDATE the related page to add a back-link (a 'Related' or 'See also' section). The goal is that searching any node surfaces its full context: what was discussed (turn ranges + recall_range), what it relates to (typed relations + wikilinks), and when it happened (journal links).",
-];
-
-// ─── audit prompt ───────────────────────────────────────────────
-// Three-phase wiki audit: (1) read all primary pages to build a
-// global fact index, (2) compare against existing synthesis pages,
-// (3) rewrite / delete / create synthesis pages with full links.
-const AUDIT_WIKI_STEPS = [
-  "You are auditing the user's LLM Wiki for completeness and cross-linking. Work in THREE phases:",
-  "",
-  "## Phase 0 — Load the ontology",
-  "Call ontology_read once. Every page you create or rewrite must declare a `type` from that schema.",
-  "",
-  "## Phase 1 — Read & index primary pages",
-  "Primary (immutable source-of-truth) sections: sources/, journal/, knowledge/.",
-  "1. Call wiki_list_pages to get every page.",
-  "2. Read ALL primary pages (wiki_read). For each, extract:",
-  "   • entities mentioned (projects, people, systems, repos)",
-  "   • concepts mentioned (techniques, patterns, design decisions)",
-  "   • topic threads (a multi-day undertaking, e.g. 'structured compaction')",
-  "   • turn ranges if present (turns X-Y)",
-  "   • source marker (session id, date, KB filename)",
-  "   Build an in-memory fact index: { entity/concept/topic → [list of primary pages that mention it] }.",
-  "",
-  "## Phase 2 — Compare synthesis pages against the index",
-  "Synthesis (rebuildable) pages all live in pages/. Their class comes from the ontology (`type` in frontmatter), not from a directory.",
-  "For each existing page, judge:",
-  "   ✅ KEEP — still accurate and complete; only add missing wikilinks.",
-  "   ♻️ REWRITE — outdated, incomplete, or poorly linked; rewrite from primary sources.",
-  "   ❌ DELETE — duplicate, wrong granularity, or superseded; remove with wiki_delete_page.",
-  "For each fact-index entry with NO synthesis page: mark as 🆕 CREATE.",
-  "",
-  "## Phase 3 — Execute",
-  "Work through the plan:",
-  "   • REWRITE: wiki_write_page with full content re-synthesised from primary pages. Include ALL cross-links and a Sources section at the bottom listing every primary page it drew from.",
-  "   • DELETE: wiki_delete_page to remove obsolete pages.",
-  "   • CREATE: wiki_write_page for new synthesis pages, always with a `type` taken from ontology_read().",
-  "   • KEEP: wiki_write_page to update only the links/Related section.",
-  "   • For EVERY primary page that mentions a synthesis entity/concept/topic: update it to add a back-link in a Related section (if not already present).",
-  "",
-  "## Phase 3.5 — Instance coverage (do this before Phase 4)",
-  "The audit is not only about the pages that exist; it is also about the instances the schema expects and the vault never created. Build a coverage table first:",
-  "1. List the classes actually in use: wiki_list_pages, then wiki_read enough pages to see their `type`.",
-  "2. Call ontology_read. Every concrete class (a class with no subclasses) is an instance kind the vault is supposed to be able to hold.",
-  "3. For each class with zero or suspiciously few pages, ask whether the vault's content describes an instance of it:",
-  "   • Person / Organization — every human or company the pages describe. A name that only appears inside a technology page is a lost node.",
-  "   • Decision — every settled choice ('X instead of Y', 'cannot be deleted', 'must be region-scoped').",
-  "   • Milestone — every first-time success or end-to-end verification.",
-  "   • TestRecord — every dated empirical check of a capability.",
-  "   • Artifact subclasses — every produced repo / doc / board / script / dataset.",
-  "4. For each missing instance: CREATE the page (Phase 3 rules apply — `type` from the ontology, relations to the pages that mention it, a Related section).",
-  "5. Do NOT create a page for a passing mention. The test is: would a reader following the graph expect this node to exist? A decision that shapes future work qualifies; a name dropped once in a list does not.",
-  "Record the before/after count per class in your summary so the gap that was filled is visible.",
-  "",
-  "## Phase 4 — Ontology conformance",
-  "The tenant has a memory ontology (classes + relations). Read it with ontology_read.",
-  "For every synthesis page, check its frontmatter against the schema:",
-  "   ⚠️ MISSING TYPE — the page has no `type`. Pick the best declared class and add it.",
-  "   ⚠️ UNKNOWN TYPE — `type` is not a declared class. Replace it with the closest declared one, or clear it and say so in the summary.",
-  "   ⚠️ UNKNOWN RELATION — a key under `relations` is not a declared object property. Drop it or map it to one that exists.",
-  "   ⚠️ DOMAIN MISMATCH — the page's type is not in that property's domain (e.g. a Person page claiming `produces`, whose domain is Organization).",
-  "   ⚠️ DANGLING TARGET — a relation points at a page path that does not exist.",
-  "",
-  "Fix what is clearly wrong while you are already rewriting the page:",
-  "   • Add a missing type.",
-  "   • Drop relations the schema does not define.",
-  "   • Create the missing synthesis page (Phase 3 CREATE) when a dangling target names something real that deserves its own page.",
-  "   • Delete the relation instead when the target does not deserve a page — do not invent entities to satisfy a link.",
-  "Do NOT add a relation that the schema does not declare. If two pages clearly relate and no property fits, say so in the summary so the schema can be extended.",
-  "",
-  "## Rules",
-  "- Primary pages: add links only, NEVER change their main content.",
-  "- Synthesis pages: full rewrite is fine — they are derived products.",
-  "- Every synthesis page MUST have a 'Sources' section listing its primary-page origins with [[wikilinks]].",
-  "- Every synthesis page MUST have a 'Related' section linking other relevant synthesis pages.",
-  "- Every synthesis page MUST declare a `type` from the ontology.",
-  "- If a primary page has turn ranges, carry them into the synthesis page: '(turns X-Y → recall_range(X, Y))'.",
-  "- Prefer merging small related entities/concepts into one page over many tiny pages.",
-  "- When done, give a summary: pages read / kept / rewritten / deleted / created, plus a count of ontology issues fixed and any schema gaps you noticed.",
 ];
 
 /**
@@ -251,9 +187,6 @@ function wikiLangLine(lang: string | undefined): string {
   }
 }
 
-function auditWikiPrompt(lang: string | undefined): string {
-  return [wikiLangLine(lang), ...AUDIT_WIKI_STEPS].filter(Boolean).join("\n");
-}
 
 /** Build the record prompt, prefixing the configured output language
  *  so wiki pages are written in it (not just the session's language). */
@@ -308,6 +241,10 @@ function recordWikiPrompt(lang: string | undefined, gaps?: RollupGaps): string {
 
 // Wiki tools the worker is allowed to use (nothing else — it's a
 // focused background job, not a general agent).
+// The record pass writes summaries and tags, nothing else. Entity pages are
+// deliberately absent: a page typed against an unsettled schema is a guess
+// frozen into the vault, and those guesses are what the ontology pass then
+// has to work around.
 const WIKI_WORKER_TOOLS = [
   "wiki_next_day",
   "wiki_day_done",
@@ -315,9 +252,9 @@ const WIKI_WORKER_TOOLS = [
   "wiki_list_pages",
   "wiki_read",
   "wiki_search",
-  "wiki_write_page",
   "wiki_journal_write",
-];
+
+  "task_complete",];
 
 /**
  * Tools the ontology refine worker may use.
@@ -357,27 +294,30 @@ const ONTOLOGY_INFER_TOOLS = [
   "ontology_infer",
 ];
 
+const ONTOLOGY_MIGRATE_TOOLS = [
+  "wiki_list_pages",
+  "wiki_read",
+  "ontology_read",
+  "wiki_write_page",
+
+  "task_complete",];
+
 const ONTOLOGY_WORKER_TOOLS = [
   "wiki_list_pages",
   "wiki_read",
   "wiki_search",
   "ontology_read",
   "ontology_propose",
-];
+  // The timeline is the primary evidence. Synthesis pages are a derived
+  // and lossy view — a vault with no pages yet still has months of
+  // conversation, and the schema pass has to be able to read it.
+  "wiki_next_day",
+  "wiki_day_done",
+  "wiki_kb_read_file",
+  "wiki_kb_mark_done",
 
-const AUDIT_WORKER_TOOLS = [
-  "wiki_list_pages",
-  "wiki_read",
-  "wiki_search",
-  "wiki_write_page",
-  "wiki_journal_write",
-  "wiki_delete_page",
-  "wiki_lint",
-  // The audit now enforces ontology conformance (Phase 4), so it needs the
-  // schema. It may fix types and relations in place but must not invent
-  // classes — that stays a human decision via the proposal flow.
-  "ontology_read",
-];
+  "task_complete",];
+
 
 const KB_WORKER_TOOLS = [
   "wiki_kb_read_file",
@@ -391,6 +331,10 @@ const KB_WORKER_TOOLS = [
 // Per-user run lock: only one wiki-worker in flight at a time so two
 // clicks (or two channels) don't double-process the same sessions.
 const running = new Set<string>();
+// Which run keys belong to a schema pass. wiki_day_done advances the wiki
+// cursor, not the ontology one, so without this the shared tool cannot
+// tell the two runs apart when deciding whether to log.
+const ontologyRunKeys = new Set<string>();
 
 /**
  * Abort controllers for every in-flight wiki background job, keyed the
@@ -417,16 +361,6 @@ function pushOntologyLog(key: string, line: string): void {
   if (arr.length > ONTOLOGY_LOG_MAX) arr.splice(0, arr.length - ONTOLOGY_LOG_MAX);
 }
 
-/** Per-user audit progress log (last N lines). Cleared when audit starts. */
-const auditLogs = new Map<string, string[]>();
-const AUDIT_LOG_MAX = 30;
-function pushAuditLog(key: string, line: string): void {
-  let arr = auditLogs.get(key);
-  if (!arr) { arr = []; auditLogs.set(key, arr); }
-  arr.push(line);
-  if (arr.length > AUDIT_LOG_MAX) arr.splice(0, arr.length - AUDIT_LOG_MAX);
-}
-
 function runKey(tenantId: string, userId: string): string {
   return `${tenantId}:${userId}`;
 }
@@ -436,9 +370,34 @@ function runKey(tenantId: string, userId: string): string {
 // The main agent should only see the read/query tools day-to-day; the
 // ability to WRITE the wiki exists solely during a record run. Gated
 // per-turn via AgentTool.available so a stray config can't expose them.
+/**
+ * Whether a write tool should be exposed to the calling worker.
+ *
+ * The wiki has several worker roles — record ("wiki"), ontology
+ * ("wiki-ontology"), materialise and migrate — and they share one set of
+ * tools. Requiring the exact role name "wiki" silently hid
+ * wiki_write_page from the two roles that exist to write pages, so
+ * materialise ran, reasoned correctly, and then reported it had no write
+ * tool at all.
+ *
+ * Match the family, not the exact string. Roles are namespaced with
+ * "wiki-", so this stays narrow.
+ */
 function isWikiWorker(ctx: AgentToolContext): boolean {
   const scope = ctx.agentScope;
-  return scope?.kind === "worker" && scope.workerKind === WIKI_WORKER_ROLE;
+  const kind = scope?.kind === "worker" ? (scope.workerKind ?? "") : "";
+  const ok =
+    scope?.kind === "worker" &&
+    (kind === WIKI_WORKER_ROLE || kind.startsWith("wiki-"));
+  // The gate that decides whether six wiki tools exist at all. Logging it on
+  // stderr because a false here is indistinguishable, from the worker's side,
+  // from the plugin not being loaded.
+  if (!ok) {
+    console.error(
+      `[wiki-boot] isWikiWorker=false scope=${JSON.stringify(scope ?? null)}`,
+    );
+  }
+  return ok;
 }
 
 // ─── agent tools ────────────────────────────────────────────────
@@ -514,11 +473,6 @@ function buildReadTool(): AgentTool {
       const section = parts.slice(0, -1).join("/");
       const md = readPage(ctx.userHomeDir, section, slug);
       if (md === null) return { ok: false, text: `Page not found: ${p.path}` };
-      // Audit progress: log reads periodically (not every single page).
-      const rk = runKey(ctx.tenantId, ctx.userId);
-      if (running.has(rk + ":audit")) {
-        pushAuditLog(rk, `📖 read ${p.path}`);
-      }
       return { ok: true, text: md.slice(0, 16000) };
     },
   };
@@ -641,12 +595,14 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
     schema: {
       name: "wiki_write_page",
       description:
-        "Create or overwrite a synthesised wiki page (entity / concept / topic). Use this after reading sources to distil cross-segment knowledge into a stable, wikilinked page. Link related pages with Obsidian wikilinks like [[entities/tianshu-project]]. Do NOT write to the sources section — those are filed automatically.",
+        "Create or overwrite a wiki entity page. Every page lives under pages/ — the ontology class in `type` decides what it is, not the directory. " +
+        "Use this after reading the journals to record something concrete: a project, a person, a technology, a decision.",
       parameters: Type.Object({
-        section: Type.String({
-          description: "One of: entities | concepts | topics. (sources is written automatically; not allowed here.)",
+        slug: Type.String({
+          description:
+            "Stable kebab-case id, ASCII where possible, e.g. \"tianshu-platform\". " +
+            "Non-ASCII is transliterated; it must be unique per subject.",
         }),
-        slug: Type.String({ description: "Stable slug (kebab-case), e.g. \"tianshu-project\"." }),
         title: Type.String({ description: "Human title." }),
         body: Type.String({ description: "Markdown body (headings, bullets, [[wikilinks]])." }),
         links: Type.Optional(
@@ -685,9 +641,19 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       // each one is. The old entities/concepts/topics split forced every new
       // class to pick a home in code, and cross-cutting pages fit none.
       const section = "pages";
-      const slug = safeSlug(String(p.slug ?? ""));
+      // Slug as given, then normalised: a model naming a subject "SAP 标准"
+      // or "C++ / Rust" produces something that clears safeSlug but has
+      // drifted from any id the user would type. Normalising here keeps the
+      // file name stable across runs of the same subject.
+      const slug = safeSlug(String(p.slug ?? "")).toLowerCase();
       const file = resolvePage(ctx.userHomeDir, section, slug);
-      if (!file) return { ok: false, text: `Unsafe section/slug: ${section}/${p.slug}` };
+      if (!file) {
+        // A rejected write and a skipped subject look identical in the
+        // materialise log. Record the reason where the panel can see it.
+        const rk = runKey(ctx.tenantId, ctx.userId);
+        pushOntologyLog(rk + ":materialize", `write rejected: bad slug "${p.slug}"`);
+        return { ok: false, text: `Unsafe section/slug: ${section}/${slug} (from "${p.slug}")` };
+      }
       const title = String(p.title ?? slug).trim();
       const body = String(p.body ?? "").trim();
       if (!body) return { ok: false, text: "body is required" };
@@ -699,12 +665,34 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       // inference pass had just written across 40+ pages.
       const parsed = parseOntology(loadOntologyTtl(ctx.userHomeDir));
       const declared = classIdSet(parsed);
+      // A class with children exists to group them. Typing a page with it
+      // loses the distinction the hierarchy was created to express, and
+      // no query for the leaves will find the page.
+      const childrenOf = new Map<string, string[]>();
+      for (const c of parsed.classes.values()) {
+        for (const sup of c.subClassOf ?? []) {
+          childrenOf.set(sup, [...(childrenOf.get(sup) ?? []), c.id]);
+        }
+      }
       let declaredType: string | undefined;
       if (p.type) {
         if (!declared.has(p.type)) {
+          const rk = runKey(ctx.tenantId, ctx.userId);
+          pushOntologyLog(rk + ":materialize", `write rejected: unknown type "${p.type}"`);
           return {
             ok: false,
             text: `Unknown type "${p.type}". Declared classes: ${[...declared].sort().join(", ")}`,
+          };
+        }
+        const kids = childrenOf.get(p.type) ?? [];
+        if (kids.length > 0) {
+          const rk = runKey(ctx.tenantId, ctx.userId);
+          pushOntologyLog(rk + ":materialize", `write rejected: abstract type "${p.type}"`);
+          return {
+            ok: false,
+            text:
+              `"${p.type}" is abstract — it groups ${kids.sort().join(", ")}. ` +
+              `Use one of those concrete classes so the page stays findable by its specific kind.`,
           };
         }
         declaredType = p.type;
@@ -813,7 +801,22 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       try {
         writePage(file, content);
       } catch (err) {
+        const rkErr = runKey(ctx.tenantId, ctx.userId);
+        pushOntologyLog(
+          rkErr + ":materialize",
+          `write FAILED ${section}/${slug}: ${err instanceof Error ? err.message : String(err)}`,
+        );
         return { ok: false, text: `write failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      // Say exactly where the file landed. "Created pages/bridge" in a
+      // summary is the worker's claim; this line is the filesystem's.
+      {
+        const rk = runKey(ctx.tenantId, ctx.userId);
+        // Relative to the wiki root: an absolute path names the host's
+        // home directory, which the panel has no reason to display.
+        const rel = path.relative(wikiRoot(ctx.userHomeDir), file);
+        pushOntologyLog(rk + ":materialize", `wrote ${rel}`);
+        ctx.log.info(`[wiki/write] ${section}/${slug} → ${file}`);
       }
       // Embed for semantic search (best-effort; no-op without a model).
       // Surface a failure in the result so a misconfigured embedding
@@ -840,10 +843,32 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
           `[wiki/embed] write_page ${section}/${slug} SKIPPED — no embedding config in this context`,
         );
       }
-      // Audit progress log (best-effort; no-op when not auditing).
-      const rk = runKey(ctx.tenantId, ctx.userId);
-      if (running.has(rk + ":audit")) {
-        pushAuditLog(rk, `✏️ wrote ${section}/${slug} — ${title}`);
+      // Record the instance in the ontology ledger.
+      //
+      // Every page the index writes is already a judgement about what kind
+      // of thing exists and how it relates to others. That judgement used
+      // to be thrown away the moment the page was saved, which is why the
+      // schema pass later had to re-read months of transcript to reach the
+      // same conclusions — badly, and in fragments. Counting it here makes
+      // the evidence accumulate for free.
+      if (declaredType) {
+        try {
+          const ledger = readLedger(ctx.userHomeDir);
+          const next = applyObservation(ledger, {
+            throughMs: ledger.throughMs,
+            kinds: [{ kind: declaredType, instances: [title] }],
+            relations: (p.relations ?? []).flatMap((r) =>
+              (r.targets ?? []).map((t) => ({
+                relation: r.relation,
+                from: declaredType!,
+                to: t.split("/").pop() ?? t,
+              })),
+            ),
+          });
+          writeLedger(ctx.userHomeDir, next);
+        } catch {
+          /* the page is already written; a ledger miss must not fail it */
+        }
       }
       return { ok: true, text: `wrote ${section}/${slug}` };
     },
@@ -854,6 +879,140 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
  * Lint the vault. Read-only: it reports problems and the record worker
  * decides what to fix at the end of its run.
  */
+/**
+ * Findings for one vault, as plain data.
+ *
+ * One implementation serves both callers — the `wiki_lint` tool the record
+ * worker uses mid-run, and the `lint` HTTP route the panel uses — so a page
+ * reported as clean in one place cannot be reported as broken in the other.
+ * The two used to be separate copies of the same rules; they drifted.
+ */
+interface PageFinding {
+  kind: "empty" | "placeholder" | "untyped" | "dangling-link" | "duplicate-title" | "orphan";
+  path: string;
+  title: string;
+  detail: string;
+  severity: "error" | "warn";
+}
+
+function lintVault(home: string): { pages: number; findings: PageFinding[] } {
+  const pages = listPages(home);
+  const known = new Set(pages.map((p) => p.path));
+  const referenced = new Set<string>();
+  const byTitle = new Map<string, string[]>();
+  const findings: PageFinding[] = [];
+
+  for (const p of pages) {
+    const file = resolvePage(home, p.section, p.slug);
+    let raw = "";
+    if (file) {
+      try {
+        raw = fs.readFileSync(file, "utf8");
+      } catch { /* unreadable */ }
+    }
+    // Body only: frontmatter never counts as content.
+    const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+    const body = (fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1) : raw)
+      .replace(/\[\[([^\]|]+)(\|[^\]]*)?\]\]/g, "$1")
+      .trim();
+
+    if (body.length < 20) {
+      findings.push({
+        kind: "empty",
+        path: p.path,
+        title: p.title,
+        detail: `body is ${body.length} char(s); delete it`,
+        severity: "error",
+      });
+    }
+    if (
+      /^(placeholder|dummy|test|tmp|todo|delete-me|xxx?|temp)$/i.test(p.slug) ||
+      /废弃|占位|delete.?me|本页可忽略/i.test(body)
+    ) {
+      findings.push({
+        kind: "placeholder",
+        path: p.path,
+        title: p.title,
+        detail: "looks like a throwaway; delete it",
+        severity: "error",
+      });
+    }
+    const type = (raw.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m) ?? [])[1];
+    if (!type) {
+      findings.push({
+        kind: "untyped",
+        path: p.path,
+        title: p.title,
+        detail: "assign an ontology class in `type`",
+        severity: "warn",
+      });
+    }
+    const key = p.title.trim().toLowerCase();
+    byTitle.set(key, [...(byTitle.get(key) ?? []), p.path]);
+
+    for (const target of extractLinks(raw)) {
+      referenced.add(target);
+      if (!known.has(target)) {
+        findings.push({
+          kind: "dangling-link",
+          path: p.path,
+          title: p.title,
+          detail: `links to ${target}, which does not exist`,
+          severity: "warn",
+        });
+      }
+    }
+  }
+
+  for (const [title, paths] of byTitle) {
+    if (paths.length > 1) {
+      findings.push({
+        kind: "duplicate-title",
+        path: paths.join(", "),
+        title,
+        detail: `${paths.length} pages share this title; merge them`,
+        severity: "warn",
+      });
+    }
+  }
+
+  // Orphans are informational: a page nothing links to is legitimate, and
+  // inventing a link to satisfy this would make the graph worse.
+  for (const p of pages) {
+    if (!referenced.has(p.path)) {
+      findings.push({
+        kind: "orphan",
+        path: p.path,
+        title: p.title,
+        detail: "no other page links here",
+        severity: "warn",
+      });
+    }
+  }
+
+  return { pages: pages.length, findings };
+}
+
+/** One line per finding, in the shape the record worker reads. */
+function formatFindings(f: PageFinding[]): string[] {
+  return f.map((x) => {
+    switch (x.kind) {
+      case "empty":
+        return `EMPTY ${x.path} — ${x.detail}`;
+      case "placeholder":
+        return `PLACEHOLDER ${x.path} — ${x.detail}`;
+      case "untyped":
+        return `UNTYPED ${x.path} — ${x.detail}`;
+      case "dangling-link":
+        return `DANGLING ${x.path} — ${x.detail}`;
+      case "duplicate-title":
+        return `DUPLICATE "${x.title}" — ${x.path}; ${x.detail}`;
+      case "orphan":
+        return `ORPHANS — informational, do not force links: ${x.path}`;
+    }
+  });
+}
+
 function buildLintTool(): AgentTool {
   return {
     schema: {
@@ -866,74 +1025,17 @@ function buildLintTool(): AgentTool {
       parameters: Type.Object({}),
     },
     execute: (_raw, ctx: AgentToolContext): ToolResult => {
-      const home = ctx.userHomeDir;
-      const pages = listPages(home);
-      const known = new Set(pages.map((p) => p.path));
-      const referenced = new Set<string>();
-      const byTitle = new Map<string, string[]>();
-      const problems: string[] = [];
-
-      for (const p of pages) {
-        const file = resolvePage(home, p.section, p.slug);
-        let raw = "";
-        if (file) {
-          try {
-            raw = fs.readFileSync(file, "utf8");
-          } catch { /* unreadable */ }
-        }
-        // Body only: frontmatter never counts as content.
-        const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
-        const body = (fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1) : raw)
-          .replace(/\[\[([^\]|]+)(\|[^\]]*)?\]\]/g, "$1")
-          .trim();
-
-        if (body.length < 20) {
-          problems.push(`EMPTY ${p.path} — body is ${body.length} char(s); delete it`);
-        }
-        if (
-          /^(placeholder|dummy|test|tmp|todo|delete-me|xxx?|temp)$/i.test(p.slug) ||
-          /废弃|占位|delete.?me|本页可忽略/i.test(body)
-        ) {
-          problems.push(`PLACEHOLDER ${p.path} — looks like a throwaway; delete it`);
-        }
-        const type = (raw.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m) ?? [])[1];
-        if (!type) {
-          problems.push(`UNTYPED ${p.path} — assign an ontology class in \`type\``);
-        }
-        const key = p.title.trim().toLowerCase();
-        byTitle.set(key, [...(byTitle.get(key) ?? []), p.path]);
-
-        for (const target of extractLinks(raw)) {
-          referenced.add(target);
-          if (!known.has(target)) {
-            problems.push(`DANGLING ${p.path} — links to ${target}, which does not exist`);
-          }
-        }
+      const { pages, findings } = lintVault(ctx.userHomeDir);
+      if (findings.length === 0) {
+        return { ok: true, text: `wiki_lint: ${pages} pages, no problems found.` };
       }
-
-      for (const [title, paths] of byTitle) {
-        if (paths.length > 1) {
-          problems.push(`DUPLICATE "${title}" — ${paths.join(" | ")}; merge them`);
-        }
-      }
-
-      const orphans = pages.filter((p) => !referenced.has(p.path));
-      if (orphans.length) {
-        problems.push(
-          `ORPHANS (${orphans.length}) — informational, do not force links: ` +
-            orphans.slice(0, 10).map((p) => p.path).join(", ") +
-            (orphans.length > 10 ? ", …" : ""),
-        );
-      }
-
-      if (problems.length === 0) {
-        return { ok: true, text: `wiki_lint: ${pages.length} pages, no problems found.` };
-      }
+      const errors = findings.filter((f) => f.severity === "error").length;
+      const warns = findings.length - errors;
       return {
         ok: true,
         text:
-          `wiki_lint: ${pages.length} pages, ${problems.length} finding(s):\n` +
-          problems.join("\n"),
+          `wiki_lint: ${pages} pages, ${findings.length} finding(s) — ${errors} error, ${warns} warn:\n` +
+          formatFindings(findings).join("\n"),
       };
     },
   };
@@ -980,10 +1082,6 @@ function buildDeletePageTool(
         new WikiIndex(db, ctx.userId).removePage(`${section}/${slug}`);
       } catch { /* best-effort */ }
       const reason = p.reason ? ` Reason: ${p.reason}` : "";
-      const rk = runKey(ctx.tenantId, ctx.userId);
-      if (running.has(rk + ":audit")) {
-        pushAuditLog(rk, `🗑️ deleted ${section}/${slug}${reason}`);
-      }
       log.info(`deleted ${section}/${slug}.${reason}`);
       return { ok: true, text: `Deleted ${section}/${slug}.${reason}` };
     },
@@ -1144,6 +1242,16 @@ function buildDayDoneTool(): AgentTool {
       const ms = typeof p.throughMs === "number" ? p.throughMs : 0;
       if (!ms) return { ok: false, text: "throughMs is required (use the value from wiki_next_day)." };
       setCursor(tctx.userHomeDir, ms);
+      // The schema pass shares this tool but advances its own cursor, so a
+      // run that reads days is only provable if the ontology cursor moves.
+      // Record the call: without it, "read 114 days" and "read nothing"
+      // both end with the same three log lines.
+      if (ontologyRunKeys.has(runKey(tctx.tenantId, tctx.userId) + ":ontology")) {
+        pushOntologyLog(
+          runKey(tctx.tenantId, tctx.userId) + ":ontology",
+          `day_done: ${new Date(ms).toISOString()} (wiki cursor; ontology cursor unchanged)`,
+        );
+      }
       return { ok: true, text: `Cursor advanced to ${new Date(ms).toISOString()}. Call wiki_next_day for the next day.` };
     },
   };
@@ -1262,10 +1370,27 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         links: Type.Optional(
           Type.Array(Type.String(), { description: "Related page paths, e.g. [\"topics/board-plugin\"]." }),
         ),
+        tags: Type.Optional(
+          Type.Array(Type.String(), {
+            description:
+              "Short, stable labels for the things this entry is about — the recurring " +
+              "subjects, not one-off details. Lowercase kebab-case, in English: " +
+              "\"a2a\", \"bridge\", \"context-compaction\". Reuse the exact same label every " +
+              "time the same thing appears; the ontology pass counts how many entries carry " +
+              "each tag, so a synonym splits the count. A tag does not need a page.",
+          }),
+        ),
       }),
     },
     execute: async (raw, ctx: AgentToolContext): Promise<ToolResult> => {
-      const p = raw as { level?: string; period?: string; title?: string; body?: string; links?: string[] };
+      const p = raw as {
+        level?: string;
+        period?: string;
+        title?: string;
+        body?: string;
+        links?: string[];
+        tags?: string[];
+      };
       const level = String(p.level ?? "") as JournalLevel;
       if (!JOURNAL_LEVELS.includes(level)) {
         return { ok: false, text: `Invalid level "${p.level}". Use daily | weekly | monthly | yearly.` };
@@ -1295,6 +1420,23 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           : `${label} · ${ownTitle}`
         : `${level[0]!.toUpperCase()}${level.slice(1)} · ${label}`;
       const links = Array.isArray(p.links) ? p.links.filter((l) => typeof l === "string") : undefined;
+
+      // Tags are normalised here, not by the model: a label written as
+      // "A2A" on Monday and "a2a" on Tuesday must count as one thing, or
+      // the tally that decides whether a class is worth creating is
+      // measuring spelling rather than frequency.
+      const normalizeTag = (raw: string): string =>
+        raw
+          .trim()
+          .toLowerCase()
+          .replace(/[\s_]+/g, "-")
+          .replace(/[^a-z0-9-]/g, "")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "");
+      const tags = Array.isArray(p.tags)
+        ? [...new Set(p.tags.map((t) => (typeof t === "string" ? normalizeTag(t) : "")).filter(Boolean))]
+        : undefined;
+
       const content = renderPage(
         {
           pageType: "journal",
@@ -1305,6 +1447,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           updatedAt: new Date().toISOString(),
           status: "active",
           links,
+          tags,
         },
         `${body}\n`,
       );
@@ -1312,6 +1455,26 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         writePage(file, content);
       } catch (err) {
         return { ok: false, text: `write failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      // Only daily entries see raw days, so only they feed the tally.
+      // Weekly/monthly/yearly carry the same tags upward for reading, but
+      // counting them again would multiply every day by three.
+      if (level === "daily" && tags && tags.length > 0) {
+        try {
+          const before = readLedger(ctx.userHomeDir);
+          const next = applyTags(before, period, tags);
+          writeLedger(ctx.userHomeDir, next);
+          ctx.log.info(
+            `[wiki/tags] ${period}: ${tags.length} tag(s) recorded, ${Object.keys(next.tags).length} total`,
+          );
+        } catch (err) {
+          // Silent here is what made "tags exist in the file, ledger does
+          // not exist" impossible to diagnose: the entry is written either
+          // way, but the failure must be visible.
+          ctx.log.warn(
+            `[wiki/tags] ${period}: tally failed — ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
       if (embeddingEnabled(cfg)) {
         const emb = await indexPage(
@@ -1393,6 +1556,7 @@ function ontologyScopeMessage(
   pages: Array<{ path: string }>,
   pendingKb: Array<{ relPath: string }>,
   cursor: { timelineMs: number; knowledgeFiles: string[] },
+  opts?: { timeline?: string; chunkIndex?: number; chunkCount?: number; days?: number },
 ): string {
   const lines = [
     "Evaluate whether the current ontology covers what these sources contain.",
@@ -1404,6 +1568,18 @@ function ontologyScopeMessage(
       : "Timeline considered so far: nothing",
     "",
   ];
+
+  // The conversation slice is delivered as input, not fetched by a tool.
+  // Delegating "go read the history" to the model is what produced three
+  // runs that finished 110 days in two minutes without reading any of it.
+  if (opts?.timeline) {
+    lines.push(
+      `## Conversation transcript — chunk ${(opts.chunkIndex ?? 0) + 1}/${opts.chunkCount ?? 1}, ${opts.days ?? 0} day(s)`,
+      "",
+      opts.timeline,
+      "",
+    );
+  }
   if (pendingKb.length > 0) {
     lines.push(`New knowledge-base files since the last pass (${pendingKb.length}):`);
     for (const f of pendingKb.slice(0, 40)) lines.push(`- ${f.relPath}`);
@@ -1423,26 +1599,93 @@ function ontologyRefinePrompt(cfg: EmbeddingConfig | undefined): string {
   return [
     "You are refining a personal memory ontology — the schema that shapes how this user's wiki is stored.",
     "",
-    "## Steps",
+    "## Steps — work in this order, do not reorder them",
     "",
-    "1. Call `ontology_read` to get the current schema (Turtle).",
-    "2. Call `wiki_list_pages` to see every page.",
-    "3. Read a representative sample with `wiki_read`: all entities and concepts, plus enough topics/journal pages to see what the memory is about. Stop when you have a clear picture — this is not an exhaustive read.",
-    "4. Determine what the schema is missing:",
+    "1. Call `ontology_read` once to get the current schema (Turtle).",
+    "2. WALK THE TIMELINE FIRST. Call `wiki_next_day` to fetch the next unrecorded day of the user's conversation, read it, then call `wiki_day_done({ throughMs })` to advance the ontology cursor. Repeat until `wiki_next_day` reports done:true.",
+    "   Do NOT stop early. Do NOT skip this because the knowledge base looks sufficient. A schema evaluated without reading the conversation is not an evaluation — it is a guess about a vault you have not looked at.",
+    "   While reading, note: the kinds of thing that keep coming up, the verbs that describe how they relate, and anything that appears exactly once (which is never a class).",
+    "3. Only after the timeline is exhausted: read the new knowledge-base files with `wiki_kb_read_file`, then `wiki_kb_mark_done`.",
+    "4. Then `wiki_list_pages` and `wiki_read` a sample — what was already synthesised, and which pages sit under a class that does not describe them.",
+    "5. Determine what the schema is missing:",
     "   - entity kinds that keep appearing but have no class",
     "   - relationships described in prose that no property captures",
     "   - classes in the schema that nothing uses",
-    "5. Produce a COMPLETE replacement ttl: current schema + your additions. Keep every existing class and property unless it is clearly dead. Preserve `@prefix` lines and `owl:versionInfo` (bump the patch number).",
-    "6. Call `ontology_propose` with the full ttl text and a short rationale.",
+    "6. Produce a COMPLETE replacement ttl: current schema + your additions. Keep every existing class and property unless it is clearly dead. Preserve `@prefix` lines and `owl:versionInfo` (bump the patch number).",
+    "7. Call `ontology_propose` with the full ttl text and a short rationale.",
+    "",
+    "If the evidence does not justify any change, say so and do not call `ontology_propose`. A stable schema is a result, not a failure.",
     "",
     "## Rules",
     "",
+    "SCALE",
     "- Add, don't rewrite. A schema change reinterprets every existing page.",
     "- Keep it small: this batch should add roughly 3-8 classes and 2-6 properties. An ontology with 200 classes is worse than one with 15 the agent actually uses.",
+    "",
+    "SCALE — hard limits, not guidance.",
+    "- The schema MUST stay at 20 classes or fewer. At the limit, adding one requires merging or removing another in the same proposal, and the rationale must name what was merged.",
+    "- Most additions are not classes. Before proposing any class, walk this ladder and stop at the first rung that works:",
+    "    1. Could it be a VALUE of an existing property?      → add the value, not a class.",
+    "    2. Could it be an INSTANCE of an existing class?    → the page already expresses it.",
+    "    3. Could it be a SECTION inside an existing page?   → write a heading, not a class.",
+    "    4. Only then: is it a SIBLING class of existing ones?",
+    "  Adding a class is the last resort, not the first idea.",
+    "- A class earns its place only with at least THREE instances. Count them across pages, journal entries, AND the conversations you just read — an instance that only ever appears in the transcript still counts. A vault with zero pages and 114 days of history is full of instances, not empty.",
+    "- Never add a class for something mentioned once. One conversation is an anecdote; a class is a structure.",
+    "- A class that would admit most of the vault is not a class. \"Topic\"-shaped classes — anything a page can be *about* — always do, because every page has a subject. Subject matter belongs in the body, never in `type`.",
+    "- When two proposed classes differ only by wording, they are one class. Keep the one already in the schema.",
+    "  Observed failure: the schema grew from 12 to 26 classes over a few passes, then to 15 overlapping ones, and one vault ended with 68 pages typed Topic and 66 typed Project — most of them artifacts and technologies that belonged elsewhere. Complexity was mistaken for coverage.",
     "- Every class needs `rdfs:label` and a one-line `rdfs:comment`.",
     "- Every property needs `rdfs:domain` and `rdfs:range`.",
     "- Do not invent relationships you did not see in the pages.",
-    "- Reply in English for the rationale; the ttl comments stay in English.",
+    "",
+    "DEFINITIONS — a class is only usable if a writer can decide where a page belongs without guessing.",
+    "- Every class `rdfs:comment` MUST answer three things in one or two sentences:",
+    "    1. What goes here (the shape of the thing, not the topic of the page).",
+    "    2. What does NOT go here, named against its nearest neighbour.",
+    "    3. The test a writer applies: which question settles it.",
+    "  Example of a good comment: `A file, repository, board, script or report — something that can be opened or run. NOT a project: a project is the effort, an artifact is what came out of it. Test: can you point at a file? → Artifact.`",
+    "  Example of a bad comment: `A thematic subject or cross-cutting architectural area.` — every page has a theme, so this admits everything and decides nothing.",
+    "",
+    "DISJOINTNESS — classes at the same level must not overlap.",
+    "- Before adding a class, name its nearest neighbour and write the sentence that separates them. If that sentence contains \"usually\" or \"mostly\", the boundary is not real: merge them or move one down a level.",
+    "- Classes that answer different questions must not sit side by side. \"What is it?\" (Project / Artifact / Technology) and \"What is it about?\" (Topic) are two axes, not two siblings. A page has one kind; its subject matter is carried by the page body, not by its class.",
+    "  Observed failure: a schema added Topic next to Project, so 68 pages were filed as Topic including road-show decks (Artifacts), design-skill write-ups (Concepts) and audit-API research (Technologies). No rule could have sorted them, because Topic was a second axis pretending to be a class.",
+    "- When a proposed class would swallow most existing pages, it is not a class. Reject it and say which existing classes already cover those pages.",
+    "",
+    "DECISION ORDER — publish this order in the rationale so a writer can follow it:",
+    "  1. Is it a file, repo, board, script, dataset or report? → Artifact",
+    "  2. Is it enabled/disabled as an extension?              → Plugin",
+    "  3. Is it an ongoing effort with a goal?                 → Project",
+    "  4. Is it software, a protocol, platform or framework?   → Technology",
+    "  5. Is it a settled choice to follow?                    → Decision",
+    "  6. Is it a first-time success or verified capability?   → Event",
+    "  7. Is it a person / a company or team?                  → Person / Organization",
+    "  8. Is it still unfinished?                              → OpenItem",
+    "  9. None of the above → leave it untyped and say so; do not invent a home.",
+    "",
+    "STRUCTURE — a class without a position is a defect, not a feature.",
+    "- Every new class MUST declare `rdfs:subClassOf` pointing at an existing class. A new class that is genuinely a second root is rare; justify it in the rationale or attach it.",
+    "  Observed failure: a proposal added Service, Model, Topic and Requirement as top-level classes next to Artifact and Concept, which broke the existing tree and left the Hierarchy view with nothing to draw.",
+    "- Before adding a class, run this test — all three must hold:",
+    "    1. No existing class covers the instances (check the subclass list, not just the name).",
+    "    2. The new class is a SIBLING of existing ones, not their parent or synonym.",
+    "    3. At least three existing pages are instances of it. A class for one page is a page, not a class.",
+    "- Prefer making the new class a subclass of the closest existing one over placing it at the root. Service is an Artifact; Model is a Technology; Requirement and Topic are Concepts.",
+    "- Never add a class whose definition overlaps an existing one. If two names describe the same instances, keep the existing one and say so in the rationale.",
+    "",
+    "DOMAIN AND RANGE — narrow beats broad.",
+    "- Declare only the combinations you actually observed. Do not pre-cover every plausible class: a range listing nine classes accepts almost anything and therefore checks nothing.",
+    "  Observed failure: mentions was given a nine-class range covering half the ontology, so the write-time validator would never reject a wrong edge.",
+    "- Write the plain form `rdfs:range :A, :B`. Use an `owl:unionOf` blank node only when the class list is long enough that the plain form is unreadable — both parse the same, but the plain form survives more tooling.",
+    "- If a property would need a range of more than four classes, the property is probably two properties. Split it.",
+    "",
+    "PRESERVE",
+    "- Keep every existing `rdfs:subClassOf`. Removing one flattens the tree for every page already typed under it.",
+    "- Keep every existing property that any page uses. A property nothing uses may be dropped, and the rationale should say which.",
+    "- Preserve `@prefix` lines and bump `owl:versionInfo` by one patch.",
+    "",
+    "Reply in English for the rationale; the ttl comments stay in English.",
   ].join("\n");
 }
 
@@ -1700,9 +1943,69 @@ function buildOntologyProposeTool(): AgentTool {
         };
       }
 
-      const name = writeProposal(toolCtx.userHomeDir, ttl);
-      const added = [...next.classes.keys()].filter((c) => !current.classes.has(c));
+      // Structural checks. A proposal that parses is not a proposal that
+      // is usable: a flat set of classes draws no hierarchy, and a range
+      // wide enough to accept everything validates nothing. Rejecting here
+      // with a concrete reason is the only way the worker learns the rule —
+      // the prompt alone produced exactly these two defects.
+      const problems: string[] = [];
+      const addedClasses = [...next.classes.keys()].filter((c) => !current.classes.has(c));
       const addedProps = [...next.properties.keys()].filter((k) => !current.properties.has(k));
+
+      for (const id of addedClasses) {
+        const cls = next.classes.get(id)!;
+        if ((cls.subClassOf ?? []).length === 0) {
+          const known = [...current.classes.keys()].sort().join(", ");
+          problems.push(
+            `class "${id}" is a new root. Attach it with rdfs:subClassOf to the closest existing class (or justify in the rationale if it really is a second root). Existing: ${known}`,
+          );
+        }
+      }
+
+      for (const [id, prop] of next.properties) {
+        if (prop.kind !== "object") continue;
+        // Only checks properties this proposal touches: an old wide range
+        // is not something to fail a new proposal over.
+        if (!addedClasses.length && !addedProps.includes(id)) continue;
+        if ((prop.domain ?? []).length === 0) {
+          problems.push(`relation "${id}" has no rdfs:domain`);
+        }
+        if ((prop.range ?? []).length === 0) {
+          problems.push(`relation "${id}" has no rdfs:range`);
+        }
+        if ((prop.range ?? []).length > 4) {
+          problems.push(
+            `relation "${id}" has a ${(prop.range ?? []).length}-class range (${(prop.range ?? []).join(", ")}). A range that broad accepts almost any edge; declare only the combinations the pages actually show, or split the property.`,
+          );
+        }
+      }
+
+      if (problems.length) {
+        {
+          const rk = runKey(toolCtx.tenantId, toolCtx.userId);
+          pushOntologyLog(
+            rk + ":ontology",
+            `propose: REJECTED (${problems.length} issue(s)) — ${problems[0]?.slice(0, 160)}`,
+          );
+        }
+        return {
+          ok: false,
+          text:
+            "Proposal rejected — fix these and call ontology_propose again:\n  " +
+            problems.join("\n  ") +
+            "\n(Nothing was saved.)",
+        };
+      }
+
+      const name = writeProposal(toolCtx.userHomeDir, ttl);
+      const added = addedClasses;
+      {
+        // A rejected proposal and a never-attempted one look identical from
+        // the run log ("summary says Proposed, no file on disk"). Record the
+        // outcome at the tool boundary so the panel can tell them apart.
+        const rk = runKey(toolCtx.tenantId, toolCtx.userId);
+        pushOntologyLog(rk + ":ontology", `propose: saved ${name} (+${added.length} classes)`);
+      }
       return {
         ok: true,
         text: [
@@ -1724,6 +2027,313 @@ function buildOntologyProposeTool(): AgentTool {
  * ids anyway) and never force a fit — an unclassified page is honest and
  * reviewable, a wrongly classified one is silent corruption.
  */
+/**
+ * Prompt for the re-filing worker.
+ *
+ * The point is not to make every page match the schema, it is to make the
+ * schema's own distinctions apply. So the decision order is printed as the
+ * procedure, and "does this already fit?" is the first question — a
+ * migration that rewrites fifty correct pages teaches nothing and risks
+ * losing detail the writer put there.
+ */
+/** Tools for creating pages from journal evidence.
+ *
+ *  wiki_write_page is here and wiki_read is not: the worker's evidence is
+ *  the journal (via wiki_search), and its only output is a page. Reading
+ *  arbitrary pages invites it to rewrite things this pass does not own. */
+const ONTOLOGY_MATERIALIZE_TOOLS = [
+  "wiki_search",
+  "wiki_list_pages",
+  "wiki_read",
+  "ontology_read",
+  "wiki_write_page",
+
+  "task_complete",];
+
+/**
+ * Tools for the entity pass.
+ *
+ * Distinct from materialise: that one creates one page per recurring theme,
+ * which by construction produces no actors and no decisions — a tag names an
+ * area, not a thing. This pass reads the journal prose, counts how often each
+ * candidate appears, and creates a page only for those above the threshold.
+ *
+ * wiki_read is here so a candidate can be confirmed against the entry it came
+ * from; wiki_search finds the other days the same name shows up in.
+ */
+const ONTOLOGY_ENTITY_TOOLS = [
+  "wiki_search",
+  "wiki_list_pages",
+  "wiki_read",
+  "ontology_read",
+  "wiki_write_page",
+  // Narrowing down: a monthly summary names the entity, the weekly and daily
+  // entries say what it did, and the original conversation settles anything
+  // still ambiguous. recall_range is the last step, used only when the
+  // summaries disagree or the detail matters.
+  "recall_range",
+  "task_complete",
+];
+
+/** Prompt for the entity-extraction pass. */
+function ontologyEntityPrompt(parsed: ReturnType<typeof parseOntology>): string {
+  const children = new Set<string>();
+  for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+
+  const classes = [...parsed.classes.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => {
+      const marks = [
+        c.subClassOf?.length ? `subClassOf ${c.subClassOf.join(", ")}` : "root",
+        children.has(c.id) ? "ABSTRACT — not usable as a type" : "leaf",
+      ];
+      return `- ${c.id} (${marks.join("; ")})${c.comment ? ` — ${c.comment}` : ""}`;
+    })
+    .join("\n");
+
+  return [
+    "You are filling the vault with concrete entities, working from the daily journals.",
+    "",
+    "The vault already has one page per recurring theme. What it lacks is the cast:",
+    "the people, the organisations, the decisions that were settled, the things that",
+    "first worked. A theme page says 'bridge'; an entity page says who built it, what",
+    "it replaced, and what it made possible.",
+    "",
+    "## Classes",
+    classes,
+    "",
+    "## You are given",
+    "A list of candidates already counted across the journals, each with the number of",
+    "days it appeared and the days themselves. Counting was done in code — do not",
+    "recount, and do not add new candidates of your own.",
+    "",
+    "## The pages ARE the output",
+    "This pass is judged by one thing: whether pages exist on disk when it",
+    "finishes. A summary that describes the entities you created is worth",
+    "nothing if the pages were never written — and that has already happened",
+    "twice. Do not write a report instead of calling the tool.",
+    "",
+    "Work through the entities ONE AT A TIME, in this exact loop:",
+    "  1. Pick the next entity.",
+    "  2. Read what you need to know what it is (next section).",
+    "  3. Call `wiki_write_page`. Wait for the result.",
+    "  4. If the tool returned an error, fix the input and call it again.",
+    "  5. Only then move to the next entity.",
+    "Never batch: do not read five entities and then write one summary about",
+    "them. Each entity is one tool call.",
+    "",
+    "If you finish and have not called `wiki_write_page` at least once, you",
+    "have not done the task.",
+    "",
+    "## Procedure — narrow down in layers, stop as soon as the answer is clear",
+    "The monthly summary you are given tells you WHICH entities matter in this month.",
+    "It rarely tells you enough to write a page, and reading everything to find out",
+    "is wasteful. Go down one layer at a time and stop when you can write factually:",
+    "",
+    "  1. MONTH (given). Names the entities. Do not look for more entities here.",
+    "  2. WEEK — `wiki_read journal/weekly/YYYY-Www` for the weeks this month covers.",
+    "     A week says what happened; often that is enough to know what a thing did.",
+    "  3. DAY — `wiki_read journal/daily/YYYY-MM-DD` for the specific days that",
+    "     mention the entity. Use when the week is too coarse: dates, who decided,",
+    "     what broke, what shipped.",
+    "  4. CONVERSATION — `recall_range(X, Y)` using the 'turns X-Y' marker carried in",
+    "     the daily entry. Use only when the summaries conflict, or when a detail",
+    "     (an exact number, a name, a date) is load-bearing for the page.",
+    "",
+    "Never read the original conversation for a fact a daily entry already states.",
+    "",
+    "## Per entity",
+    "1. Locate where it appears (wiki_search on the name), then read the narrowest",
+    "   layer that answers what it IS.",
+    "   A name that turns out to be a product, not a person, gets that class instead.",
+    "2. Decide with this order, taking the first that applies:",
+    "     a. A human named in the journals?                     → Person",
+    "     b. A company, team, institution or collective?        → Organization",
+    "     c. A settled choice meant to be followed?             → Decision",
+    "     d. A first-time success or verified capability?       → Event",
+    "     e. Something produced (repo, board, document, data)?  → Artifact",
+    "     f. Software, protocol, platform, framework?           → Technology",
+    "     g. None of these — a topic the vault already covers.  → skip, say so",
+    "3. `wiki_write_page` with:",
+    "     - a kebab-case slug in ASCII",
+    "     - a human title",
+    "     - the chosen `type`",
+    "     - a body of three to six sentences: what it is, what it did in these",
+    "       days, and why it mattered. Link the days it appears in with",
+    "       [[journal/daily/YYYY-MM-DD]].",
+    "     - `relations` where the journals state a relationship. Use ONLY the",
+    "       object properties listed above, and only where the subject's class",
+    "       fits the property's domain and the target's class fits its range.",
+    "       This is enforced on write: a relation with the wrong domain or range",
+    "       is rejected and the page is not saved.",
+    "",
+    "## Relations matter as much as the page",
+    "A page with no relations is an island: it will not be reachable from the",
+    "graph, and the ontology cannot tell whether the entity is used. So for every",
+    "page, also connect it:",
+    "  - to the theme pages it belongs under (partOf / uses / mentions)",
+    "  - to the days it appears in, via a relation when one applies",
+    "  - to the other entities this page's own text names",
+    "If no declared property fits a relationship you are certain about, write the",
+    "relationship in prose AND say in your summary that a property is missing —",
+    "that is a schema gap worth reporting, not something to fake.",
+    "",
+    "## Merging with what exists",
+    "The pages listed as existing were built from earlier months and earlier",
+    "runs. They are not a suggestion; they are the current state of the vault.",
+    "- If an entity already has a page, it is a LINK TARGET, not a new page.",
+    "  Read it first. If this month adds facts, rewrite that page with the old",
+    "  and new content merged — never drop what a previous month recorded.",
+    "- If two existing pages describe the same thing under different slugs, say",
+    "  so in the summary; do not create a third.",
+    "- If an existing page uses a class that the current schema no longer",
+    "  honours, use the current class and note the change.",
+    "",
+    "## Rules",
+    "- One page per entity. If the slug exists, update rather than duplicate.",
+    "- Never type a page with an ABSTRACT class.",
+    "- Do not invent facts the journals do not contain.",
+    "- A candidate you cannot place goes in the skipped list with one line of why.",
+    "- Finish with: created (slug → class → relations), updated (slug → what changed),",
+    "  skipped (reason).",
+  ].join("\n");
+}
+
+/**
+ * Prompt for creating entity pages from a journal tag.
+ *
+ * The journal says a subject recurred; it does not say what the subject is.
+ * So the worker is asked to look up where the tag appears and decide from
+ * the prose — and is explicitly allowed to decline, because many tags are
+ * themes ("software-architecture") rather than things, and a page for a
+ * theme is a page about nothing in particular.
+ */
+function ontologyMaterializePrompt(parsed: ReturnType<typeof parseOntology>): string {
+  const children = new Set<string>();
+  for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+
+  const classes = [...parsed.classes.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => {
+      const marks = [
+        c.subClassOf?.length ? `subClassOf ${c.subClassOf.join(", ")}` : "root",
+        children.has(c.id) ? "ABSTRACT — not usable as a type" : "leaf",
+      ];
+      return `- ${c.id} (${marks.join("; ")})${c.comment ? ` — ${c.comment}` : ""}`;
+    })
+    .join("\n");
+
+  const props = [...parsed.properties.values()]
+    .filter((pr) => pr.kind === "object")
+    .map((pr) => `- ${pr.id}: ${(pr.domain ?? ["?"]).join("|")} → ${(pr.range ?? ["?"]).join("|")}`)
+    .join("\n");
+
+  return [
+    "You create wiki entity pages from recurring subjects in the user's daily journal.",
+    "",
+    "Each subject you are given appeared on several days. That is evidence it matters;",
+    "it is not evidence about what it IS. Find that out first.",
+    "",
+    "## Classes",
+    classes,
+    "",
+    "## Relations (source class → target class)",
+    props,
+    "",
+    "## Procedure, per subject",
+    "1. Call `wiki_search` with the tag to find the journal entries and any existing page.",
+    "2. Read those entries (`wiki_read`) — enough to answer: what is this thing?",
+    "3. Decide with this order, taking the first that applies:",
+    "     a. A file, repo, board, script, dataset or report?  → Artifact",
+    "     b. Enabled/disabled as an extension?                → Plugin",
+    "     c. An ongoing effort with a goal?                   → Project",
+    "     d. Software, protocol, platform or framework?       → Technology",
+    "     e. A settled choice to follow?                      → Decision",
+    "     f. A first-time success or verified capability?     → Event",
+    "     g. A person / a company or team?                    → Person / Organization",
+    "     h. A standing field of knowledge with documents?    → Domain",
+    "     i. None of these — it is a THEME, not a thing.         → do not create a page",
+    "4. If a page with this subject already exists, do not create a second one;",
+    "   skip it and say so.",
+    "5. Otherwise call `wiki_write_page` with a kebab-case slug, a human title,",
+    "   the chosen `type`, and a body that states what it is and where it came",
+    "   from (link the journal days with [[journal/daily/YYYY-MM-DD]]).",
+    "   Add `relations` only where the journal prose states a relationship.",
+    "",
+    "## Rules",
+    "- One page per thing. The journal is the source; do not invent detail that",
+    "  the entries do not contain.",
+    "- Never type a page with an ABSTRACT class.",
+    "- A theme is not a page. `software-architecture`, `best-practices`, `misc`",
+    "  are themes — report them as skipped, with one line of why.",
+    "- Do not touch pages outside this subject.",
+    "- Finish with a list: created (slug → class), skipped (themes), skipped",
+    "  (already existed).",
+  ].join("\n");
+}
+
+function ontologyMigratePrompt(parsed: ReturnType<typeof parseOntology>): string {
+  const children = new Set<string>();
+  for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+
+  const classes = [...parsed.classes.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => {
+      const marks = [
+        c.subClassOf?.length ? `subClassOf ${c.subClassOf.join(", ")}` : "root",
+        children.has(c.id) ? "ABSTRACT — not usable as a type" : "leaf",
+      ];
+      return `- ${c.id} (${marks.join("; ")})${c.comment ? ` — ${c.comment}` : ""}`;
+    })
+    .join("\n");
+
+  const props = [...parsed.properties.values()]
+    .filter((pr) => pr.kind === "object")
+    .map((pr) => `- ${pr.id}: ${(pr.domain ?? ["?"]).join("|")} → ${(pr.range ?? ["?"]).join("|")}`)
+    .join("\n");
+
+  return [
+    "You re-file existing wiki pages against the current ontology.",
+    "",
+    "The schema may have changed since these pages were written. Your job is",
+    "to bring each page's `type` (and any stated relation) back in line with",
+    "it — not to rewrite its content.",
+    "",
+    "## Classes",
+    classes,
+    "",
+    "## Relations (source class → target class)",
+    props,
+    "",
+    "## Procedure, in this order",
+    "1. Read the page.",
+    "2. Answer the first question that applies:",
+    "     a. Is it a file, repo, board, script, dataset or report?  → Artifact",
+    "     b. Is it enabled/disabled as an extension?                → Plugin",
+    "     c. Is it an ongoing effort with a goal?                   → Project",
+    "     d. Is it software, protocol, platform or framework?       → Technology",
+    "     e. Is it a settled choice to follow?                      → Decision",
+    "     f. Is it a first-time success or verified capability?     → Event",
+    "     g. Is it a person / a company or team?                    → Person / Organization",
+    "     h. Is it still unfinished?                                → OpenItem",
+    "     i. None of these → leave the page untyped and say so.",
+    "3. If the class you chose equals the page's current class, STOP — skip the page.",
+    "4. Otherwise call wiki_write_page with the SAME title and body, the corrected `type`,",
+    "   and `relations` for any relationship the body actually states.",
+    "",
+    "## Rules",
+    "- Never change the body. This is a re-file, not a rewrite.",
+    "- Never type a page with an ABSTRACT class; pick the leaf that fits.",
+    "- A page's subject matter is not its class. `Topic`-style thinking — filing by what",
+    "  the page is about — is exactly what this migration is undoing. File by what the",
+    "  thing IS.",
+    "- If two classes both seem to fit, choose the one further down the hierarchy.",
+    "- Only add a relation when the page's own text supports it. Do not infer from links.",
+    "- Report at the end: how many pages you changed, how many you left alone, and any",
+    "  page that fits no class (name it and why).",
+  ].join("\n");
+}
+
 function ontologyInferPrompt(parsed: ReturnType<typeof parseOntology>): string {
   const classes = [...parsed.classes.values()]
     .map((c) => `- ${c.id}${c.label ? ` (${c.label})` : ""}${c.comment ? ` — ${c.comment}` : ""}`)
@@ -2117,7 +2727,6 @@ function buildRoutes(
     }
     const rk = runKey(ctx.tenantId, userId);
     const isRunning = running.has(rk);
-    const isAuditing = running.has(rk + ":audit");
 
     // ?probe=1 (sent by Test Connection) fires a real embedding call;
     // the indexing tab polls without it to avoid per-second API noise.
@@ -2149,8 +2758,6 @@ function buildRoutes(
         : `Embedding probe failed: ${embProbe.detail}`,
       error: embProbe.ok ? undefined : embProbe.detail,
       running: isRunning,
-      auditing: isAuditing,
-      auditLog: isAuditing ? (auditLogs.get(rk) ?? []) : [],
       progress,
       indexedDays,
       totalDays,
@@ -2280,121 +2887,18 @@ function buildRoutes(
    * (a test write, a placeholder), and silently deleting their output would
    * be worse than surfacing it.
    */
+  // Same rules as the `wiki_lint` tool: one implementation, so a vault that
+  // reads clean to the worker cannot read broken to the panel.
   const lint: PluginRouteHandler = async (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
-    const home = ctx.userHomeDir(userId);
+    const { pages, findings } = lintVault(ctx.userHomeDir(userId));
 
-    type Issue = {
-      kind:
-        | "empty"
-        | "placeholder"
-        | "untyped"
-        | "dangling-link"
-        | "duplicate-title"
-        | "orphan";
-      path: string;
-      title: string;
-      detail: string;
-      severity: "error" | "warn";
-    };
-    const issues: Issue[] = [];
+    const count = (k: PageFinding["kind"]) => findings.filter((f) => f.kind === k).length;
 
-    const pages = listPages(home);
-    const known = new Set(pages.map((p) => p.path));
-    const byTitle = new Map<string, string[]>();
-    const referenced = new Set<string>();
-
-    for (const p of pages) {
-      const file = resolvePage(home, p.section, p.slug);
-      let raw = "";
-      if (file) {
-        try {
-          raw = fs.readFileSync(file, "utf8");
-        } catch { /* unreadable */ }
-      }
-      // Strip frontmatter to measure the body only.
-      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
-      const body = (fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1) : raw)
-        .replace(/\[\[([^\]|]+)(\|[^\]]*)?\]\]/g, "$1")
-        .trim();
-
-      if (body.length < 20) {
-        issues.push({
-          kind: "empty",
-          path: p.path,
-          title: p.title,
-          detail: `body has ${body.length} character(s)`,
-          severity: "error",
-        });
-      }
-      if (/^(placeholder|dummy|test|tmp|todo|delete-me|xxx?|temp)$/i.test(p.slug) ||
-          /废弃|占位|delete.?me|placeholder|本页可忽略/i.test(body)) {
-        issues.push({
-          kind: "placeholder",
-          path: p.path,
-          title: p.title,
-          detail: "slug or body marks the page as a throwaway",
-          severity: "error",
-        });
-      }
-      const type = (raw.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m) ?? [])[1];
-      if (!type) {
-        issues.push({
-          kind: "untyped",
-          path: p.path,
-          title: p.title,
-          detail: "no ontology type — will render grey and unsearchable by class",
-          severity: "warn",
-        });
-      }
-      const key = p.title.trim().toLowerCase();
-      byTitle.set(key, [...(byTitle.get(key) ?? []), p.path]);
-
-      for (const target of extractLinks(raw)) {
-        referenced.add(target);
-        if (!known.has(target)) {
-          issues.push({
-            kind: "dangling-link",
-            path: p.path,
-            title: p.title,
-            detail: `links to ${target}, which does not exist`,
-            severity: "warn",
-          });
-        }
-      }
-    }
-
-    for (const [title, paths] of byTitle) {
-      if (paths.length > 1) {
-        issues.push({
-          kind: "duplicate-title",
-          path: paths.join(", "),
-          title,
-          detail: `${paths.length} pages share this title`,
-          severity: "warn",
-        });
-      }
-    }
-
-    // Orphans are informational: a page nothing links to is not wrong, it
-    // just will not surface by browsing.
-    for (const p of pages) {
-      if (!referenced.has(p.path)) {
-        issues.push({
-          kind: "orphan",
-          path: p.path,
-          title: p.title,
-          detail: "no other page links here",
-          severity: "warn",
-        });
-      }
-    }
-
-    const count = (k: Issue["kind"]) => issues.filter((i) => i.kind === k).length;
     res.json({
-      scanned: pages.length,
-      issues,
+      scanned: pages,
+      issues: findings,
       summary: {
         empty: count("empty"),
         placeholder: count("placeholder"),
@@ -2410,7 +2914,7 @@ function buildRoutes(
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
     const key = runKey(ctx.tenantId, userId);
-    if (running.has(key) || running.has(key + ":audit")) {
+    if (running.has(key)) {
       return void res.json({ started: false, reason: "a wiki update is already running" });
     }
     const runner = ctx.capabilities.get<AgentLoopRunner>("host.agentLoop");
@@ -2437,6 +2941,8 @@ function buildRoutes(
           ),
           workerRole: WIKI_WORKER_ROLE,
           workerSlug: WIKI_WORKER_ROLE,
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
           sessionTitle: "Wiki update",
           toolsAllow: WIKI_WORKER_TOOLS,
           parentSessionId,
@@ -2462,76 +2968,6 @@ function buildRoutes(
               status === "done"
                 ? `📓 Wiki updated. ${summary}`
                 : `📓 Wiki update finished (${status}). ${summary}`,
-          });
-        } catch {
-          /* inbox is best-effort */
-        }
-      }
-    })();
-
-    res.json({ started: true });
-  };
-
-  // Three-phase audit: read all primary pages, compare synthesis pages,
-  // rewrite/delete/create synthesis with full cross-links. Uses the same
-  // run lock as record so they don't race.
-  const audit: PluginRouteHandler = (req: Request, res: Response) => {
-    const userId = userIdFromReq(req);
-    if (!userId) return void res.status(401).json({ error: "no user context" });
-    const key = runKey(ctx.tenantId, userId);
-    const auditKey = key + ":audit";
-    if (running.has(key) || running.has(auditKey)) {
-      return void res.json({ started: false, reason: "a wiki update is already running" });
-    }
-    const runner = ctx.capabilities.get<AgentLoopRunner>("host.agentLoop");
-    if (!runner) {
-      return void res.status(503).json({ error: "host.agentLoop unavailable" });
-    }
-    const parentSessionId =
-      typeof (req.body as { sessionId?: unknown })?.sessionId === "string"
-        ? (req.body as { sessionId: string }).sessionId
-        : null;
-
-    auditLogs.delete(key); // clear previous audit log
-    pushAuditLog(key, "🔍 Audit started — Phase 1: reading primary pages…");
-    running.add(auditKey);
-    const ac = new AbortController();
-    wikiRunAborts.set(auditKey, ac);
-    void (async () => {
-      let summary = "";
-      let status: string = "error";
-      try {
-        const result = await runner.run({
-          userId,
-          initialUserMessage: auditWikiPrompt(
-            (ctx.tenantConfig as { outputLanguage?: string })?.outputLanguage,
-          ),
-          workerRole: WIKI_WORKER_ROLE,
-          workerSlug: WIKI_WORKER_ROLE,
-          sessionTitle: "Wiki audit",
-          toolsAllow: AUDIT_WORKER_TOOLS,
-          parentSessionId,
-          timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 180 * 60_000 },
-          signal: ac.signal,
-        });
-        summary = result.summary;
-        status = result.status;
-      } catch (err) {
-        summary = err instanceof Error ? err.message : String(err);
-        status = "error";
-      } finally {
-        running.delete(auditKey);
-        wikiRunAborts.delete(auditKey);
-      }
-      if (parentSessionId) {
-        try {
-          const inbox = ctx.capabilities.get<SessionInboxCapability>("host.sessionInbox");
-          await inbox?.enqueue(parentSessionId, {
-            kind: "system_note",
-            text:
-              status === "done"
-                ? `🔍 Wiki audit complete. ${summary}`
-                : `🔍 Wiki audit finished (${status}). ${summary}`,
           });
         } catch {
           /* inbox is best-effort */
@@ -2693,6 +3129,384 @@ function buildRoutes(
     });
   };
 
+  /**
+   * Every daily journal entry's period and tags.
+   *
+   * Frontmatter only — the body is irrelevant to the tally, and skipping
+   * it keeps a 130-day scan to a directory read instead of 130 file reads.
+   */
+  const readJournalTags = (home: string): Array<{ period: string; tags: string[] }> => {
+    const dir = path.join(wikiRoot(home), "journal", "daily");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; tags: string[] }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      if (fmEnd < 0) continue;
+      const fm = raw.slice(0, fmEnd);
+      const period =
+        (fm.match(/^period:\s*(.+)$/m) ?? [])[1]?.trim().replace(/^"|"$/g, "") ??
+        name.slice(0, -3);
+      const block = fm.match(/^tags:\s*\n((?:\s+-\s*[^\n]+\n?)+)/m)?.[1] ?? "";
+      const tags = block
+        .split("\n")
+        .map((l) => l.replace(/^\s*-\s*/, "").trim().replace(/^"|"$/g, ""))
+        .filter(Boolean);
+      if (tags.length > 0) out.push({ period, tags });
+    }
+    return out.sort((a, b) => a.period.localeCompare(b.period));
+  };
+
+  /**
+   * Every daily entry with its body, for entity extraction.
+   *
+   * Entity pages need the prose, not the tag list: a tag says what a day was
+   * about, the body says who was involved, what was decided, what shipped.
+   * Counting occurrences of a name across these bodies is what decides
+   * whether it deserves a page — same threshold as tags, measured the same
+   * way.
+   */
+  /**
+   * Candidates for entity pages, counted from the journal prose.
+   *
+   * Heuristic extraction, deliberately: the counting has to be reproducible
+   * and cheap, and the model gets the last word on what each candidate IS,
+   * not on whether it appeared. Names are matched on word boundaries and
+   * Chinese runs of 2+ characters, which is crude but stable — a false
+   * positive gets a page and can be deleted; a false negative is invisible
+   * forever.
+   */
+  const countEntityCandidates = (
+    entries: Array<{ period: string; body: string }>,
+  ): Array<{ name: string; days: number; months: number; days_list: string[] }> => {
+    const daysByName = new Map<string, Set<string>>();
+
+    // Words that are structurally frequent in any technical note and carry
+    // no entity meaning. A blocklist is never complete; it exists to keep
+    // the first screen short enough for a human to read.
+    const STOP = new Set([
+      "the", "and", "with", "from", "this", "that", "module", "plugin", "page", "wiki",
+      "today", "yesterday", "todo", "api", "url", "http", "https", "json", "yaml",
+      "ai", "agent", "agents", "llm", "llms", "git", "pr", "ci", "ok", "id", "ui", "ux",
+      "日志", "记录", "文档", "项目", "系统", "功能", "问题", "内容", "方式", "时间",
+      "需要", "可以", "应该", "已经", "现在", "今天", "昨天", "然后", "所以", "因为",
+      "使用", "支持", "实现", "检查", "确认", "完成", "开始", "继续", "出现",
+    ]);
+
+    const add = (name: string, period: string): void => {
+      const trimmed = name.trim();
+      if (trimmed.length < 2) return;
+      if (STOP.has(trimmed.toLowerCase()) || STOP.has(trimmed)) return;
+      const set = daysByName.get(trimmed) ?? new Set<string>();
+      set.add(period);
+      daysByName.set(trimmed, set);
+    };
+
+    for (const e of entries) {
+      // Latin proper nouns: capitalised mid-sentence, 2+ chars.
+      for (const m of e.body.matchAll(/(?<![.!?\n]\s)(?<![A-Za-z0-9])\b([A-Z][A-Za-z0-9.+#-]{1,30})\b/g)) {
+        add(m[1]!, e.period);
+      }
+      // All-caps acronyms (A2A, SAP, CDP) — often the most useful entities.
+      for (const m of e.body.matchAll(/\b([A-Z][A-Z0-9+#-]{1,12})\b/g)) {
+        add(m[1]!, e.period);
+      }
+      // Chinese names: a short run followed by a role or a verb marker.
+      for (const m of e.body.matchAll(/([\u4e00-\u9fff]{2,4})(?=[，。、）\s]|说|问|要|让|把|给|在)/g)) {
+        add(m[1]!, e.period);
+      }
+    }
+
+    const out: Array<{ name: string; days: number; months: number; days_list: string[] }> = [];
+    for (const [name, days] of daysByName) {
+      const list = [...days].sort();
+      out.push({
+        name,
+        days: days.size,
+        months: new Set(list.map((d) => d.slice(0, 7))).size,
+        days_list: list,
+      });
+    }
+    return out.sort((a, b) => b.days - a.days || a.name.localeCompare(b.name));
+  };
+
+  /**
+   * Every monthly summary with its body.
+   *
+   * The entry point for entity extraction. A month has already been
+   * compressed from thirty days of activity, so what survives in it is what
+   * the record pass judged worth keeping — a better candidate list than any
+   * lexical scan of the daily prose, which cannot tell 'SAP' from '通过'.
+   */
+  /** ISO week keys that fall inside a YYYY-MM month, in order. */
+  const weeksForMonth = (home: string, month: string): string[] => {
+    const dir = path.join(wikiRoot(home), "journal", "weekly");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const keys = names.map((n) => n.slice(0, -3));
+    // A week belongs to the month its Thursday falls in — the ISO rule, and
+    // the only one that keeps the boundary weeks in exactly one month.
+    const wanted = new Set<string>();
+    for (const key of keys) {
+      const r = isoWeekRange(key);
+      if (!r) continue;
+      const mid = new Date(`${r.start}T00:00:00Z`);
+      mid.setUTCDate(mid.getUTCDate() + 3);
+      if (mid.toISOString().slice(0, 7) === month) wanted.add(key);
+    }
+    return [...wanted].sort();
+  };
+
+  /** The yearly summaries, newest first. Navigation only: a year says which
+   *  months mattered, not what happened in them. */
+  const readYearSummaries = (home: string): Array<{ period: string; body: string }> => {
+    const dir = path.join(wikiRoot(home), "journal", "yearly");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; body: string }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      const body = fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1).trim() : raw.trim();
+      if (body) out.push({ period: name.slice(0, -3), body });
+    }
+    return out.sort((a, b) => b.period.localeCompare(a.period));
+  };
+
+  /**
+   * Entities already extracted during this run, carried forward.
+   *
+   * Without this each month starts from the same blank slate and re-derives
+   * the same people under slightly different names. The page list tells the
+   * worker what exists on disk; this tells it what this run has already
+   * decided, including entities it judged to be themes.
+   */
+  interface ExtractedEntity {
+    name: string;
+    type: string;
+    month: string;
+    slug?: string;
+  }
+
+  const readMonthlySummaries = (
+    home: string,
+  ): Array<{ period: string; body: string }> => {
+    const dir = path.join(wikiRoot(home), "journal", "monthly");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; body: string }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      const fm = fmEnd >= 0 ? raw.slice(0, fmEnd) : "";
+      const period =
+        (fm.match(/^period:\s*(.+)$/m) ?? [])[1]?.trim().replace(/^"|"$/g, "") ??
+        name.slice(0, -3);
+      const body = fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1).trim() : raw.trim();
+      if (body) out.push({ period, body });
+    }
+    return out.sort((a, b) => a.period.localeCompare(b.period));
+  };
+
+  /** Existing pages as a compact list, so a month's pass links rather than
+   *  duplicates what earlier months already created. */
+  const pagesAlreadyNamed = (
+    home: string,
+  ): Array<{
+    path: string;
+    title: string;
+    type?: string;
+    relations?: Record<string, string | string[]>;
+  }> => {
+    return listPages(home)
+      .filter((p) => p.section === "pages")
+      .map((p) => {
+        const md = readPage(home, p.section, p.slug);
+        return {
+          path: p.path,
+          title: p.title,
+          type: p.type,
+          ...(md ? { relations: parseRelations(md) } : {}),
+        };
+      });
+  };
+
+  const readJournalEntries = (
+    home: string,
+  ): Array<{ period: string; body: string }> => {
+    const dir = path.join(wikiRoot(home), "journal", "daily");
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".md"));
+    } catch {
+      return [];
+    }
+    const out: Array<{ period: string; body: string }> = [];
+    for (const name of names) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(path.join(dir, name), "utf8");
+      } catch {
+        continue;
+      }
+      const fmEnd = raw.startsWith("---") ? raw.indexOf("\n---", 3) : -1;
+      const fm = fmEnd >= 0 ? raw.slice(0, fmEnd) : "";
+      const period =
+        (fm.match(/^period:\s*(.+)$/m) ?? [])[1]?.trim().replace(/^"|"$/g, "") ??
+        name.slice(0, -3);
+      const body = fmEnd >= 0 ? raw.slice(raw.indexOf("\n", fmEnd + 1) + 1).trim() : raw.trim();
+      if (body) out.push({ period, body });
+    }
+    return out.sort((a, b) => a.period.localeCompare(b.period));
+  };
+
+  /**
+   * Slice the conversation timeline into fixed-size chunks.
+   *
+   * The schema pass used to be told to call wiki_next_day in a loop. Three
+   * prompt revisions later it still read only the knowledge base and
+   * finished 110 days in 116 seconds — the tools were exposed, it simply
+   * never chose them. Reading the history is not a decision to delegate.
+   *
+   * So the plugin walks the timeline itself and hands over the days as
+   * input. The model cannot skip what is already in its message.
+   *
+   * `daysPerChunk` keeps each run inside a sane context: a very busy day
+   * is capped, and 12 ordinary days stay well under the tool-result guard.
+   */
+  const timelineChunks = (
+    userId: string,
+    fromMs: number,
+    daysPerChunk: number,
+    dayMaxChars: number,
+  ): Array<{ fromMs: number; toMs: number; days: number; text: string }> => {
+    const span = messageTimeSpan(ctx.db, userId);
+    if (span.max === 0 || fromMs >= span.max) return [];
+
+    const chunks: Array<{ fromMs: number; toMs: number; days: number; text: string }> = [];
+    let cursor = fromMs;
+    // Bounded loop: 4000 messages per fetch, 200 chunks cap (~years of
+    // history). A runaway here would read the whole DB on every click.
+    for (let guard = 0; guard < 200; guard++) {
+      const batch = listMessagesAfter(ctx.db, userId, cursor, 4000);
+      if (batch.length === 0) break;
+
+      const firstDay = localDay(batch[0]!.created_at, LOCAL_TZ);
+      const daySet = new Set<string>([firstDay]);
+      const lines: string[] = [];
+      let chars = 0;
+      let lastMs = cursor;
+
+      for (const m of batch) {
+        const day = localDay(m.created_at, LOCAL_TZ);
+        if (day !== firstDay && daySet.size >= daysPerChunk) break;
+        daySet.add(day);
+        if (chars < dayMaxChars) {
+          const t = new Intl.DateTimeFormat("en-CA", {
+            timeZone: LOCAL_TZ, hour: "2-digit", minute: "2-digit", hour12: false,
+          }).format(new Date(m.created_at));
+          const line = `[${day} ${t}] ${messageToText(m.role, m.content, m.turn_number)}`;
+          lines.push(line);
+          chars += line.length;
+        }
+        lastMs = m.created_at;
+      }
+
+      chunks.push({
+        fromMs: cursor,
+        toMs: lastMs,
+        days: daySet.size,
+        text: lines.join("\n"),
+      });
+      cursor = lastMs;
+      if (cursor >= span.max) break;
+    }
+    return chunks;
+  };
+
+  /**
+   * Pull the observation JSON out of a worker reply.
+   *
+   * The prompt asks for a bare JSON object, but models wrap things. Match
+   * the outermost object that has a `kinds` array and parse that, rather
+   * than trusting the whole reply to be JSON — a digest paragraph before
+   * the data is a normal outcome, not an error.
+   */
+  const extractObservation = (
+    text: string,
+  ): {
+    kinds: Array<{ kind: string; instances: string[] }>;
+    relations: Array<{ relation: string; from: string; to: string }>;
+  } | null => {
+    const start = text.indexOf("{");
+    if (start < 0) return null;
+    // Try progressively shorter tails: the first object that parses wins.
+    for (let end = text.lastIndexOf("}"); end > start; end = text.lastIndexOf("}", end - 1)) {
+      const candidate = text.slice(start, end + 1);
+      try {
+        const parsed = JSON.parse(candidate) as {
+          kinds?: unknown;
+          relations?: unknown;
+        };
+        if (!Array.isArray(parsed.kinds)) continue;
+        const kinds = (parsed.kinds as Array<Record<string, unknown>>)
+          .map((k) => ({
+            kind: typeof k.kind === "string" ? k.kind : "",
+            instances: Array.isArray(k.instances)
+              ? (k.instances as unknown[]).filter((n): n is string => typeof n === "string")
+              : [],
+          }))
+          .filter((k) => k.kind && k.instances.length > 0);
+        const relations = Array.isArray(parsed.relations)
+          ? (parsed.relations as Array<Record<string, unknown>>)
+              .map((r) => ({
+                relation: typeof r.relation === "string" ? r.relation : "",
+                from: typeof r.from === "string" ? r.from : "",
+                to: typeof r.to === "string" ? r.to : "",
+              }))
+              .filter((r) => r.relation && r.from && r.to)
+          : [];
+        return { kinds, relations };
+      } catch {
+        /* try a shorter tail */
+      }
+      if (end <= start + 1) break;
+    }
+    return null;
+  };
+
   /** Kick off the refinement worker: read all pages, propose schema changes. */
   const ontologyRefine: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
@@ -2718,8 +3532,12 @@ function buildRoutes(
     // ontology seen this?" never disturbs "has the wiki recorded this?".
     const cursor = readOntologyCursor(home);
     const pendingKb = kbFiles.filter((f) => !cursor.knowledgeFiles.includes(f.relPath));
+    // How much conversation exists at all. Zero here means the timeline is
+    // genuinely empty, not that the worker failed to look.
+    const span = messageTimeSpan(ctx.db, userId);
 
     running.add(refineKey);
+    ontologyRunKeys.add(refineKey);
     const ac = new AbortController();
     wikiRunAborts.set(refineKey, ac);
     pushOntologyLog(
@@ -2728,13 +3546,62 @@ function buildRoutes(
     );
 
     void (async () => {
+      // Timestamp of this pass, so "did it create a proposal?" can be
+      // answered without guessing from file mtimes alone.
+      const runStartedAt = Date.now();
       try {
-        const scope = ontologyScopeMessage(pages, pendingKb, cursor);
+        // Instrumentation: record what the run was configured with. The
+        // allow-list is filtered downstream (tool groups, decision model),
+        // so "I passed the name" is not the same as "it was exposed" — and
+        // a summary that only mentions the knowledge base is exactly what
+        // a missing timeline tool would produce.
+        pushOntologyLog(refineKey, `allow-list: ${ONTOLOGY_WORKER_TOOLS.join(", ")}`);
+        pushOntologyLog(
+          refineKey,
+          `sources for this run: pages=${pages.length}, newKb=${pendingKb.length}, timelineFrom=${cursor.timelineMs ? new Date(cursor.timelineMs).toISOString() : "start"}`,
+        );
+        // Read what the index produced, not the raw conversation again.
+        //
+        // The daily journal is the index's own judgement about what a day
+        // was about, and its tags are the only claim this system makes
+        // about what keeps coming up. Re-reading the transcript would be
+        // slower and would reach different conclusions from the ones the
+        // vault already contains.
+        const journalDays = readJournalTags(home);
+        const tagLedger = tallyFromJournals(journalDays);
+        writeLedger(home, tagLedger);
+        const structural = eligibleTags(tagLedger);
+        pushOntologyLog(
+          refineKey,
+          journalDays.length === 0
+            ? "journals: none found — run 更新 Wiki first"
+            : `journals: ${journalDays.length} day(s), ${Object.keys(tagLedger.tags).length} tag(s), ${structural.length} at or above ${MIN_INSTANCES} days`,
+        );
+
+        // One run. The evidence is already counted; there is nothing to
+        // walk and nothing to accumulate between passes.
+        const scope = ontologyScopeMessage(pages, pendingKb, cursor, {
+          timeline: undefined,
+          chunkIndex: 0,
+          chunkCount: 1,
+          days: journalDays.length,
+        });
+        const ledgerBlock = `\n\n## LEDGER — counted from the daily journals\n${renderLedger(tagLedger)}\n`;
+
         const result = await runner.run({
           userId,
           workerRole: "wiki-ontology",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
           systemPrompt: ontologyRefinePrompt(cfg),
-          initialUserMessage: scope,
+          initialUserMessage:
+            scope +
+            ledgerBlock +
+            "\n\nDecide from the LEDGER. The tags are what the conversation kept returning to; " +
+            "the counts are how many days each appeared. A tag at or above the threshold is a " +
+            "candidate for a class — but still ask whether it is really an instance of an " +
+            "existing class. Call ontology_propose only when the evidence warrants a change; " +
+            "if nothing does, say so and do not propose.",
           toolsAllow: ONTOLOGY_WORKER_TOOLS,
           timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 20 * 60_000 },
           signal: ac.signal,
@@ -2742,19 +3609,61 @@ function buildRoutes(
             pushOntologyLog(refineKey, `session=${sid}`);
           },
         });
-        // Advance only on a completed run: a failed pass has not looked at
-        // anything, and marking it done would skip it forever.
-        if (result?.status === "done") {
-          const maxMs = pages.length > 0
-            ? messageTimeSpan(ctx.db, userId).max
-            : 0;
+
+        // Report what the worker actually did. Without this the log can
+        // show "done" after a run that never opened a source, and there is
+        // no way to tell that apart from a genuine "schema needs no change".
+        const summary = (result?.summary ?? "").trim();
+        if (summary) {
+          pushOntologyLog(refineKey, `summary: ${summary.slice(0, 600)}`);
+        } else {
+          pushOntologyLog(refineKey, "summary: (empty — the worker reported nothing)");
+        }
+
+        // Advance only when the run both completed and read something. A
+        // pass that opened no sources has seen nothing; marking the cursor
+        // anyway retires those days forever, which is how a vault with 114
+        // days of history advanced in seconds having read none of it.
+        //
+        // Evidence of reading, not mere existence of data:
+        //   - the timeline advanced (that only happens via wiki_day_done)
+        //   - the worker named pages or KB files in its summary
+        //   - a proposal was produced
+        const beganAt = cursor.timelineMs;
+        const after = readOntologyCursor(home).timelineMs;
+        const readTimeline = after > beganAt;
+        let proposalMade = false;
+        try {
+          const newest = listProposals(home)[0];
+          proposalMade = !!newest && newest.createdAt > runStartedAt;
+        } catch { /* ignore */ }
+
+        // Reading is only provable two ways: the timeline cursor moved
+        // (wiki_day_done was called) or a proposal was written. A summary
+        // that merely mentions words is not evidence.
+        const evidence = readTimeline || proposalMade;
+
+        if (result?.status === "done" && evidence) {
+          const maxMs = readTimeline ? after : span.max;
           writeOntologyCursor(home, {
             ...(maxMs > 0 ? { timelineMs: maxMs } : {}),
             knowledgeFiles: kbFiles.map((f) => f.relPath),
           });
-          pushOntologyLog(refineKey, `cursor advanced to ${new Date(maxMs || Date.now()).toISOString()}`);
+          pushOntologyLog(
+            refineKey,
+            `cursor advanced to ${new Date(maxMs || Date.now()).toISOString()}` +
+              ` (timeline read: ${readTimeline ? "yes" : "no"}, proposal: ${proposalMade ? "yes" : "no"})`,
+          );
+        } else if (result?.status === "done") {
+          pushOntologyLog(
+            refineKey,
+            "⚠️ no evidence the worker read anything (no day advanced, no proposal, empty summary) — cursor left unchanged",
+          );
         }
-        pushOntologyLog(refineKey, `✅ refine finished (${result?.status ?? "unknown"})`);
+        pushOntologyLog(
+          refineKey,
+          `✅ refine finished (${result?.status ?? "unknown"}) timeline=${readTimeline ? "read" : "unread"} proposal=${proposalMade ? "yes" : "no"}`,
+        );
       } catch (err) {
         pushOntologyLog(
           refineKey,
@@ -2762,6 +3671,7 @@ function buildRoutes(
         );
       } finally {
         running.delete(refineKey);
+        ontologyRunKeys.delete(refineKey);
         wikiRunAborts.delete(refineKey);
         setTimeout(() => ontologyLogs.delete(refineKey), 5 * 60_000);
       }
@@ -2782,6 +3692,499 @@ function buildRoutes(
   };
 
   /** Accept a proposal verbatim as the new schema. */
+  /**
+   * Re-file every page against the CURRENT schema.
+   *
+   * Applying a proposal changes what the classes mean — a page typed
+   * Topic yesterday may be an Artifact today, and a class may have been
+   * split or removed. Nothing rewrites those pages on its own, so the
+   * vault drifts away from its own schema until someone opens the
+   * ontology page and asks for this.
+   *
+   * Reads pages only; never the transcript. That is what makes it cheap
+   * enough to run after every schema change.
+   */
+  const ontologyMigrate: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const key = runKey(ctx.tenantId, userId);
+    const migrateKey = key + ":migrate";
+    if (running.has(key) || running.has(migrateKey)) {
+      return void res.json({ started: false, reason: "a wiki job is already running" });
+    }
+    const runner = ctx.capabilities.get<AgentLoopRunner>("host.agentLoop");
+    if (!runner) return void res.status(503).json({ error: "host.agentLoop unavailable" });
+
+    const home = ctx.userHomeDir(userId);
+    const parsed = parseOntology(loadOntologyTtl(home));
+    if (parsed.classes.size === 0) {
+      return void res.json({ started: false, reason: "ontology has no classes" });
+    }
+
+    // Two jobs share this route because they share the worker and its
+    // rules, and differ only in what they read:
+    //   refile      — existing pages, correction of `type`
+    //   materialize — journal tags, creation of pages that never existed
+    // Keeping them as one endpoint avoids a second copy of the schema
+    // prompt drifting from this one.
+    const rawMode = (req.body as { mode?: unknown })?.mode;
+    const mode: "refile" | "materialize" | "entities" =
+      rawMode === "materialize" ? "materialize" : rawMode === "entities" ? "entities" : "refile";
+
+    if (mode === "entities") {
+      // The worker reads the monthly summaries and names the entities it
+      // finds. An earlier version counted capitalised tokens in the daily
+      // prose and produced 397 candidates — '日志', '通过', 'AI' ranked
+      // alongside actual people. Regex cannot tell a proper noun from a
+      // technical term; reading can.
+      //
+      // Months, not days: a monthly summary is already a compression of the
+      // month, so it lists what mattered and omits what did not. That is the
+      // judgement we want as the input, and it is the same judgement the
+      // ontology pass already trusts.
+      const months = readMonthlySummaries(home);
+      if (months.length === 0) {
+        return void res.json({
+          started: false,
+          reason: "no monthly summaries yet — run 更新 Wiki first",
+        });
+      }
+
+      const entityKey = key + ":entities";
+      if (running.has(entityKey)) {
+        return void res.json({ started: false, reason: "entity extraction already running" });
+      }
+      // Reprocess when the summary was rewritten, or when the month never
+      // ran. A month whose summary is merely behind the daily entries is NOT
+      // run: the worker would be handed a picture of the month missing its
+      // last days and would write pages from it. Those are reported so the
+      // index can refresh them first.
+      const progress = readMaterializeProgress(home);
+      const monthlyDir = path.join(wikiRoot(home), "journal", "monthly");
+      const dailyDir = path.join(wikiRoot(home), "journal", "daily");
+      let dailyNames: string[] = [];
+      try {
+        dailyNames = fs.readdirSync(dailyDir).filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3));
+      } catch {
+        dailyNames = [];
+      }
+      const summaryUpdatedAt = (period: string): string | undefined => {
+        const f = path.join(monthlyDir, `${period}.md`);
+        try {
+          const md = fs.readFileSync(f, "utf8");
+          const m = md.match(/^updatedAt:\s*"?([^"\n]+)"?\s*$/m);
+          return m ? m[1]!.trim() : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const latestDayIn = (period: string): string | undefined => {
+        let latest: string | undefined;
+        for (const d of dailyNames) {
+          if (d.startsWith(period) && (!latest || d > latest)) latest = d;
+        }
+        return latest;
+      };
+
+      const reasons = new Map<string, string>();
+      const picks = months.filter((m) => {
+        const why = reprocessReason(
+          progress,
+          `month:${m.period}`,
+          summaryUpdatedAt(m.period),
+          latestDayIn(m.period),
+        );
+        if (why) reasons.set(m.period, why);
+        return why === "new" || why === "summary-updated";
+      });
+      const behind = [...reasons.entries()]
+        .filter(([, why]) => why === "summary-behind")
+        .map(([per]) => per);
+
+      if (picks.length === 0) {
+        return void res.json({
+          started: false,
+          reason: behind.length
+            ? `monthly summar${behind.length === 1 ? "y" : "ies"} behind the daily entries: ${behind.join(", ")} — run 更新 Wiki to refresh them first`
+            : `all ${months.length} month(s) are up to date`,
+        });
+      }
+
+      running.add(entityKey);
+      const eac = new AbortController();
+      wikiRunAborts.set(entityKey, eac);
+      pushOntologyLog(
+        entityKey,
+        `👥 extracting entities from ${picks.length} monthly summar${picks.length === 1 ? "y" : "ies"}`,
+      );
+
+      void (async () => {
+        try {
+          // Navigation, not extraction: the year says which months mattered,
+          // so each month knows where it sits in the story.
+          const years = readYearSummaries(home);
+          const yearContext = years.length
+            ? `## The year(s) this month belongs to\n${years
+                .slice(0, 2)
+                .map((y) => y.body)
+                .join("\n\n")}\n\nUse this for context only — do not extract entities from it.\n`
+            : "";
+
+          // Entities extracted in earlier months of THIS run. Each month is a
+          // separate worker call, so without carrying this forward every month
+          // re-derives the same people under different slugs.
+          const extracted: ExtractedEntity[] = [];
+
+          for (const month of picks) {
+            if (eac.signal.aborted) break;
+            pushOntologyLog(entityKey, `month ${month.period}`);
+
+            // What has already been created, so this month's pass links to
+            // existing pages instead of writing a second page for the same
+            // person under a slightly different slug. Without it every month
+            // starts from zero knowledge of the months before it.
+            const existing = pagesAlreadyNamed(home);
+            // Diagnostic: record what the host believes it is handing over.
+            // The worker twice reported "wiki plugin not mounted" with an
+            // empty Available list while the plugin page said active; the
+            // allow-list below is what the plugin asked for, and comparing it
+            // with the worker's own report localises the gap.
+            pushOntologyLog(
+              entityKey,
+              `dispatch ${month.period}: tools=${ONTOLOGY_ENTITY_TOOLS.join(",")} workerRole=wiki-entity toolScope=explicit`,
+            );
+            const r = await runner.run({
+              userId,
+              workerRole: "wiki-entity",
+              workerSlug: "wiki-entity",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
+              systemPrompt: ontologyEntityPrompt(parsed),
+              initialUserMessage: [
+                yearContext,
+                `Read the summary for ${month.period} and record the entities in it.`,
+                "",
+                "## Monthly summary",
+                month.body,
+                "",
+                extracted.length
+                  ? `## Already extracted in this run (earlier months) — link to these, do not re-create\n${extracted
+                      .map((e) => `- ${e.name} → ${e.type}${e.slug ? ` (${e.slug})` : ""}  [${e.month}]`)
+                      .join("\n")}`
+                  : "",
+                "",
+                weeksForMonth(home, month.period).length
+                  ? `## Weekly entries for ${month.period} (read these before going to days)\n${weeksForMonth(
+                      home,
+                      month.period,
+                    )
+                      .map((w) => `- journal/weekly/${w}`)
+                      .join("\n")}`
+                  : "",
+                "",
+                existing.length
+                  ? `## Pages that already exist — link targets, not new pages\n${existing
+                      .slice(0, 150)
+                      .map((p) => {
+                        const rels = p.relations
+                          ? Object.entries(p.relations)
+                              .map(([k, v]) => `${k}:${Array.isArray(v) ? v.join("|") : v}`)
+                              .join(", ")
+                          : "";
+                        return `- ${p.path} — ${p.title} (${p.type ?? "untyped"})${rels ? ` · ${rels}` : ""}`;
+                      })
+                      .join("\n")}\n\nThese already carry types and relations. Merge into them; do not shadow them with near-duplicate slugs.`
+                  : "## No pages exist yet.",
+              ].join("\n"),
+              toolsAllow: ONTOLOGY_ENTITY_TOOLS,
+              timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
+              signal: eac.signal,
+            });
+            const text = (r.summary ?? "").replace(/\s+/g, " ").trim();
+            pushOntologyLog(
+              entityKey,
+              `${month.period} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
+            );
+            // Record what this month produced so the next month can link to
+            // it. Pages on disk cover what was written; this covers what was
+            // decided, including entities judged to be themes or judged
+            // already-present under another slug.
+            if (r.status === "done") {
+              for (const line of text.split(/\n|;|、/)) {
+                const m = line.match(/([A-Za-z0-9_\-\u4e00-\u9fff]{2,40})\s*(?:→|->|：|:)\s*([A-Z][A-Za-z]+)/);
+                if (m) {
+                  extracted.push({ name: m[1]!.trim(), type: m[2]!, month: month.period });
+                }
+              }
+              {
+                const mfile = resolvePage(home, "journal/monthly", month.period);
+                markMaterialized(
+                  home,
+                  [`month:${month.period}`],
+                  mfile ? fs.statSync(mfile).mtimeMs : undefined,
+                );
+              }
+              pushOntologyLog(
+                entityKey,
+                `${month.period}: ${extracted.length} entity/entities known so far`,
+              );
+            }
+          }
+          pushOntologyLog(entityKey, `✅ done — ${picks.length} month(s) processed`);
+        } catch (err) {
+          pushOntologyLog(
+            entityKey,
+            `❌ entity pass failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          running.delete(entityKey);
+          wikiRunAborts.delete(entityKey);
+          setTimeout(() => ontologyLogs.delete(entityKey), 5 * 60_000);
+        }
+      })();
+
+      return void res.json({
+        started: true,
+        mode,
+        months: picks.length,
+      });
+    }
+
+    if (mode === "materialize") {
+      const journalDays = readJournalTags(home);
+      if (journalDays.length === 0) {
+        return void res.json({
+          started: false,
+          reason: "no journals yet — run 更新 Wiki first, it is what writes the tags",
+        });
+      }
+      const ledger = tallyFromJournals(journalDays);
+      const materializeKey = key + ":materialize";
+      if (running.has(materializeKey)) {
+        return void res.json({ started: false, reason: "materialisation already running" });
+      }
+      // Resume rather than restart: a run interrupted after two batches
+      // would otherwise re-examine every subject it already judged, and
+      // subjects ruled out as themes would be re-litigated each time.
+      const progress = readMaterializeProgress(home);
+      const doneSet = new Set(Object.keys(progress.done));
+      const all = eligibleTags(ledger);
+      const picks = all.filter((t) => !doneSet.has(t.tag));
+      if (all.length === 0) {
+        return void res.json({
+          started: false,
+          reason: `no tag recurred on ${MIN_INSTANCES} or more days yet`,
+        });
+      }
+      if (picks.length === 0) {
+        return void res.json({
+          started: false,
+          reason: `all ${all.length} subject(s) already processed — nothing left to create`,
+        });
+      }
+
+      running.add(materializeKey);
+      const mac = new AbortController();
+      wikiRunAborts.set(materializeKey, mac);
+      pushOntologyLog(
+        materializeKey,
+        `🏗 materialising ${picks.length} subject(s) from ${journalDays.length} day(s) of journal` +
+          (doneSet.size > 0 ? ` (${doneSet.size} already done)` : ""),
+      );
+
+      void (async () => {
+        try {
+          for (let i = 0; i < picks.length; i += 4) {
+            if (mac.signal.aborted) break;
+            const batch = picks.slice(i, i + 4);
+            pushOntologyLog(
+              materializeKey,
+              `batch ${Math.floor(i / 4) + 1}: ${batch.map((b) => b.tag).join(", ")}`,
+            );
+            await runner.run({
+              userId,
+              workerRole: "wiki-materialize",
+              workerSlug: "wiki-materialize",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
+              systemPrompt: ontologyMaterializePrompt(parsed),
+              initialUserMessage: [
+                "Create entity pages for these subjects, using the daily journals as evidence.",
+                "For each tag: search the journal for where it appears, read enough to know",
+                "what it actually is, then create one page under pages/ with the right class.",
+                "",
+                ...batch.map(
+                  (b) => `- ${b.tag} (appeared on ${b.days} day(s), ${b.weeks} week(s))`,
+                ),
+                "",
+                "If a tag is only a theme rather than a thing (e.g. software-architecture),",
+                "do NOT create a page — say so and move on.",
+              ].join("\n"),
+              toolsAllow: ONTOLOGY_MATERIALIZE_TOOLS,
+              timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
+              signal: mac.signal,
+            }).then((r) => {
+              // A batch that resolved with nothing to show and a batch that
+              // wrote pages are indistinguishable in the panel unless the
+              // outcome is recorded. The worker's own list of created /
+              // skipped subjects is the only account of what it decided.
+              const text = (r.summary ?? "").replace(/\s+/g, " ").trim();
+              pushOntologyLog(
+                materializeKey,
+                `batch ${Math.floor(i / 4) + 1} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
+              );
+              // Only on completion: a stalled batch has not decided
+              // anything, and marking it done would skip those subjects
+              // forever.
+              if (r.status === "done") {
+                markMaterialized(home, batch.map((b) => b.tag));
+              }
+            }).catch((err: unknown) => {
+              pushOntologyLog(
+                materializeKey,
+                `batch ${Math.floor(i / 4) + 1} → FAILED: ${err instanceof Error ? err.message : String(err)}`,
+              );
+              throw err;
+            });
+          }
+          pushOntologyLog(materializeKey, `✅ done — ${picks.length} subject(s) processed`);
+        } catch (err) {
+          pushOntologyLog(
+            materializeKey,
+            `❌ materialise failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          running.delete(materializeKey);
+          wikiRunAborts.delete(materializeKey);
+          setTimeout(() => ontologyLogs.delete(materializeKey), 5 * 60_000);
+        }
+      })();
+
+      return void res.json({
+        started: true,
+        mode,
+        subjects: picks.length,
+        days: journalDays.length,
+      });
+    }
+
+    const pages = listPages(home).filter((p) => p.section === "pages");
+    if (pages.length === 0) {
+      return void res.json({
+        started: false,
+        reason: "no pages yet — use 生成页面 first, or run 更新 Wiki",
+      });
+    }
+
+    // Only pages whose class is absent from the schema or abstract need a
+    // guaranteed rewrite; everything else is re-checked by the worker,
+    // which may leave it alone. Reporting both numbers keeps the run
+    // honest about how much is actually changing.
+    const children = new Set<string>();
+    for (const c of parsed.classes.values()) for (const sup of c.subClassOf ?? []) children.add(sup);
+    const stale = pages.filter((p) => {
+      const md = readPage(home, p.section, p.slug);
+      if (!md) return false;
+      const t = parseFrontmatter(md).type;
+      return typeof t !== "string" || !t || !parsed.classes.has(t) || children.has(t);
+    });
+
+    running.add(migrateKey);
+    const ac = new AbortController();
+    wikiRunAborts.set(migrateKey, ac);
+    pushOntologyLog(migrateKey, `🧭 re-filing ${pages.length} page(s); ${stale.length} need a new class`);
+
+    void (async () => {
+      try {
+        const BATCH = 20;
+        for (let i = 0; i < pages.length; i += BATCH) {
+          if (ac.signal.aborted) break;
+          const batch = pages.slice(i, i + BATCH);
+          pushOntologyLog(
+            migrateKey,
+            `batch ${Math.floor(i / BATCH) + 1}: ${batch.length} page(s)`,
+          );
+          await runner.run({
+            userId,
+            workerRole: "wiki-migrate",
+            workerSlug: "wiki-migrate",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
+            systemPrompt: ontologyMigratePrompt(parsed),
+            initialUserMessage: [
+              "Re-file these pages against the current ontology.",
+              "For each: read it, decide its class with the decision order, then call wiki_write_page",
+              "with the SAME title and body plus the corrected `type` (and relations where the body states one).",
+              "If the existing class is already right, skip it — do not rewrite for the sake of it.",
+              "",
+              ...batch.map((p) => p.path),
+            ].join("\n"),
+            toolsAllow: ONTOLOGY_MIGRATE_TOOLS,
+            timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 30 * 60_000 },
+            signal: ac.signal,
+          });
+        }
+        pushOntologyLog(migrateKey, `✅ done — ${pages.length} page(s) reviewed`);
+      } catch (err) {
+        pushOntologyLog(
+          migrateKey,
+          `❌ migration failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        running.delete(migrateKey);
+        wikiRunAborts.delete(migrateKey);
+        setTimeout(() => ontologyLogs.delete(migrateKey), 5 * 60_000);
+      }
+    })();
+
+    res.json({ started: true, pages: pages.length, stale: stale.length });
+  };
+
+  /** Live state of the current migration run. */
+  const ontologyMigrateStatus: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const base = runKey(ctx.tenantId, userId);
+    const refileKey = base + ":migrate";
+    const matKey = base + ":materialize";
+    const using = running.has(matKey) ? matKey : refileKey;
+
+    // Surface what materialising would actually act on, before the user
+    // presses the button. "Nothing happened" and "nothing qualified" look
+    // identical from the outside; the counts make the difference visible.
+    const journalDays = readJournalTags(ctx.userHomeDir(userId));
+    const tags = Object.keys(tallyFromJournals(journalDays).tags).length;
+    const subjects = eligibleTags(tallyFromJournals(journalDays)).length;
+
+    const entityKey = base + ":entities";
+    // Entity extraction works month by month now; the panel counts months,
+    // not name candidates. Reporting 378 candidates while the pass walks
+    // four months described a mechanism that no longer exists.
+    const monthList = readMonthlySummaries(ctx.userHomeDir(userId));
+    const monthProgress = readMaterializeProgress(ctx.userHomeDir(userId));
+    const monthsDone = new Set(
+      Object.keys(monthProgress.done).filter((d) => d.startsWith("month:")),
+    );
+
+    const liveKey = running.has(entityKey) ? entityKey : using;
+    res.json({
+      running: running.has(refileKey) || running.has(matKey) || running.has(entityKey),
+      mode: running.has(entityKey)
+        ? "entities"
+        : running.has(matKey)
+          ? "materialize"
+          : "refile",
+      log: ontologyLogs.get(liveKey) ?? [],
+      journalDays: journalDays.length,
+      tags,
+      subjects,
+      threshold: MIN_INSTANCES,
+      months: monthList.length,
+      monthsPending: monthList.filter((m) => !monthsDone.has(`month:${m.period}`)).length,
+      monthPeriods: monthList.map((m) => m.period),
+    });
+  };
+
   const ontologyApplyProposal: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
@@ -2801,7 +4204,40 @@ function buildRoutes(
     }
     writeOntologyTtl(home, ttl);
     ctx.log.info(`wiki: ontology proposal applied user=${userId} file=${name}`);
-    res.json({ ok: true, classes: parsed.classes.size, properties: parsed.properties.size });
+
+    // Applying a schema is only half the job: pages typed under the old
+    // shape keep their old `type` until something rewrites them, and
+    // nothing else would. Report how many are now inconsistent so the
+    // panel can offer the re-file step instead of leaving it to be
+    // discovered later as "why does the graph look wrong".
+    const children = new Set<string>();
+    for (const c of parsed.classes.values()) {
+      for (const sup of c.subClassOf ?? []) children.add(sup);
+    }
+    let needsRefile = 0;
+    const staleSamples: string[] = [];
+    for (const p of listPages(home)) {
+      if (p.section !== "pages") continue;
+      const md = readPage(home, p.section, p.slug);
+      if (!md) continue;
+      const t = parseFrontmatter(md).type;
+      const bad =
+        typeof t !== "string" || !t || !parsed.classes.has(t) || children.has(t);
+      if (bad) {
+        needsRefile++;
+        if (staleSamples.length < 8) {
+          staleSamples.push(typeof t === "string" && t ? `${p.path} (${t})` : p.path);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      classes: parsed.classes.size,
+      properties: parsed.properties.size,
+      needsRefile,
+      staleSamples,
+    });
   };
 
   /** Return one proposal's ttl text so the UI can show a diff-able body. */
@@ -2918,6 +4354,8 @@ function buildRoutes(
           await runner.run({
             userId,
             workerRole: "wiki-infer",
+// Fixed job: toolsAllow is the whole truth.
+toolScope: "explicit",
             systemPrompt: ontologyInferPrompt(parsed),
             initialUserMessage: [
               "Classify these wiki pages against the ontology.",
@@ -3090,6 +4528,37 @@ function buildRoutes(
     res.json(getKbStatus(userHome));
   };
 
+  /**
+   * Best-effort document shape from the filename.
+   *
+   * Heuristic on purpose: asking a model to classify every file would
+   * double the scan cost to answer a question the name usually settles.
+   * Wrong guesses cost a tally entry, not a schema.
+   */
+  const inferDocType = (relPath: string): string => {
+    const n = relPath.toLowerCase();
+    if (/arch|设计|结构|component|diagram/.test(n)) return "architecture";
+    if (/spec|规范|requirement|协议/.test(n)) return "spec";
+    if (/guide|指南|手册|howto|tutorial|部署/.test(n)) return "guide";
+    if (/research|调研|survey|report|报告/.test(n)) return "research";
+    return "reference";
+  };
+
+  /** Capitalised tokens and known acronyms from a filename, as weak
+   *  evidence of what the document is about. */
+  const fileEntities = (relPath: string): string[] => {
+    const base = relPath.split("/").pop() ?? relPath;
+    const stem = base.replace(/\.[a-z0-9]+$/i, "");
+    const out = new Set<string>();
+    for (const token of stem.split(/[\s_\-.]+/)) {
+      if (token.length < 2) continue;
+      if (/^[A-Z][A-Za-z0-9]{1,}$/.test(token) || /^[A-Z]{2,}$/.test(token)) {
+        out.add(token);
+      }
+    }
+    return [...out].slice(0, 8);
+  };
+
   const kbScan: PluginRouteHandler = async (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
     if (!userId) { res.status(401).json({ error: "no_user" }); return; }
@@ -3156,6 +4625,34 @@ function buildRoutes(
               timeouts: { firstResponseMs: 60_000, idleMs: 60_000, maxRunMs: 5 * 60_000 },
               signal: ac.signal,
             });
+            // Record domain evidence while we already know the file. The
+            // schema pass must not re-read the knowledge base to ask "which
+            // fields does this user's reading pile up in" — that question
+            // is answerable here, once per file, for free.
+            try {
+              const ledger = readLedger(userHome);
+              const domain = (file.category || "general").trim() || "general";
+              const prev = ledger.domains[domain] ?? {
+                domain,
+                files: 0,
+                docTypes: {},
+                entities: [],
+              };
+              const docType = inferDocType(file.relPath);
+              ledger.domains[domain] = {
+                domain,
+                files: prev.files + 1,
+                docTypes: {
+                  ...prev.docTypes,
+                  [docType]: (prev.docTypes[docType] ?? 0) + 1,
+                },
+                entities: [...new Set([...prev.entities, ...fileEntities(file.relPath)])].slice(0, 40),
+              };
+              ledger.updatedAt = new Date().toISOString();
+              writeLedger(userHome, ledger);
+            } catch {
+              /* evidence is nice to have; a scan must not fail over it */
+            }
             if (result.status === "done") {
               processed++;
               log.info(`done: ${file.relPath}`);
@@ -3203,7 +4700,7 @@ function buildRoutes(
     }
     const base = runKey(ctx.tenantId ?? "default", userId);
     const aborted: string[] = [];
-    for (const suffix of ["", ":audit", ":kb"]) {
+    for (const suffix of ["", ":kb", ":ontology", ":migrate", ":materialize"]) {
       const key = base + suffix;
       const ac = wikiRunAborts.get(key);
       if (!ac) continue;
@@ -3273,7 +4770,9 @@ function buildRoutes(
     });
   };
 
-  return { list, read, search, "semantic-search": semanticSearchRoute, status, lint, record, audit, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, ontology: ontologyGet, "ontology-save": ontologyPut, "ontology-refine": ontologyRefine, "ontology-status": ontologyStatus, "ontology-apply": ontologyApplyProposal,
+  return { list, read, search, "semantic-search": semanticSearchRoute, status, lint, record, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, ontology: ontologyGet, "ontology-save": ontologyPut, "ontology-refine": ontologyRefine, "ontology-status": ontologyStatus, "ontology-apply": ontologyApplyProposal,
+    "ontology-migrate": ontologyMigrate,
+    "ontology-migrate-status": ontologyMigrateStatus,
     "ontology-proposal": ontologyProposalGet,
     "ontology-proposal-delete": ontologyProposalDelete,
     "ontology-infer": ontologyInfer,
@@ -3304,6 +4803,11 @@ function buildIngestCapability(ctx: PluginContext): WikiIngestCapability {
 
 const plugin: PluginServerModule = {
   activate(ctx: PluginContext): PluginServerExports {
+    // Entry marker on stderr: if this never appears, the plugin is not being
+    // activated at all (disabled, failed discovery, incompatible manifest).
+    // Its absence is the diagnosis — every worker then sees an empty toolset
+    // and reports the wiki group as unknown.
+    console.error(`[wiki-boot] activate() tenant=${ctx.tenantId}`);
     // The embedding MODEL is configured in Settings → Models; the wiki
     // plugin config only stores which one to use (`embeddingModelId`).
     // The host resolves that id → a full { baseUrl, model, apiKey,
@@ -3319,8 +4823,7 @@ const plugin: PluginServerModule = {
         embeddingEnabled(cfg) ? `${cfg!.model}, ${vecNote}` : "off, keyword search"
       })`,
     );
-    return {
-      tools: {
+    const toolExports = {
         WikiNextDayTool: buildNextDayTool(ctx),
         WikiDayDoneTool: buildDayDoneTool(),
         WikiListSourcesTool: buildListSourcesTool(),
@@ -3341,7 +4844,20 @@ const plugin: PluginServerModule = {
         OntologyReadTool: buildOntologyReadTool(),
         OntologyProposeTool: buildOntologyProposeTool(),
         OntologyInferTool: buildOntologyInferTool(),
-      },
+    };
+    // A worker that reports an empty Available list while this line shows
+    // twenty tools localises the loss to the host, not the plugin.
+    // stderr, not ctx.log: this line has to survive whatever log level the
+    // host runs at. Its absence was itself the diagnosis — the plugin was
+    // never reaching activate(), so no tools were exported and every worker
+    // saw an empty toolset.
+    console.error(
+      `[wiki-boot] tools exported: ${Object.keys(toolExports).length} (${Object.values(toolExports)
+        .map((t) => t.schema.name)
+        .join(", ")})`,
+    );
+    return {
+      tools: toolExports,
       routes: buildRoutes(ctx, cfg),
       capabilityProviders: { "wiki.ingest": buildIngestCapability(ctx) },
       // Per-turn map of the vault: classes, hubs, journal span. Reading it
@@ -3497,6 +5013,56 @@ function renderWikiMap(input: { homeDir?: string }): string {
   const nodeList = [...nodes.values()];
   const untyped = nodeList.filter((n) => !n.type).length;
 
+  // ── Top level ────────────────────────────────────────────────
+  //
+  // The map used to be a flat list ordered by degree, which answered "what
+  // exists" and not "what is this vault about". Two structures carry that
+  // answer: which classes hold the most, and which entities are actually
+  // cited by others. Both are read before the detail, so the reader can place
+  // every later line in a frame.
+  const byType = new Map<string, number>();
+  for (const n of nodeList) {
+    const k = n.type ?? "untyped";
+    byType.set(k, (byType.get(k) ?? 0) + 1);
+  }
+  const typeRanks = [...byType.entries()].sort((a, b) => b[1] - a[1]);
+
+  lines.push(
+    `TOP — ${nodeList.length} entities across ${typeRanks.length} classes, ${edges.length} typed relations`,
+  );
+  lines.push(
+    "  " + typeRanks.map(([t, n]) => `${t} ${n}`).join(" · "),
+  );
+
+  // Root objects: the entities other entities point at. These are the ones a
+  // question is most likely to be about, and the ones worth opening first.
+  const hubs = [...inCount.entries()]
+    .filter(([, d]) => d > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 15);
+  if (hubs.length) {
+    lines.push("");
+    lines.push("ROOTS — the entities the vault points at most (open these first):");
+    for (const [path_, d] of hubs) {
+      const n = nodes.get(path_);
+      if (!n) continue;
+      const outs = edges.filter((e) => e.from === path_).slice(0, 3);
+      const via = outs.length ? ` → ${outs.map((o) => `${o.rel}:${short(o.to)}`).join(", ")}` : "";
+      lines.push(`  ${short(path_)} [${n.type ?? "untyped"}, ←${d}]${via}`);
+    }
+  }
+
+  // Relation vocabulary: which relations exist and how much traffic each
+  // carries. Without this the edge list reads as a wall of links.
+  if (edges.length) {
+    const byRel = new Map<string, number>();
+    for (const e of edges) byRel.set(e.rel, (byRel.get(e.rel) ?? 0) + 1);
+    const relRanks = [...byRel.entries()].sort((a, b) => b[1] - a[1]);
+    lines.push("");
+    lines.push("RELATIONS IN USE — " + relRanks.map(([r, n]) => `${r} ${n}`).join(" · "));
+  }
+
+  lines.push("");
   lines.push(`NODES — ${nodeList.length} pages${untyped ? ` (${untyped} untyped)` : ""}`);
   // Hubs first: the pages the rest of the vault points at are the ones a
   // reader sees at the centre of the graph.

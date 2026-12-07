@@ -7,7 +7,7 @@
 // test setup small and the failure surface focused on routing +
 // config persistence.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import fs from "node:fs";
 import os from "node:os";
@@ -52,6 +52,28 @@ const helloModule: PluginServerModule = {
     wsHandlers: { ping: () => {} },
   }),
 };
+
+// Pin the config root before any module reads it.
+//
+// isAdminRequest() reads loadGlobalConfig().auth, which resolves through
+// TIANSHU_HOME. Without a pinned home this suite inherits the developer's
+// real ~/.tianshu/config.json: on a machine where auth is enabled, PATCH
+// /api/plugins/:id correctly answers 403 for a role-less test user, and
+// the suite fails for a reason that has nothing to do with the code under
+// test. A temp home makes the config empty, so auth stays disabled and the
+// routes are exercised as designed.
+/** Created once for the whole file; each test resets the tenant inside it. */
+let configRoot: string;
+
+beforeAll(() => {
+  configRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tianshu-plug-routes-home-"));
+  process.env.TIANSHU_HOME = configRoot;
+});
+
+afterAll(() => {
+  delete process.env.TIANSHU_HOME;
+  fs.rmSync(configRoot, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "tianshu-plug-routes-"));

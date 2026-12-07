@@ -83,6 +83,22 @@ export interface AgentLoopRequest {
   modelId?: string;
   /** Allow-list of tool names. `null` / undefined = all available. */
   toolsAllow?: string[] | null;
+  /**
+   * How the tool list is decided.
+   *
+   *   "auto" (default) — the decision model may narrow plugin tools by
+   *       task objective. Good for the main chat, where the toolset is
+   *       large and mostly irrelevant per turn.
+   *   "explicit" — `toolsAllow` is the whole truth; the decision model is
+   *       not consulted. Use for dedicated background workers whose job is
+   *       fixed: a wiki pass that reads and writes wiki pages should not
+   *       lose its tools because a classifier returned an empty group.
+   *
+   * Declared at the call site rather than inferred from the role name, so
+   * the intent is visible where it matters and no string prefix carries
+   * hidden meaning.
+   */
+  toolScope?: "auto" | "explicit";
   /** Deny-list applied AFTER `toolsAllow`; see `AgentLoopRunnerRequest`. */
   toolsDeny?: string[] | null;
   /** Allow-list of skill names. */
@@ -312,6 +328,12 @@ export async function runAgentLoop(
     }
   }
   const allPluginTools = pluginRegistry?.toolsForTenant(ctx.tenantId, { userId, db: ctx.db }) ?? [];
+  // Measure, do not infer. A worker that reports an empty toolset is
+  // indistinguishable from a plugin that contributed nothing, and the two
+  // need different fixes.
+  console.error(
+    `[worker-tools] tenant=${ctx.tenantId} role=${req.workerRole ?? "-"} registry=${pluginRegistry ? "yes" : "no"} available=${allPluginTools.length} [${[...new Set(allPluginTools.map((t) => t.pluginId))].join(",")}]`,
+  );
   const allowList = req.toolsAllow ?? null;
   const denyList = req.toolsDeny ?? null;
   let pluginTools = allPluginTools.filter(({ pluginId, tool }) => {
@@ -323,6 +345,16 @@ export async function runAgentLoop(
     return true;
   });
 
+  console.error(
+    `[worker-tools] tenant=${ctx.tenantId} role=${req.workerRole ?? "-"} after-allow=${pluginTools.length} [${pluginTools.map((t) => t.tool.schema.name).join(",")}]`,
+  );
+
+  // A worker that declared its tools explicitly keeps them, whatever the
+  // classifier decided afterwards. The classifier runs on the task text and
+  // answers "which groups does this look like it needs" — a question that has
+  // no bearing on a worker whose caller already named the tools. It answered
+  // "0 groups" for the wiki entity pass and stripped wiki_read and
+  // wiki_write_page from a run whose entire purpose was to call them.
   // ── Clef tool group pre-filtering for workers ──────────────
   // Same two-phase approach as handler.ts but simpler: no history
   // depth (workers run a single task), use task objective as state.
@@ -333,7 +365,7 @@ export async function runAgentLoop(
   {
     const decisionBlock = (ctx.config as any)?.plugins?.decision as Record<string, unknown> | undefined;
     const dCfg = (decisionBlock?.config as Record<string, unknown>) ?? decisionBlock;
-    if (dCfg && decisionBlock?.enabled !== false) {
+    if (dCfg && decisionBlock?.enabled !== false && req.toolScope !== "explicit") {
       const endpoint = (dCfg.endpoint as string) || "http://127.0.0.1:8710/v1/systemone";
       const modelName = (dCfg.model as string) || "clef-flash";
       const callDecision = async (state: string, questions: Record<string, unknown>) => {
@@ -421,6 +453,29 @@ export async function runAgentLoop(
     }
   }
 
+  // Restore after classification, not before: the classifier's own filter
+  // runs inside the block above and strips every non-always-on plugin, so a
+  // restore placed earlier is undone a few lines later. A concrete allow-list
+  // is a declaration — the worker's caller decided what it may use, and a
+  // classifier answering "no tool groups needed" is not a reason to take them
+  // away. toolScope was the intended signal but does not survive workboard's
+  // request rebuild; the allow-list does.
+  if (allowList && allowList.length > 0 && !allowList.some((n) => n.includes("*"))) {
+    const wanted = new Set(allowList);
+    const present = new Set(pluginTools.map((t) => t.tool.schema.name));
+    const restored = allPluginTools.filter(
+      (t) => wanted.has(t.tool.schema.name) && !present.has(t.tool.schema.name),
+    );
+    if (restored.length > 0) {
+      pluginTools = [...pluginTools, ...restored];
+      console.error(
+        `[worker-tools] restored ${restored.length} tool(s) after classifier: ${restored
+          .map((t) => t.tool.schema.name)
+          .join(",")}`,
+      );
+    }
+  }
+
   // Worker-scoped tenant skills: shared `_tenant/config/skills/`
   // plus the per-worker layer at
   // `_tenant/config/workers/<slug>/skills/`. We prefer `req.workerSlug`
@@ -505,6 +560,13 @@ export async function runAgentLoop(
   const toolset = await buildToolset({
     pluginTools,
     hostTools: workerHostTools,
+    // A worker that declared its tool list should not have to unlock those
+    // tools through activate_tools: the on-demand groups are built from the
+    // filtered list, so the group it needs does not exist until it has
+    // already been loaded.
+    ...(req.toolScope === "explicit" && req.toolsAllow
+      ? { eagerLoad: { allowNames: new Set(req.toolsAllow) } }
+      : {}),
     toolContext: {
       tenantId: ctx.tenantId,
       userId,

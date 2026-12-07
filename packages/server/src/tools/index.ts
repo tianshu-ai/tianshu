@@ -224,6 +224,17 @@ export interface BuildToolsetOpts {
    */
   hostTools?: Array<{ schema: Tool; executor: ToolExecutor }>;
   /**
+   * When set, on-demand tools named here load immediately instead of being
+   * parked in `ondemandGroups`.
+   *
+   * A dedicated worker declares its tool list up front. Making it call
+   * activate_tools to unlock tools it was already told to use is ceremony
+   * that failed in practice: on-demand groups are themselves built from the
+   * filtered tool list, so a group could only be activated after being
+   * loaded — a closed loop the worker could not break.
+   */
+  eagerLoad?: { allowNames: ReadonlySet<string> };
+  /**
    * Deprecated. Used to feed a `read_skill` meta-tool; the
    * registry now mirrors host / plugin SKILL.md into the tenant
    * config tree so `tenant_config_read` reaches every skill
@@ -370,7 +381,8 @@ export async function buildToolset(opts: BuildToolsetOpts): Promise<Toolset> {
     if (effectiveAccess === "admin" && toolContext.userRole === "member") continue;
 
     // Track tier/group for lazy loading.
-    if (toolTier === "ondemand" && toolGroup) {
+    const eager = opts.eagerLoad?.allowNames.has(name) ?? false;
+    if (!eager && toolTier === "ondemand" && toolGroup) {
       const arr = ondemandGroups.get(toolGroup) ?? [];
       arr.push(name);
       ondemandGroups.set(toolGroup, arr);

@@ -514,6 +514,19 @@ export interface ContributesV1 {
    */
   channels?: ChannelContribution[];
   /**
+   * Stylesheets the plugin's client bundle needs, as paths relative to
+   * `dist/`. The build collects every CSS file the client entry imports
+   * into `dist/client.css`; listing it here tells the host to inject a
+   * <link> for tenants where this plugin is active.
+   *
+   * Needed because plugin client code is transpiled, not bundled: a bare
+   * `import "some-lib/style.css"` vanishes, and third-party components
+   * that position themselves through CSS (React Flow, for one) render as
+   * an unstyled stack. Declaring the file keeps the plugin self-contained
+   * instead of pushing every such library's CSS into the host stylesheet.
+   */
+  styles?: string[];
+  /**
    * Static system-prompt fragments injected into the main chat
    * agent's prompt when this plugin is active for the current
    * tenant. Use sparingly — each fragment costs context budget
