@@ -355,7 +355,15 @@ export async function runAgentLoop(
   // no bearing on a worker whose caller already named the tools. It answered
   // "0 groups" for the wiki entity pass and stripped wiki_read and
   // wiki_write_page from a run whose entire purpose was to call them.
-  if (req.toolScope === "explicit" && allowList) {
+  // An allow-list of concrete tool names IS the declaration. toolScope was
+  // meant to say the same thing, but workboard rebuilds the request when it
+  // dispatches a worker and the flag does not survive; the allow-list does.
+  const namedExplicitly =
+    allowList !== null &&
+    allowList.length > 0 &&
+    !allowList.includes("*") &&
+    !allowList.some((n) => n.includes("*"));
+  if ((req.toolScope === "explicit" || namedExplicitly) && allowList) {
     const wanted = new Set(allowList);
     const present = new Set(pluginTools.map((t) => t.tool.schema.name));
     const restored = allPluginTools.filter(
