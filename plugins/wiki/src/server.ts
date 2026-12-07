@@ -564,12 +564,14 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
     schema: {
       name: "wiki_write_page",
       description:
-        "Create or overwrite a synthesised wiki page (entity / concept / topic). Use this after reading sources to distil cross-segment knowledge into a stable, wikilinked page. Link related pages with Obsidian wikilinks like [[entities/tianshu-project]]. Do NOT write to the sources section — those are filed automatically.",
+        "Create or overwrite a wiki entity page. Every page lives under pages/ — the ontology class in `type` decides what it is, not the directory. " +
+        "Use this after reading the journals to record something concrete: a project, a person, a technology, a decision.",
       parameters: Type.Object({
-        section: Type.String({
-          description: "One of: entities | concepts | topics. (sources is written automatically; not allowed here.)",
+        slug: Type.String({
+          description:
+            "Stable kebab-case id, ASCII where possible, e.g. \"tianshu-platform\". " +
+            "Non-ASCII is transliterated; it must be unique per subject.",
         }),
-        slug: Type.String({ description: "Stable slug (kebab-case), e.g. \"tianshu-project\"." }),
         title: Type.String({ description: "Human title." }),
         body: Type.String({ description: "Markdown body (headings, bullets, [[wikilinks]])." }),
         links: Type.Optional(
@@ -608,9 +610,19 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       // each one is. The old entities/concepts/topics split forced every new
       // class to pick a home in code, and cross-cutting pages fit none.
       const section = "pages";
-      const slug = safeSlug(String(p.slug ?? ""));
+      // Slug as given, then normalised: a model naming a subject "SAP 标准"
+      // or "C++ / Rust" produces something that clears safeSlug but has
+      // drifted from any id the user would type. Normalising here keeps the
+      // file name stable across runs of the same subject.
+      const slug = safeSlug(String(p.slug ?? "")).toLowerCase();
       const file = resolvePage(ctx.userHomeDir, section, slug);
-      if (!file) return { ok: false, text: `Unsafe section/slug: ${section}/${p.slug}` };
+      if (!file) {
+        // A rejected write and a skipped subject look identical in the
+        // materialise log. Record the reason where the panel can see it.
+        const rk = runKey(ctx.tenantId, ctx.userId);
+        pushOntologyLog(rk + ":materialize", `write rejected: bad slug "${p.slug}"`);
+        return { ok: false, text: `Unsafe section/slug: ${section}/${slug} (from "${p.slug}")` };
+      }
       const title = String(p.title ?? slug).trim();
       const body = String(p.body ?? "").trim();
       if (!body) return { ok: false, text: "body is required" };
@@ -634,6 +646,8 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       let declaredType: string | undefined;
       if (p.type) {
         if (!declared.has(p.type)) {
+          const rk = runKey(ctx.tenantId, ctx.userId);
+          pushOntologyLog(rk + ":materialize", `write rejected: unknown type "${p.type}"`);
           return {
             ok: false,
             text: `Unknown type "${p.type}". Declared classes: ${[...declared].sort().join(", ")}`,
@@ -641,6 +655,8 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
         }
         const kids = childrenOf.get(p.type) ?? [];
         if (kids.length > 0) {
+          const rk = runKey(ctx.tenantId, ctx.userId);
+          pushOntologyLog(rk + ":materialize", `write rejected: abstract type "${p.type}"`);
           return {
             ok: false,
             text:
