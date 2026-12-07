@@ -70,6 +70,8 @@ import {
   applyTags,
   tallyFromJournals,
   eligibleTags,
+  readMaterializeProgress,
+  markMaterialized,
   renderLedger,
   eligibleKinds,
   MIN_INSTANCES,
@@ -3349,11 +3351,23 @@ function buildRoutes(
       if (running.has(materializeKey)) {
         return void res.json({ started: false, reason: "materialisation already running" });
       }
-      const picks = eligibleTags(ledger);
-      if (picks.length === 0) {
+      // Resume rather than restart: a run interrupted after two batches
+      // would otherwise re-examine every subject it already judged, and
+      // subjects ruled out as themes would be re-litigated each time.
+      const progress = readMaterializeProgress(home);
+      const doneSet = new Set(progress.done);
+      const all = eligibleTags(ledger);
+      const picks = all.filter((t) => !doneSet.has(t.tag));
+      if (all.length === 0) {
         return void res.json({
           started: false,
           reason: `no tag recurred on ${MIN_INSTANCES} or more days yet`,
+        });
+      }
+      if (picks.length === 0) {
+        return void res.json({
+          started: false,
+          reason: `all ${all.length} subject(s) already processed — nothing left to create`,
         });
       }
 
@@ -3362,7 +3376,8 @@ function buildRoutes(
       wikiRunAborts.set(materializeKey, mac);
       pushOntologyLog(
         materializeKey,
-        `🏗 materialising ${picks.length} subject(s) from ${journalDays.length} day(s) of journal`,
+        `🏗 materialising ${picks.length} subject(s) from ${journalDays.length} day(s) of journal` +
+          (doneSet.size > 0 ? ` (${doneSet.size} already done)` : ""),
       );
 
       void (async () => {
@@ -3403,6 +3418,12 @@ function buildRoutes(
                 materializeKey,
                 `batch ${Math.floor(i / 4) + 1} → ${r.status}: ${text.slice(0, 400) || "(no summary)"}`,
               );
+              // Only on completion: a stalled batch has not decided
+              // anything, and marking it done would skip those subjects
+              // forever.
+              if (r.status === "done") {
+                markMaterialized(home, batch.map((b) => b.tag));
+              }
             }).catch((err: unknown) => {
               pushOntologyLog(
                 materializeKey,

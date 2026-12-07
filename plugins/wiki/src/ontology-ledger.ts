@@ -314,6 +314,52 @@ export function tallyFromJournals(
   return ledger;
 }
 
+/**
+ * Which subjects a materialise run has already handled.
+ *
+ * Separate from the ledger on purpose: the ledger counts what the
+ * conversation kept returning to, this records what the worker has already
+ * looked at. A subject judged to be a theme is "handled" even though it
+ * produced no page, so a resumed run does not reconsider it — otherwise
+ * every interruption would re-litigate the same handful of theme tags.
+ */
+export interface MaterializeProgress {
+  done: string[];
+  updatedAt: string;
+}
+
+function progressFile(home: string): string {
+  return path.join(home, "wiki", ".wiki", "materialize-progress.json");
+}
+
+export function readMaterializeProgress(home: string): MaterializeProgress {
+  try {
+    const raw = fs.readFileSync(progressFile(home), "utf8");
+    const parsed = JSON.parse(raw) as Partial<MaterializeProgress>;
+    return {
+      done: Array.isArray(parsed.done) ? parsed.done.filter((t) => typeof t === "string") : [],
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+    };
+  } catch {
+    return { done: [], updatedAt: "" };
+  }
+}
+
+export function markMaterialized(home: string, tags: string[]): void {
+  if (tags.length === 0) return;
+  const prev = readMaterializeProgress(home);
+  const merged = [...new Set([...prev.done, ...tags])];
+  const file = progressFile(home);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify({ done: merged, updatedAt: new Date().toISOString() }, null, 2), "utf8");
+  fs.renameSync(tmp, file);
+}
+
+export function resetMaterializeProgress(home: string): void {
+  fs.rmSync(progressFile(home), { force: true });
+}
+
 /** Tags that recurred on enough distinct days to be structural. */
 export function eligibleTags(ledger: OntologyLedger, minDays = MIN_INSTANCES): TagTally[] {
   return Object.values(ledger.tags)
