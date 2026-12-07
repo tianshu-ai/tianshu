@@ -770,7 +770,19 @@ function buildWritePageTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentToo
       try {
         writePage(file, content);
       } catch (err) {
+        const rkErr = runKey(ctx.tenantId, ctx.userId);
+        pushOntologyLog(
+          rkErr + ":materialize",
+          `write FAILED ${section}/${slug}: ${err instanceof Error ? err.message : String(err)}`,
+        );
         return { ok: false, text: `write failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      // Say exactly where the file landed. "Created pages/bridge" in a
+      // summary is the worker's claim; this line is the filesystem's.
+      {
+        const rk = runKey(ctx.tenantId, ctx.userId);
+        pushOntologyLog(rk + ":materialize", `wrote ${file}`);
+        ctx.log.info(`[wiki/write] ${section}/${slug} → ${file}`);
       }
       // Embed for semantic search (best-effort; no-op without a model).
       // Surface a failure in the result so a misconfigured embedding
