@@ -137,6 +137,13 @@
         "group": "wiki"
       },
       {
+        "id": "wiki_lint",
+        "module": "WikiLintTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "wiki"
+      },
+      {
         "id": "wiki_reset",
         "module": "WikiResetTool",
         "since": "0.1.0",
