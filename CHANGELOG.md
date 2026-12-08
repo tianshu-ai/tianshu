@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.156.1](https://github.com/tianshu-ai/tianshu/compare/v0.156.0...v0.156.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **projecthub:** reopen connection settings and stop wiping them ([#787](https://github.com/tianshu-ai/tianshu/issues/787)) ([5b748a8](https://github.com/tianshu-ai/tianshu/commit/5b748a8aebe79c186516f59abfc1ccea852283de))
+
 ## [0.156.0](https://github.com/tianshu-ai/tianshu/compare/v0.155.0...v0.156.0) (2026-12-07)
 
 
