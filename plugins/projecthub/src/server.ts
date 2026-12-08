@@ -94,7 +94,21 @@ const plugin: PluginServerModule = {
           const userId = userIdFromReq(req);
           if (!userId) return res.status(401).json({ error: "auth required" });
           const body = req.body ?? {};
-          const conn: Record<string, string> = {};
+          // Start from what is already stored. Building the object from the
+          // request alone meant that saving "just the key" from the panel
+          // wiped driver and baseUrl, because the panel only sends apiKey —
+          // the connection then failed as if nothing had been configured.
+          let conn: Record<string, string> = {};
+          try {
+            const prev = ctx.db
+              .prepare<[string, string], { value: string }>(
+                "SELECT value FROM user_preferences WHERE user_id = ? AND key = ?",
+              )
+              .get(userId, PREF_KEY);
+            if (prev?.value) conn = JSON.parse(prev.value) as Record<string, string>;
+          } catch {
+            /* corrupt row: fall back to the request payload alone */
+          }
           if (body.driver) conn.driver = String(body.driver);
           if (body.baseUrl) conn.baseUrl = String(body.baseUrl);
           if (body.apiKey) conn.apiKey = String(body.apiKey);
