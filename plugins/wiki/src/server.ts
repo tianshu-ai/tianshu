@@ -1166,7 +1166,9 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
 
       for (let i = 0; i < dayMsgs.length; i++) {
         const m = dayMsgs[i]!;
-        const line = `[${timeOf(m.created_at)}] ${messageToText(m.role, m.content, m.turn_number)}`;
+        const text = messageToText(m.role, m.content, m.turn_number);
+        if (!text) continue;
+        const line = `[${timeOf(m.created_at)}] ${text}`;
         const addedLen = line.length + (transcriptLines.length > 0 ? 2 : 0);
         if (currentChars + addedLen > DAY_MAX_CHARS && chunkMsgs.length > 0) {
           break;
@@ -1216,7 +1218,7 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
           if (t.session_id) {
             const wmsgs = listSessionMessages(ctx.db, t.session_id);
             if (wmsgs.length > 0) {
-              const wt = wmsgs.map((m) => messageToText(m.role, m.content, m.turn_number)).join("\n");
+              const wt = wmsgs.map((m) => messageToText(m.role, m.content, m.turn_number)).filter(Boolean).join("\n");
               lines.push(`- worker transcript:\n${wt.slice(0, 6000)}`);
             }
           }
@@ -3579,9 +3581,12 @@ toolScope: "explicit",
           const t = new Intl.DateTimeFormat("en-CA", {
             timeZone: LOCAL_TZ, hour: "2-digit", minute: "2-digit", hour12: false,
           }).format(new Date(m.created_at));
-          const line = `[${day} ${t}] ${messageToText(m.role, m.content, m.turn_number)}`;
-          lines.push(line);
-          chars += line.length;
+          const text = messageToText(m.role, m.content, m.turn_number);
+          if (text) {
+            const line = `[${day} ${t}] ${text}`;
+            lines.push(line);
+            chars += line.length;
+          }
         }
         lastMs = m.created_at;
       }
