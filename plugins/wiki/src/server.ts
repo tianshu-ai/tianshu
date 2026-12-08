@@ -1131,137 +1131,165 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
       if (span.max === 0) {
         return { ok: true, text: "No conversation messages to record yet.", data: { done: true } };
       }
-      // Pull a chunk of messages after the cursor, then keep only the
-      // FIRST local-day present - that's "the next day" to record.
-      const batch = listMessagesAfter(ctx.db, userId, cursor, 2000);
-      if (batch.length === 0) {
-        return {
-          ok: true,
-          text: `All caught up - every message up to ${new Date(cursor).toISOString()} is recorded.`,
-          data: { done: true, cursorMs: cursor },
-        };
-      }
-      const firstDay = localDay(batch[0]!.created_at, LOCAL_TZ);
-      const dayMsgs = batch.filter((m) => localDay(m.created_at, LOCAL_TZ) === firstDay);
-      // If the 2000-row batch was ALL the same day and there may be
-      // more of that day beyond it, pull the rest of that day too so we
-      // have the full set of remaining messages for this day.
-      if (dayMsgs.length === batch.length && batch.length === 2000) {
-        let more = listMessagesAfter(ctx.db, userId, batch[batch.length - 1]!.created_at, 4000);
-        more = more.filter((m) => localDay(m.created_at, LOCAL_TZ) === firstDay);
-        dayMsgs.push(...more);
-      }
-      const fullDayEndMs = dayMsgs[dayMsgs.length - 1]!.created_at;
-
-      const timeOf = (ms: number) =>
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: LOCAL_TZ, hour: "2-digit", minute: "2-digit", hour12: false,
-        }).format(new Date(ms));
-
-      // Paginate day messages into chunks so each result stays comfortably within
-      // DAY_MAX_CHARS. High-volume days are yielded sequentially without dropping text.
-      const chunkMsgs: typeof dayMsgs = [];
-      const transcriptLines: string[] = [];
-      let currentChars = 0;
-
-      for (let i = 0; i < dayMsgs.length; i++) {
-        const m = dayMsgs[i]!;
-        const text = messageToText(m.role, m.content, m.turn_number);
-        if (!text) continue;
-        const line = `[${timeOf(m.created_at)}] ${text}`;
-        const addedLen = line.length + (transcriptLines.length > 0 ? 2 : 0);
-        if (currentChars + addedLen > DAY_MAX_CHARS && chunkMsgs.length > 0) {
-          break;
+      let cursorMs = cursor;
+      while (true) {
+        // Pull a chunk of messages after the cursor, then keep only the
+        // FIRST local-day present - that's "the next day" to record.
+        const batch = listMessagesAfter(ctx.db, userId, cursorMs, 2000);
+        if (batch.length === 0) {
+          return {
+            ok: true,
+            text: `All caught up - every message up to ${new Date(cursorMs).toISOString()} is recorded.`,
+            data: { done: true, cursorMs },
+          };
         }
-        chunkMsgs.push(m);
-        transcriptLines.push(line);
-        currentChars += addedLen;
-      }
+        const firstDay = localDay(batch[0]!.created_at, LOCAL_TZ);
+        const dayMsgs = batch.filter((m) => localDay(m.created_at, LOCAL_TZ) === firstDay);
+        // If the 2000-row batch was ALL the same day and there may be
+        // more of that day beyond it, pull the rest of that day too so we
+        // have the full set of remaining messages for this day.
+        if (dayMsgs.length === batch.length && batch.length === 2000) {
+          let more = listMessagesAfter(ctx.db, userId, batch[batch.length - 1]!.created_at, 4000);
+          more = more.filter((m) => localDay(m.created_at, LOCAL_TZ) === firstDay);
+          dayMsgs.push(...more);
+        }
+        const fullDayEndMs = dayMsgs[dayMsgs.length - 1]!.created_at;
 
-      const chunkStartMs = chunkMsgs[0]!.created_at;
-      const chunkEndMs = chunkMsgs[chunkMsgs.length - 1]!.created_at;
-      const remainingInDay = dayMsgs.length - chunkMsgs.length;
-      const isDayComplete = remainingInDay === 0;
-      const transcript = transcriptLines.join("\n\n");
+        const timeOf = (ms: number) =>
+          new Intl.DateTimeFormat("en-CA", {
+            timeZone: LOCAL_TZ, hour: "2-digit", minute: "2-digit", hour12: false,
+          }).format(new Date(ms));
 
-      // Record which chunk is in flight. wiki_day_done advances to THIS chunk's end,
-      // so the next iteration either continues this day or moves to the next day.
-      try {
-        const marker = path.join(wikiRoot(home), ".wiki", "current-day.json");
-        fs.mkdirSync(path.dirname(marker), { recursive: true });
-        fs.writeFileSync(
-          marker,
-          JSON.stringify({
-            day: firstDay,
-            startMs: chunkStartMs,
-            endMs: chunkEndMs,
-            fullDayEndMs,
-            isDayComplete,
-            remainingInDay,
-          }),
-          "utf8",
-        );
-      } catch { /* marker is advisory; day_done still validates */ }
-
-      // Tasks created within this chunk's time window.
-      const tasks = tasksInRange(ctx.db, userId, chunkStartMs, chunkEndMs);
-      let tasksSection = "";
-      if (tasks.length > 0) {
-        const blocks = tasks.map((t) => {
-          const files = parseResultFiles(t.result_files);
-          const lines = [
-            `### Task: ${t.title} [${t.status}]`,
-            t.description ? `- brief: ${t.description}` : "",
-            t.result_summary ? `- result: ${t.result_summary}` : "",
-            files.length ? `- files: ${files.join(", ")}` : "",
-          ].filter(Boolean);
-          if (t.session_id) {
-            const wmsgs = listSessionMessages(ctx.db, t.session_id);
-            if (wmsgs.length > 0) {
-              const wt = wmsgs.map((m) => messageToText(m.role, m.content, m.turn_number)).filter(Boolean).join("\n");
-              lines.push(`- worker transcript:\n${wt.slice(0, 6000)}`);
+        // Check if an earlier chunk for this day was already processed.
+        let isAppendChunk = false;
+        try {
+          const markerPath = path.join(wikiRoot(home), ".wiki", "current-day.json");
+          if (fs.existsSync(markerPath)) {
+            const marker = JSON.parse(fs.readFileSync(markerPath, "utf8")) as { day?: string; isDayComplete?: boolean };
+            if (marker.day === firstDay && marker.isDayComplete === false) {
+              isAppendChunk = true;
             }
           }
-          return lines.join("\n");
-        });
-        tasksSection = `\n## Tasks created on ${firstDay} (${tasks.length})\n${blocks.join("\n\n")}`;
+        } catch {}
+
+        // Paginate day messages into chunks so each result stays comfortably within
+        // DAY_MAX_CHARS. High-volume days are yielded sequentially without dropping text.
+        const chunkMsgs: typeof dayMsgs = [];
+        const transcriptLines: string[] = [];
+        let currentChars = 0;
+        let lastConsumedIdx = -1;
+
+        for (let i = 0; i < dayMsgs.length; i++) {
+          const m = dayMsgs[i]!;
+          const text = messageToText(m.role, m.content, m.turn_number);
+          if (!text) {
+            lastConsumedIdx = i;
+            continue;
+          }
+          const line = `[${timeOf(m.created_at)}] ${text}`;
+          const addedLen = line.length + (transcriptLines.length > 0 ? 2 : 0);
+          if (currentChars + addedLen > DAY_MAX_CHARS && chunkMsgs.length > 0) {
+            break;
+          }
+          chunkMsgs.push(m);
+          transcriptLines.push(line);
+          currentChars += addedLen;
+          lastConsumedIdx = i;
+        }
+
+        // If no renderable messages exist in the rest of this day (e.g. trailing aborted/empty turns),
+        // advance the cursor past fullDayEndMs and continue to the next day.
+        if (chunkMsgs.length === 0) {
+          setCursor(home, fullDayEndMs);
+          cursorMs = fullDayEndMs;
+          continue;
+        }
+
+        const chunkStartMs = chunkMsgs[0]!.created_at;
+        const isDayComplete = lastConsumedIdx === dayMsgs.length - 1;
+        const chunkEndMs = isDayComplete ? fullDayEndMs : chunkMsgs[chunkMsgs.length - 1]!.created_at;
+        const remainingInDay = isDayComplete ? 0 : dayMsgs.length - 1 - lastConsumedIdx;
+        const transcript = transcriptLines.join("\n\n");
+
+        // Record which chunk is in flight. wiki_day_done advances to THIS chunk's end,
+        // so the next iteration either continues this day or moves to the next day.
+        try {
+          const marker = path.join(wikiRoot(home), ".wiki", "current-day.json");
+          fs.mkdirSync(path.dirname(marker), { recursive: true });
+          fs.writeFileSync(
+            marker,
+            JSON.stringify({
+              day: firstDay,
+              startMs: chunkStartMs,
+              endMs: chunkEndMs,
+              fullDayEndMs,
+              isDayComplete,
+              remainingInDay,
+            }),
+            "utf8",
+          );
+        } catch { /* marker is advisory; day_done still validates */ }
+
+        // Tasks created within this chunk's time window.
+        const tasks = tasksInRange(ctx.db, userId, chunkStartMs, chunkEndMs);
+        let tasksSection = "";
+        if (tasks.length > 0) {
+          const blocks = tasks.map((t) => {
+            const files = parseResultFiles(t.result_files);
+            const lines = [
+              `### Task: ${t.title} [${t.status}]`,
+              t.description ? `- brief: ${t.description}` : "",
+              t.result_summary ? `- result: ${t.result_summary}` : "",
+              files.length ? `- files: ${files.join(", ")}` : "",
+            ].filter(Boolean);
+            if (t.session_id) {
+              const wmsgs = listSessionMessages(ctx.db, t.session_id);
+              if (wmsgs.length > 0) {
+                const wt = wmsgs.map((m) => messageToText(m.role, m.content, m.turn_number)).filter(Boolean).join("\n");
+                lines.push(`- worker transcript:\n${wt.slice(0, 6000)}`);
+              }
+            }
+            return lines.join("\n");
+          });
+          tasksSection = `\n## Tasks created on ${firstDay} (${tasks.length})\n${blocks.join("\n\n")}`;
+        }
+
+        // Rough progress: cursor position within the message time span.
+        const denom = span.max - span.min || 1;
+        const progress = Math.max(0, Math.min(1, (chunkEndMs - span.min) / denom));
+
+        const statusDesc = isDayComplete
+          ? (isAppendChunk
+              ? `Day ${firstDay} (${LOCAL_TZ}) - final chunk (${chunkMsgs.length} messages, day complete).`
+              : `Day ${firstDay} (${LOCAL_TZ}) - ${chunkMsgs.length} messages (day complete).`)
+          : `Day ${firstDay} (${LOCAL_TZ}) - chunk (${chunkMsgs.length} messages, ${remainingInDay} remaining for this day).`;
+
+        const instruction = isDayComplete
+          ? `Record this day: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay}${isAppendChunk ? " mode=append" : ""}) + any topic/entity/concept pages, [[wikilinked]]. Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`
+          : `Record this chunk: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay} mode=append) + any topic/entity/concept pages. Do NOT write weekly/monthly roll-ups yet (${remainingInDay} messages remain for ${firstDay}). Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`;
+
+        const parts = [
+          statusDesc,
+          `Timeline progress ~${Math.round(progress * 100)}%.`,
+          `\n## Transcript for ${firstDay} - each line prefixed with [HH:MM]\n${transcript || "(empty)"}`,
+          tasksSection,
+          `\n---\n${instruction}`,
+        ].filter(Boolean);
+
+        return {
+          ok: true,
+          text: parts.join("\n"),
+          data: {
+            done: false,
+            day: firstDay,
+            throughMs: chunkEndMs,
+            messageCount: chunkMsgs.length,
+            remainingInDay,
+            isDayComplete,
+            progress,
+          },
+        };
       }
-
-      // Rough progress: cursor position within the message time span.
-      const denom = span.max - span.min || 1;
-      const progress = Math.max(0, Math.min(1, (chunkEndMs - span.min) / denom));
-
-      const statusDesc = isDayComplete
-        ? (dayMsgs.length === chunkMsgs.length
-            ? `Day ${firstDay} (${LOCAL_TZ}) - ${chunkMsgs.length} messages (day complete).`
-            : `Day ${firstDay} (${LOCAL_TZ}) - final chunk (${chunkMsgs.length} messages, day complete).`)
-        : `Day ${firstDay} (${LOCAL_TZ}) - chunk (${chunkMsgs.length} messages, ${remainingInDay} remaining for this day).`;
-
-      const instruction = isDayComplete
-        ? `Record this day: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay}${remainingInDay !== dayMsgs.length - chunkMsgs.length ? " mode=append" : ""}) + any topic/entity/concept pages, [[wikilinked]]. Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`
-        : `Record this chunk: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay} mode=append) + any topic/entity/concept pages. Do NOT write weekly/monthly roll-ups yet (${remainingInDay} messages remain for ${firstDay}). Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`;
-
-      const parts = [
-        statusDesc,
-        `Timeline progress ~${Math.round(progress * 100)}%.`,
-        `\n## Transcript for ${firstDay} - each line prefixed with [HH:MM]\n${transcript || "(empty)"}`,
-        tasksSection,
-        `\n---\n${instruction}`,
-      ].filter(Boolean);
-
-      return {
-        ok: true,
-        text: parts.join("\n"),
-        data: {
-          done: false,
-          day: firstDay,
-          throughMs: chunkEndMs,
-          messageCount: chunkMsgs.length,
-          remainingInDay,
-          isDayComplete,
-          progress,
-        },
-      };
     },
   };
 }
