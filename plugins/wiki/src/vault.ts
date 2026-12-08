@@ -120,8 +120,11 @@ export function periodLabel(level: JournalLevel, period: string): string {
  * duplicated labels, redundant "Weekly · " prefixes, or stacked dates.
  */
 export function normalizeJournalTitle(level: JournalLevel, period: string, rawTitle?: string): string {
+  const levelPrefix = `${level[0]!.toUpperCase()}${level.slice(1)}`;
   const label = periodLabel(level, period);
-  if (!rawTitle) return label;
+  const baseTitle = `${levelPrefix} · ${label}`;
+
+  if (!rawTitle) return baseTitle;
 
   const parts = rawTitle
     .split(/\s+[·•]\s+/)
@@ -148,9 +151,9 @@ export function normalizeJournalTitle(level: JournalLevel, period: string, rawTi
   const meaningful = parts.filter((p) => !isRedundant(p));
 
   if (meaningful.length === 0) {
-    return label;
+    return baseTitle;
   }
-  return `${label} · ${meaningful.join(" · ")}`;
+  return `${baseTitle} · ${meaningful.join(" · ")}`;
 }
 
 const NAME_RE = /^[A-Za-z0-9._\u4e00-\u9fff-]+$/;
