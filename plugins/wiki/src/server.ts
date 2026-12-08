@@ -1154,6 +1154,20 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
       const dayStartMs = dayMsgs[0]!.created_at;
       const dayEndMs = dayMsgs[dayMsgs.length - 1]!.created_at;
 
+      // Record which day is in flight. wiki_day_done advances to THIS range,
+      // not to whatever the model passes: a batch spanning a month let it
+      // hand over the batch end and skip the weeks in between, which is how
+      // a 116-day timeline produced 53 daily entries and a cursor at the end.
+      try {
+        const marker = path.join(wikiRoot(home), ".wiki", "current-day.json");
+        fs.mkdirSync(path.dirname(marker), { recursive: true });
+        fs.writeFileSync(
+          marker,
+          JSON.stringify({ day: firstDay, startMs: dayStartMs, endMs: dayEndMs }),
+          "utf8",
+        );
+      } catch { /* marker is advisory; day_done still validates */ }
+
       const timeOf = (ms: number) =>
         new Intl.DateTimeFormat("en-CA", {
           timeZone: LOCAL_TZ, hour: "2-digit", minute: "2-digit", hour12: false,
@@ -1248,7 +1262,31 @@ function buildDayDoneTool(): AgentTool {
     },
     execute: (raw, tctx: AgentToolContext): ToolResult => {
       const p = raw as { throughMs?: number };
-      const ms = typeof p.throughMs === "number" ? p.throughMs : 0;
+      // The argument is advisory. The authoritative value is the day
+      // wiki_next_day handed out: advancing to anything else skips days
+      // silently, and a skipped day is never revisited because the cursor
+      // only moves forward.
+      let ms = typeof p.throughMs === "number" ? p.throughMs : 0;
+      let day: string | null = null;
+      try {
+        const markerPath = path.join(wikiRoot(tctx.userHomeDir), ".wiki", "current-day.json");
+        const marker = JSON.parse(fs.readFileSync(markerPath, "utf8")) as {
+          day?: string;
+          endMs?: number;
+        };
+        if (typeof marker.endMs === "number" && marker.endMs > 0) {
+          if (ms && Math.abs(ms - marker.endMs) > 1000) {
+            console.error(
+              `[wiki/day-done] throughMs=${new Date(ms).toISOString()} ignored; ` +
+                `advancing to the day boundary ${new Date(marker.endMs).toISOString()} (${marker.day})`,
+            );
+          }
+          ms = marker.endMs;
+          day = marker.day ?? null;
+        }
+      } catch {
+        /* no marker: fall back to the argument, validated below */
+      }
       if (!ms) return { ok: false, text: "throughMs is required (use the value from wiki_next_day)." };
       setCursor(tctx.userHomeDir, ms);
       // The schema pass shares this tool but advances its own cursor, so a
