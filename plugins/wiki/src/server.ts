@@ -127,7 +127,7 @@ import {
 // incrementally and distils each into pages across three dimensions.
 const RECORD_WIKI_STEPS = [
   "You are updating the user's LLM Wiki from their conversation timeline. Work one DAY at a time, chronologically:",
-  "1. Call wiki_next_day to fetch the next unrecorded day's raw transcript (timestamped messages, merged across all sessions) + that day's tasks + progress.",
+  "1. Call wiki_next_day to fetch the next unrecorded day's raw transcript (timestamped messages, merged across all sessions) + that day's tasks + progress. If a day has high message volume, wiki_next_day yields it in consecutive chunks to fit context limits without dropping any dialogue.",
   "2. Read it, then record the day in TWO PASSES — outline first, prose second.",
   "   PASS A — OUTLINE. Before writing anything, list the day as bullet points, one per thing that happened. Each bullet MUST end with the turn range it came from:",
   "       - <what happened> (turns 12-18)",
@@ -147,8 +147,8 @@ const RECORD_WIKI_STEPS = [
   "       - A tag does not need a page, and must not be chosen from the current ontology classes. Tags describe what the conversation is about; classes describe what kind of thing exists. Keeping them independent is what lets the ontology learn something it did not already know.",
   "   • DO NOT create thematic pages (wiki_write_page) in this pass. The vault holds summaries and tags only until the schema has been settled; entity pages are written afterwards, against a schema worth filing them under.",
   "   • TURN INDEX: each transcript line is prefixed with [turn N]. Every outline bullet carries its turn range, and every paragraph in the written entry keeps it: '(turns X-Y → recall_range(X, Y))'. A claim without a turn range cannot be checked, and a day whose bullets have no ranges is a day you did not actually read. This is the primary index into the session history.",
-  "3. Call wiki_day_done({ throughMs }) with the throughMs from wiki_next_day to advance the cursor past that day.",
-  "4. ROLL-UPS ARE MANDATORY, not optional. Immediately after wiki_day_done for a day, check whether that day CLOSES a period:",
+  "3. Call wiki_day_done({ throughMs }) with the throughMs from wiki_next_day to advance the cursor past that chunk or day.",
+  "4. ROLL-UPS ARE MANDATORY, not optional. Immediately after wiki_day_done for a day (ONLY when the whole day is complete, never between chunks of the same day), check whether that day CLOSES a period:",
   "     • the day is the Sunday of its ISO week → write weekly (YYYY-Www)",
   "     • the day is the last day of its month     → write monthly (YYYY-MM)",
   "     • the day is Dec 31                        → write yearly (YYYY)",
@@ -1120,7 +1120,7 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
     schema: {
       name: "wiki_next_day",
       description:
-        "Fetch the next unrecorded DAY of the user's conversation timeline (chronological, merged across all sessions), after the progress cursor. Returns that day's full raw transcript (timestamped messages) + the tasks created that day + progress. Distil it into wiki pages: a daily journal for that date (wiki_journal_write level=daily period=<that date>) plus any project/topic/concept pages (wiki_write_page), all [[wikilinked]]. Then call wiki_day_done to advance the cursor past that day. Returns done:true when the timeline is fully recorded.",
+        "Fetch the next unrecorded DAY (or chunk of a high-volume day) of the user's conversation timeline (chronological, merged across all sessions), after the progress cursor. Returns that chunk's raw transcript (timestamped messages) + tasks created in that time window + progress. Distil it into wiki pages: a daily journal for that date (wiki_journal_write level=daily period=<that date>, use mode=append when extending a day across chunks) plus any project/topic/concept pages (wiki_write_page), all [[wikilinked]]. Then call wiki_day_done to advance the cursor. Returns done:true when the timeline is fully recorded.",
       parameters: Type.Object({}),
     },
     execute: (_raw, tctx: AgentToolContext): ToolResult => {
@@ -1132,12 +1132,12 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
         return { ok: true, text: "No conversation messages to record yet.", data: { done: true } };
       }
       // Pull a chunk of messages after the cursor, then keep only the
-      // FIRST local-day present — that's "the next day" to record.
+      // FIRST local-day present - that's "the next day" to record.
       const batch = listMessagesAfter(ctx.db, userId, cursor, 2000);
       if (batch.length === 0) {
         return {
           ok: true,
-          text: `All caught up — every message up to ${new Date(cursor).toISOString()} is recorded.`,
+          text: `All caught up - every message up to ${new Date(cursor).toISOString()} is recorded.`,
           data: { done: true, cursorMs: cursor },
         };
       }
@@ -1145,44 +1145,64 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
       const dayMsgs = batch.filter((m) => localDay(m.created_at, LOCAL_TZ) === firstDay);
       // If the 2000-row batch was ALL the same day and there may be
       // more of that day beyond it, pull the rest of that day too so we
-      // never split a day across runs.
+      // have the full set of remaining messages for this day.
       if (dayMsgs.length === batch.length && batch.length === 2000) {
         let more = listMessagesAfter(ctx.db, userId, batch[batch.length - 1]!.created_at, 4000);
         more = more.filter((m) => localDay(m.created_at, LOCAL_TZ) === firstDay);
         dayMsgs.push(...more);
       }
-      const dayStartMs = dayMsgs[0]!.created_at;
-      const dayEndMs = dayMsgs[dayMsgs.length - 1]!.created_at;
-
-      // Record which day is in flight. wiki_day_done advances to THIS range,
-      // not to whatever the model passes: a batch spanning a month let it
-      // hand over the batch end and skip the weeks in between, which is how
-      // a 116-day timeline produced 53 daily entries and a cursor at the end.
-      try {
-        const marker = path.join(wikiRoot(home), ".wiki", "current-day.json");
-        fs.mkdirSync(path.dirname(marker), { recursive: true });
-        fs.writeFileSync(
-          marker,
-          JSON.stringify({ day: firstDay, startMs: dayStartMs, endMs: dayEndMs }),
-          "utf8",
-        );
-      } catch { /* marker is advisory; day_done still validates */ }
+      const fullDayEndMs = dayMsgs[dayMsgs.length - 1]!.created_at;
 
       const timeOf = (ms: number) =>
         new Intl.DateTimeFormat("en-CA", {
           timeZone: LOCAL_TZ, hour: "2-digit", minute: "2-digit", hour12: false,
         }).format(new Date(ms));
-      let transcript = dayMsgs
-        .map((m) => `[${timeOf(m.created_at)}] ${messageToText(m.role, m.content, m.turn_number)}`)
-        .join("\n\n");
-      let truncatedNote = "";
-      if (transcript.length > DAY_MAX_CHARS) {
-        transcript = transcript.slice(0, DAY_MAX_CHARS) + "\n\n…[day transcript truncated]";
-        truncatedNote = " (transcript truncated — very busy day)";
+
+      // Paginate day messages into chunks so each result stays comfortably within
+      // DAY_MAX_CHARS. High-volume days are yielded sequentially without dropping text.
+      const chunkMsgs: typeof dayMsgs = [];
+      const transcriptLines: string[] = [];
+      let currentChars = 0;
+
+      for (let i = 0; i < dayMsgs.length; i++) {
+        const m = dayMsgs[i]!;
+        const line = `[${timeOf(m.created_at)}] ${messageToText(m.role, m.content, m.turn_number)}`;
+        const addedLen = line.length + (transcriptLines.length > 0 ? 2 : 0);
+        if (currentChars + addedLen > DAY_MAX_CHARS && chunkMsgs.length > 0) {
+          break;
+        }
+        chunkMsgs.push(m);
+        transcriptLines.push(line);
+        currentChars += addedLen;
       }
 
-      // Tasks created within this day.
-      const tasks = tasksInRange(ctx.db, userId, dayStartMs, dayEndMs);
+      const chunkStartMs = chunkMsgs[0]!.created_at;
+      const chunkEndMs = chunkMsgs[chunkMsgs.length - 1]!.created_at;
+      const remainingInDay = dayMsgs.length - chunkMsgs.length;
+      const isDayComplete = remainingInDay === 0;
+      const transcript = transcriptLines.join("\n\n");
+
+      // Record which chunk is in flight. wiki_day_done advances to THIS chunk's end,
+      // so the next iteration either continues this day or moves to the next day.
+      try {
+        const marker = path.join(wikiRoot(home), ".wiki", "current-day.json");
+        fs.mkdirSync(path.dirname(marker), { recursive: true });
+        fs.writeFileSync(
+          marker,
+          JSON.stringify({
+            day: firstDay,
+            startMs: chunkStartMs,
+            endMs: chunkEndMs,
+            fullDayEndMs,
+            isDayComplete,
+            remainingInDay,
+          }),
+          "utf8",
+        );
+      } catch { /* marker is advisory; day_done still validates */ }
+
+      // Tasks created within this chunk's time window.
+      const tasks = tasksInRange(ctx.db, userId, chunkStartMs, chunkEndMs);
       let tasksSection = "";
       if (tasks.length > 0) {
         const blocks = tasks.map((t) => {
@@ -1207,20 +1227,38 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
 
       // Rough progress: cursor position within the message time span.
       const denom = span.max - span.min || 1;
-      const progress = Math.max(0, Math.min(1, (dayEndMs - span.min) / denom));
+      const progress = Math.max(0, Math.min(1, (chunkEndMs - span.min) / denom));
+
+      const statusDesc = isDayComplete
+        ? (dayMsgs.length === chunkMsgs.length
+            ? `Day ${firstDay} (${LOCAL_TZ}) - ${chunkMsgs.length} messages (day complete).`
+            : `Day ${firstDay} (${LOCAL_TZ}) - final chunk (${chunkMsgs.length} messages, day complete).`)
+        : `Day ${firstDay} (${LOCAL_TZ}) - chunk (${chunkMsgs.length} messages, ${remainingInDay} remaining for this day).`;
+
+      const instruction = isDayComplete
+        ? `Record this day: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay}${remainingInDay !== dayMsgs.length - chunkMsgs.length ? " mode=append" : ""}) + any topic/entity/concept pages, [[wikilinked]]. Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`
+        : `Record this chunk: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay} mode=append) + any topic/entity/concept pages. Do NOT write weekly/monthly roll-ups yet (${remainingInDay} messages remain for ${firstDay}). Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`;
 
       const parts = [
-        `Day ${firstDay} (${LOCAL_TZ}) — ${dayMsgs.length} messages${truncatedNote}`,
+        statusDesc,
         `Timeline progress ~${Math.round(progress * 100)}%.`,
-        `\n## Transcript for ${firstDay} — each line prefixed with [HH:MM]\n${transcript || "(empty)"}`,
+        `\n## Transcript for ${firstDay} - each line prefixed with [HH:MM]\n${transcript || "(empty)"}`,
         tasksSection,
-        `\n---\nRecord this day: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay}) + any topic/entity/concept pages, [[wikilinked]]. Then call wiki_day_done({ throughMs: ${dayEndMs} }).`,
+        `\n---\n${instruction}`,
       ].filter(Boolean);
 
       return {
         ok: true,
         text: parts.join("\n"),
-        data: { done: false, day: firstDay, throughMs: dayEndMs, messageCount: dayMsgs.length, progress },
+        data: {
+          done: false,
+          day: firstDay,
+          throughMs: chunkEndMs,
+          messageCount: chunkMsgs.length,
+          remainingInDay,
+          isDayComplete,
+          progress,
+        },
       };
     },
   };
@@ -1255,51 +1293,47 @@ function buildDayDoneTool(): AgentTool {
     schema: {
       name: "wiki_day_done",
       description:
-        "Advance the wiki progress cursor past a day you've finished recording. Pass throughMs from the wiki_next_day result. After this, wiki_next_day returns the following day.",
+        "Advance the wiki progress cursor past a day or chunk you've finished recording. Pass throughMs from the wiki_next_day result. After this, wiki_next_day returns the next chunk or day.",
       parameters: Type.Object({
-        throughMs: Type.Number({ description: "The throughMs value from wiki_next_day (last message time of the day just recorded)." }),
+        throughMs: Type.Number({ description: "The throughMs value from wiki_next_day." }),
       }),
     },
     execute: (raw, tctx: AgentToolContext): ToolResult => {
       const p = raw as { throughMs?: number };
-      // The argument is advisory. The authoritative value is the day
-      // wiki_next_day handed out: advancing to anything else skips days
-      // silently, and a skipped day is never revisited because the cursor
-      // only moves forward.
       let ms = typeof p.throughMs === "number" ? p.throughMs : 0;
       let day: string | null = null;
+      let isDayComplete = true;
       try {
         const markerPath = path.join(wikiRoot(tctx.userHomeDir), ".wiki", "current-day.json");
         const marker = JSON.parse(fs.readFileSync(markerPath, "utf8")) as {
           day?: string;
           endMs?: number;
+          isDayComplete?: boolean;
         };
         if (typeof marker.endMs === "number" && marker.endMs > 0) {
           if (ms && Math.abs(ms - marker.endMs) > 1000) {
             console.error(
               `[wiki/day-done] throughMs=${new Date(ms).toISOString()} ignored; ` +
-                `advancing to the day boundary ${new Date(marker.endMs).toISOString()} (${marker.day})`,
+                `advancing to the chunk boundary ${new Date(marker.endMs).toISOString()} (${marker.day})`,
             );
           }
           ms = marker.endMs;
           day = marker.day ?? null;
+          isDayComplete = marker.isDayComplete ?? true;
         }
       } catch {
         /* no marker: fall back to the argument, validated below */
       }
       if (!ms) return { ok: false, text: "throughMs is required (use the value from wiki_next_day)." };
       setCursor(tctx.userHomeDir, ms);
-      // The schema pass shares this tool but advances its own cursor, so a
-      // run that reads days is only provable if the ontology cursor moves.
-      // Record the call: without it, "read 114 days" and "read nothing"
-      // both end with the same three log lines.
       if (ontologyRunKeys.has(runKey(tctx.tenantId, tctx.userId) + ":ontology")) {
         pushOntologyLog(
           runKey(tctx.tenantId, tctx.userId) + ":ontology",
           `day_done: ${new Date(ms).toISOString()} (wiki cursor; ontology cursor unchanged)`,
         );
       }
-      return { ok: true, text: `Cursor advanced to ${new Date(ms).toISOString()}. Call wiki_next_day for the next day.` };
+      const note = isDayComplete ? "day complete" : "chunk recorded; more chunks follow for this day";
+      return { ok: true, text: `Cursor advanced to ${new Date(ms).toISOString()} (${note}). Call wiki_next_day for the next chunk or day.` };
     },
   };
 }
@@ -1437,6 +1471,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         body?: string;
         links?: string[];
         tags?: string[];
+        mode?: string;
       };
       const level = String(p.level ?? "") as JournalLevel;
       if (!JOURNAL_LEVELS.includes(level)) {
@@ -1484,6 +1519,40 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         ? [...new Set(p.tags.map((t) => (typeof t === "string" ? normalizeTag(t) : "")).filter(Boolean))]
         : undefined;
 
+      const mode = String(p.mode ?? "overwrite").trim().toLowerCase();
+      let finalBody = body;
+      let finalLinks = links;
+      let finalTags = tags;
+
+      if (mode === "append" && fs.existsSync(file)) {
+        try {
+          const existingRaw = fs.readFileSync(file, "utf8");
+          const fmEnd = existingRaw.startsWith("---") ? existingRaw.indexOf("\n---", 3) : -1;
+          let existingBody = existingRaw;
+          if (fmEnd >= 0) {
+            const fm = existingRaw.slice(0, fmEnd);
+            existingBody = existingRaw.slice(fmEnd + 4).replace(/^\n+/, "");
+            const tm = fm.match(/\ntags:\n((?:\s*-\s*.+\n?)+)/);
+            if (tm) {
+              const prevTags = tm[1]!.split("\n")
+                .map((l) => l.replace(/^\s*-\s*/, "").trim().replace(/^"|"$/g, ""))
+                .filter(Boolean);
+              finalTags = [...new Set([...(prevTags || []), ...(tags || [])])];
+            }
+            const lm = fm.match(/\nlinks:\n((?:\s*-\s*.+\n?)+)/);
+            if (lm) {
+              const prevLinks = lm[1]!.split("\n")
+                .map((l) => l.replace(/^\s*-\s*/, "").trim().replace(/^"|"$/g, ""))
+                .filter(Boolean);
+              finalLinks = [...new Set([...(prevLinks || []), ...(links || [])])];
+            }
+          }
+          finalBody = `${existingBody.trim()}\n\n---\n\n${body}`;
+        } catch (err) {
+          ctx.log.warn(`[wiki/journal] failed to read existing file for append: ${err}`);
+        }
+      }
+
       const content = renderPage(
         {
           pageType: "journal",
@@ -1493,10 +1562,10 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           title,
           updatedAt: new Date().toISOString(),
           status: "active",
-          links,
-          tags,
+          links: finalLinks,
+          tags: finalTags,
         },
-        `${body}\n`,
+        `${finalBody}\n`,
       );
       try {
         writePage(file, content);
