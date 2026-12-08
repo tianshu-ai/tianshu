@@ -55,6 +55,8 @@ import {
   isoWeek,
   isValidPeriod,
   isoWeekRange,
+  periodLabel,
+  normalizeJournalTitle,
   resetVault,
   deletePage,
   buildGraph,
@@ -128,17 +130,24 @@ import {
 const RECORD_WIKI_STEPS = [
   "You are updating the user's LLM Wiki from their conversation timeline. Work one DAY at a time, chronologically:",
   "1. Call wiki_next_day to fetch the next unrecorded day's raw transcript (timestamped messages, merged across all sessions) + that day's tasks + progress. If a day has high message volume, wiki_next_day yields it in consecutive chunks to fit context limits without dropping any dialogue.",
-  "2. Read it, then record the day in TWO PASSES — outline first, prose second.",
-  "   PASS A — OUTLINE. Before writing anything, list the day as bullet points, one per thing that happened. Each bullet MUST end with the turn range it came from:",
-  "       - <what happened> (turns 12-18)",
-  "       - <what happened> (turns 19-20)",
+  "2. Read it, then record the day in TWO PASSES - high-level outline first, synthesized prose second.",
+  "   GRANULARITY & CONVERGENCE PRINCIPLE - a daily journal is an executive engineering log, NOT a commit replay or transcript dump.",
+  "   • OUTLINE BUDGET: Aim for 5-10 overarching engineering threads per day (hard cap: 12 bullets even on busy days with 100+ turns).",
+  "   • THREAD TEST (AGGREGATION RULE): Group ALL attempts, debug loops, retries, minor config tweaks, and incremental commits of the same objective into ONE single thread. A 40-turn debugging session that ended in one PR is 1 bullet, not 10. Combine minor unrelated one-off questions into a single 'Miscellaneous' bullet.",
+  "   • NO CODE / NO LOGS: Never copy multi-line code blocks, raw stack traces, JSON dumps, or curl outputs into the journal. Describe what happened and what broke in clear natural language. Deep details and raw traces are always retrievable via the turn pointer.",
+  "   • VOLUME BUDGET: The entire daily entry should stay comfortably within 1,500-3,500 words (5KB-10KB). High signal-to-noise ratio is essential.",
+  "   PASS A - OUTLINE. List the day's 5-10 distinct threads as bullet points. Each bullet MUST end with its turn range:",
+  "       - <high-level outcome, initiative, or architectural change> (turns 12-45)",
+  "       - <high-level outcome, initiative, or architectural change> (turns 46-70)",
   "     Rules for the outline:",
-  "       · One bullet per distinct thread, not per message. A discussion spanning 40 turns is one bullet; four unrelated fixes are four.",
-  "       · Lead with OUTCOMES. If something was VERIFIED — an API returned 200, a migration ran clean, a token exchange failed with 401 — that is the bullet, and the attempts that led to it are context inside that bullet.",
-  "       · Do not merge unrelated work to make the list shorter, and do not split one thread to make it look busier.",
-  "       · If a bullet covers turns you did not understand, say so rather than guessing.",
-  "     PASS B — WRITE. Turn each bullet into prose, keeping its turn range in the text: '…(turns 12-18 → recall_range(12, 18))'. The outline is the skeleton; the prose may add detail but must not drop a bullet.",
-  "   • TIME (wiki_journal_write): write the daily entry — level=daily, period=<that YYYY-MM-DD> — from the outline. Record what was VERIFIED, not only what was attempted. Link to other journal entries with [[journal/...]] where a thread continues.",
+  "       · Lead with OUTCOMES and architectural decisions, not procedural steps.",
+  "       · Merge all intermediate trial-and-error steps of the same objective into that objective's bullet.",
+  "   PASS B - WRITE (S-O-D Model). Turn each outline bullet into a concise section (3-5 sentences, ~100-250 words each) using the Scope-Obstacle-Outcome pattern:",
+  "       1. Scope / Target: What was the goal or technical feature?",
+  "       2. Crux / Decision: What was the primary hurdle, root cause, or design choice? (Explain the why/what, no raw logs).",
+  "       3. Outcome / Artifact: What was verified, landed, or merged (PR #, commit, test green)?",
+  "     Always keep the turn pointer in prose: '…(turns 12-45 → recall_range(12, 45))'. Deep details are delegated to recall_range.",
+  "   • TIME (wiki_journal_write): write the daily entry - level=daily, period=<that YYYY-MM-DD> - from the outline. Record what was VERIFIED, not only what was attempted. Link to other journal entries with [[journal/...]] where a thread continues.",
   "   • TAGGING — this is the part the schema depends on. While writing the day, notice the subjects that RECUR: the same tool, system, project, person, problem, or idea showing up again and again. Give each one a tag.",
   "       - Lowercase kebab-case, in English: `a2a`, `bridge`, `context-compaction`.",
   "       - Reuse the EXACT label from earlier entries. If unsure how it was written before, search the wiki first (wiki_search) rather than inventing a variant — a synonym splits the count and the ontology pass reads the count.",
@@ -1265,8 +1274,8 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
           : `Day ${firstDay} (${LOCAL_TZ}) - chunk (${chunkMsgs.length} messages, ${remainingInDay} remaining for this day).`;
 
         const instruction = isDayComplete
-          ? `Record this day: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay}${isAppendChunk ? " mode=append" : ""}) + any topic/entity/concept pages, [[wikilinked]]. Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`
-          : `Record this chunk: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay} mode=append) + any topic/entity/concept pages. Do NOT write weekly/monthly roll-ups yet (${remainingInDay} messages remain for ${firstDay}). Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`;
+          ? `Record this day: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay}${isAppendChunk ? " mode=append" : ""}) + any topic/entity/concept pages, [[wikilinked]]. Follow the 5-10 bullets budget and S-O-D 3-sentence model (no raw logs, no code blocks). Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`
+          : `Record this chunk: write journal/daily/${firstDay} (wiki_journal_write level=daily period=${firstDay} mode=append) + any topic/entity/concept pages. Follow the 5-10 bullets budget and S-O-D 3-sentence model. Do NOT write weekly/monthly roll-ups yet (${remainingInDay} messages remain for ${firstDay}). Then call wiki_day_done({ throughMs: ${chunkEndMs} }).`;
 
         const parts = [
           statusDesc,
@@ -1377,13 +1386,7 @@ function buildDayDoneTool(): AgentTool {
 // the days they span — the time layer and the thematic layer cross-
 // reference each other.
 
-function periodLabel(level: JournalLevel, period: string): string {
-  if (level === "weekly") {
-    const r = isoWeekRange(period);
-    if (r) return `${period} (${r.start} ~ ${r.end})`;
-  }
-  return period;
-}
+
 
 /**
  * One-shot maintenance tool: bring existing journal titles in line with
@@ -1526,11 +1529,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
       // until you open it. When the agent supplies a description, keep
       // it — but behind the period, not instead of it.
       const ownTitle = String(p.title ?? "").trim();
-      const title = ownTitle
-        ? ownTitle.startsWith(label)
-          ? ownTitle
-          : `${label} · ${ownTitle}`
-        : `${level[0]!.toUpperCase()}${level.slice(1)} · ${label}`;
+      const title = normalizeJournalTitle(level, period, ownTitle);
       const links = Array.isArray(p.links) ? p.links.filter((l) => typeof l === "string") : undefined;
 
       // Tags are normalised here, not by the model: a label written as
