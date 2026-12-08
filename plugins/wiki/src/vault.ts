@@ -106,6 +106,53 @@ export function periodFor(level: JournalLevel, d: Date): string {
   }
 }
 
+/** Human-readable period label (weekly carries its ISO date span). */
+export function periodLabel(level: JournalLevel, period: string): string {
+  if (level === "weekly") {
+    const r = isoWeekRange(period);
+    if (r) return `${period} (${r.start} ~ ${r.end})`;
+  }
+  return period;
+}
+
+/**
+ * Normalise a journal page title so it leads cleanly with its period and avoids
+ * duplicated labels, redundant "Weekly · " prefixes, or stacked dates.
+ */
+export function normalizeJournalTitle(level: JournalLevel, period: string, rawTitle?: string): string {
+  const label = periodLabel(level, period);
+  if (!rawTitle) return label;
+
+  const parts = rawTitle
+    .split(/\s+[·•]\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const isRedundant = (s: string): boolean => {
+    const lower = s.toLowerCase().trim();
+    if (lower === level.toLowerCase()) return true;
+    if (["daily", "weekly", "monthly", "yearly", "日记", "周报", "月报", "年报"].includes(lower)) return true;
+    if (s === period || s === label) return true;
+
+    // Strip out period, label, date ranges, and level words
+    const stripped = s
+      .replace(new RegExp(period.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "")
+      .replace(/\(?\d{4}-\d{2}-\d{2}\s*~\s*\d{4}-\d{2}-\d{2}\)?/g, "")
+      .replace(/(?:daily|weekly|monthly|yearly|日记|周报|月报|年报)/gi, "")
+      .replace(/[\s()·•\-:\[\]]/g, "")
+      .trim();
+
+    return stripped.length === 0;
+  };
+
+  const meaningful = parts.filter((p) => !isRedundant(p));
+
+  if (meaningful.length === 0) {
+    return label;
+  }
+  return `${label} · ${meaningful.join(" · ")}`;
+}
+
 const NAME_RE = /^[A-Za-z0-9._\u4e00-\u9fff-]+$/;
 
 /** A slug safe as a single path segment (no slashes, no traversal). */

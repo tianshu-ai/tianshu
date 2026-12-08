@@ -18,6 +18,7 @@ import {
   SECTIONS,
   listPages,
   resolvePage,
+  normalizeJournalTitle,
   type JournalLevel,
 } from "./vault.js";
 
@@ -131,7 +132,6 @@ export function migrateJournalTitles(
       continue;
     }
 
-    const label = labelFor(level, page.slug);
     const title = currentTitle(content);
     if (!title) {
       result.skipped++;
@@ -143,12 +143,12 @@ export function migrateJournalTitles(
       });
       continue;
     }
-    if (title.startsWith(label)) {
+
+    const nextTitle = normalizeJournalTitle(level, page.slug, title);
+    if (nextTitle === title) {
       result.skipped++;
       continue;
     }
-
-    const nextTitle = `${label} · ${title}`;
     const rewritten = rewriteTitle(content, nextTitle);
     if (!rewritten) {
       result.skipped++;
