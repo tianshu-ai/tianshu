@@ -2980,7 +2980,24 @@ function buildRoutes(
       let summary = "";
       let status: string = "error";
       try {
-        const result = await runner.run({
+        // A full timeline takes hours and the run cap is two hours, so a
+        // single pass ends mid-history. Previously that meant waiting for the
+        // user to press the button again; now the loop continues by itself,
+        // bounded so a stuck day cannot hold the worker all night.
+        const MAX_ROUNDS = 6; // first pass + five continuations
+        let result: Awaited<ReturnType<typeof runner.run>> | null = null;
+        for (let round = 1; round <= MAX_ROUNDS; round++) {
+          if (ac.signal.aborted) break;
+          const span = messageTimeSpan(ctx.db, userId);
+          const already = readCursor(ctx.userHomeDir(userId)).cursorMs;
+          if (round > 1 && already >= span.max) break;
+          if (round > 1) {
+            ctx.log.info(
+              `[wiki/record] continuing round ${round}/${MAX_ROUNDS} from ${new Date(already).toISOString()}`,
+            );
+          }
+
+          result = await runner.run({
           userId,
           initialUserMessage: recordWikiPrompt(
             (ctx.tenantConfig as { outputLanguage?: string })?.outputLanguage,
@@ -2995,9 +3012,18 @@ toolScope: "explicit",
           parentSessionId,
           timeouts: { firstResponseMs: 0, idleMs: 0, maxRunMs: 120 * 60_000 },
           signal: ac.signal,
-        });
-        summary = result.summary;
-        status = result.status;
+          });
+
+          summary = result.summary;
+          status = result.status;
+          // done:true means the timeline is finished; anything else (timeout,
+          // stall) leaves days behind and is worth another round.
+          if (status === "done") break;
+        }
+        if (result) {
+          summary = result.summary;
+          status = result.status;
+        }
       } catch (err) {
         summary = err instanceof Error ? err.message : String(err);
         status = "error";
