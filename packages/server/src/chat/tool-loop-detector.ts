@@ -37,6 +37,25 @@ const DUP_HINT = 5, DUP_WARN = 8, DUP_STOP = 12;
 // the same tool (e.g. bridge_exec with sleep 1, sleep 2, sleep 3, repeat).
 const TOOL_FREQ_HINT = 30, TOOL_FREQ_WARN = 50, TOOL_FREQ_STOP = 100;
 
+/**
+ * Tools whose job is one call per item, called many times in a row by design.
+ *
+ * A wiki pass writes one journal entry per day: 116 days is 116 calls, and the
+ * frequency guard read that as a loop and ended the run at fifty — twice,
+ * leaving the second half of the timeline unrecorded. Repetition is the shape
+ * of this work, not evidence of a stuck agent.
+ *
+ * They are not exempt from the duplicate check, which is what would actually
+ * catch a loop: writing the same day with the same content twice still trips
+ * it.
+ */
+const PER_ITEM_TOOLS = new Set([
+  "wiki_journal_write",
+  "wiki_write_page",
+  "wiki_next_day",
+  "wiki_day_done",
+]);
+
 export class ToolLoopDetector {
   private calls: Array<{ name: string; fp: string }> = [];
   private _endReason: string | null = null;
@@ -194,6 +213,7 @@ export class ToolLoopDetector {
     // 2. Tool name frequency: same tool called too many times regardless
     //    of arguments or results. Catches loops where the model keeps
     //    hammering a tool with varied args (e.g. sleep 1, sleep 2, sleep 3, repeat).
+    if (PER_ITEM_TOOLS.has(name)) return { action: "ok" };
     const freq = (this.toolFreq.get(name) ?? 0) + 1;
     this.toolFreq.set(name, freq);
     if (freq >= TOOL_FREQ_STOP)
