@@ -32,5 +32,21 @@ export interface DataSourceDriver {
 export interface ConnectionConfig {
   type: "neo4j" | "mysql" | "rest";
   description?: string;
+  /** Per-connection override; the plugin-level default applies when absent. */
+  queryTimeoutMs?: number;
   [key: string]: unknown;
+}
+
+/**
+ * Driver-agnostic limits supplied by the plugin configuration rather than
+ * per connection.
+ *
+ * One value for the whole tenant: the operator sets it once in the plugin
+ * settings, and every connection inherits it unless a connection carries its
+ * own override. Splitting it per connection would mean editing five forms to
+ * change one number.
+ */
+export interface DriverLimits {
+  queryTimeoutMs: number;
+  lockWaitTimeoutSec: number;
 }
