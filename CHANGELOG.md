@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.157.1](https://github.com/tianshu-ai/tianshu/compare/v0.157.0...v0.157.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **datasource:** stop a slow MySQL query from holding a session forever ([#791](https://github.com/tianshu-ai/tianshu/issues/791)) ([4dd22b6](https://github.com/tianshu-ai/tianshu/commit/4dd22b6772b0e2805f356b8de04b69627384f231))
+
 ## [0.157.0](https://github.com/tianshu-ai/tianshu/compare/v0.156.1...v0.157.0) (2026-12-09)
 
 
