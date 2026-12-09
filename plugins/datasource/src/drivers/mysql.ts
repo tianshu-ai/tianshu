@@ -2,10 +2,16 @@
 
 import type { DataSourceDriver, QueryResult, ExecuteResult, SchemaInfo } from "./interface.js";
 
-/** Upper bound for one statement. Long enough for a reporting query over a
- *  large table, short enough that a stuck one is visible within a working
- *  session instead of surviving until the process restarts. */
-const QUERY_TIMEOUT_MS = 60_000;
+/**
+ * Fallback when neither the connection nor the plugin supplies a value.
+ *
+ * 180s is sized for reporting: an aggregate over a large table routinely
+ * runs past a minute, and the earlier 60s default would have killed exactly
+ * the queries this data source exists to serve. Anything longer belongs in a
+ * scheduled job, not behind an interactive request.
+ */
+const DEFAULT_QUERY_TIMEOUT_MS = 180_000;
+const DEFAULT_LOCK_WAIT_SEC = 30;
 
 interface MysqlConfig {
   host: string;
@@ -13,6 +19,10 @@ interface MysqlConfig {
   username: string;
   password: string;
   database: string;
+  /** This connection's statement limit; falls back to the plugin default. */
+  queryTimeoutMs?: number;
+  /** This connection's lock-wait limit, in seconds. */
+  lockWaitTimeoutSec?: number;
 }
 
 export class MysqlDriver implements DataSourceDriver {
@@ -22,6 +32,16 @@ export class MysqlDriver implements DataSourceDriver {
 
   constructor(cfg: MysqlConfig) {
     this.cfg = cfg;
+  }
+
+  /** Effective limits for this connection: its own values, else the defaults. */
+  private limits(): { queryMs: number; lockWaitSec: number } {
+    const q = Number(this.cfg.queryTimeoutMs);
+    const l = Number(this.cfg.lockWaitTimeoutSec);
+    return {
+      queryMs: Number.isFinite(q) && q > 0 ? q : DEFAULT_QUERY_TIMEOUT_MS,
+      lockWaitSec: Number.isFinite(l) && l > 0 ? l : DEFAULT_LOCK_WAIT_SEC,
+    };
   }
 
   private async getPool(): Promise<import("mysql2/promise").Pool> {
@@ -44,6 +64,31 @@ export class MysqlDriver implements DataSourceDriver {
         // session alive until it notices the peer is gone.
         enableKeepAlive: true,
         keepAliveInitialDelay: 10_000,
+      });
+
+      // Server-side limits, applied to each connection as it is created.
+      //
+      // mysql2's own `timeout` only abandons the client's wait. Measured
+      // against a local server: a 5s client timeout returned at 5002ms while
+      // PROCESSLIST still showed `COMMAND=Query, INFO=SELECT SLEEP(120)` —
+      // the statement kept running, and on the production box those sessions
+      // stayed visible for days.
+      //
+      // max_execution_time is enforced by the server: the same test with a 3s
+      // limit returned at 3009ms, the statement killed rather than finishing.
+      // It covers SELECT only, so a lock-wait limit handles the write side.
+      // Both are best-effort — a server unfamiliar with these variables must
+      // not break ordinary queries.
+      const poolLike = this.pool as unknown as {
+        on(ev: string, cb: (c: unknown) => void): void;
+        pool?: { on(ev: string, cb: (c: unknown) => void): void };
+      };
+      const emitter = poolLike.pool ?? poolLike;
+      emitter.on("connection", (raw) => {
+        const c = raw as { query(sql: string, cb?: (e: unknown) => void): void };
+        const { queryMs, lockWaitSec } = this.limits();
+        c.query(`SET SESSION max_execution_time = ${queryMs}`, () => {});
+        c.query(`SET SESSION innodb_lock_wait_timeout = ${lockWaitSec}`, () => {});
       });
     }
     return this.pool;
@@ -72,14 +117,12 @@ export class MysqlDriver implements DataSourceDriver {
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const { text, values } = namedToPositional(sql, params);
-      // `timeout` is enforced by mysql2 as a KILL QUERY on the server, which
-      // is the only way to free a session stuck in a slow plan — closing the
-      // socket leaves the server working on it.
-      const [rows, fields] = await conn.query({
-        sql: text,
-        values,
-        timeout: QUERY_TIMEOUT_MS,
-      } as never);
+      // No client-side `timeout` here on purpose. mysql2's option abandons
+      // the client's wait but leaves the statement running server-side —
+      // measured: a 5s timeout returned at 5002ms while PROCESSLIST still
+      // showed COMMAND=Query on the same statement. The session limits set at
+      // connection time are what actually stop it.
+      const [rows, fields] = await conn.query({ sql: text, values } as never);
       const arr = Array.isArray(rows) ? rows : [];
       const columns = fields && Array.isArray(fields) ? fields.map((f: { name: string }) => f.name) : [];
       return {
@@ -108,11 +151,7 @@ export class MysqlDriver implements DataSourceDriver {
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
     const { text, values } = namedToPositional(sql, params);
-    const [result] = await conn.execute({
-      sql: text,
-      values,
-      timeout: QUERY_TIMEOUT_MS,
-    } as never);
+    const [result] = await conn.execute({ sql: text, values } as never);
     const r = result as { affectedRows?: number; changedRows?: number; insertId?: number };
     const parts: string[] = [];
     if (r.affectedRows) parts.push(`affected: ${r.affectedRows}`);

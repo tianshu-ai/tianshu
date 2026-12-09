@@ -33,5 +33,7 @@
   "ds.description": "Description",
   "ds.failed": "Failed",
   "ds.noConnections": "No connections yet.",
-  "ds.testConnection": "Test connection"
+  "ds.testConnection": "Test connection",
+  "field.queryTimeoutMs": "Query timeout (ms)",
+  "field.lockWaitTimeoutSec": "Lock wait (s)"
 }
