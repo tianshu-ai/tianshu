@@ -2,6 +2,11 @@
 
 import type { DataSourceDriver, QueryResult, ExecuteResult, SchemaInfo } from "./interface.js";
 
+/** Upper bound for one statement. Long enough for a reporting query over a
+ *  large table, short enough that a stuck one is visible within a working
+ *  session instead of surviving until the process restarts. */
+const QUERY_TIMEOUT_MS = 60_000;
+
 interface MysqlConfig {
   host: string;
   port?: number;
@@ -31,6 +36,14 @@ export class MysqlDriver implements DataSourceDriver {
         waitForConnections: true,
         connectionLimit: 5,
         idleTimeout: 60000,
+        // A connection establishment that hangs is as bad as a query that
+        // hangs: it occupies one of five slots forever.
+        connectTimeout: 10_000,
+        // Ask the server to drop abandoned sockets rather than trusting the
+        // client to close them. A client killed mid-query leaves the server
+        // session alive until it notices the peer is gone.
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 10_000,
       });
     }
     return this.pool;
@@ -51,34 +64,55 @@ export class MysqlDriver implements DataSourceDriver {
   async query(sql: string, params?: Record<string, unknown>, _headers?: Record<string, string>, signal?: AbortSignal): Promise<QueryResult> {
     const pool = await this.getPool();
     const conn = await pool.getConnection();
-    // Destroy connection on abort to cancel the in-flight query.
-    const onAbort = () => { conn.destroy(); };
+    // A connection whose query timed out or was aborted is not reusable:
+    // the server may still be running it. Destroy rather than return it to
+    // the pool, or the next caller inherits a session mid-query.
+    let poisoned = false;
+    const onAbort = () => { poisoned = true; conn.destroy(); };
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-    // Convert named params to positional if needed
-    const { text, values } = namedToPositional(sql, params);
-    const [rows, fields] = await conn.query({ sql: text, values } as never);
-    const arr = Array.isArray(rows) ? rows : [];
-    const columns = fields && Array.isArray(fields) ? fields.map((f: { name: string }) => f.name) : [];
-    return {
-      columns,
-      rows: arr as Record<string, unknown>[],
-      rowCount: arr.length,
-    };
+      const { text, values } = namedToPositional(sql, params);
+      // `timeout` is enforced by mysql2 as a KILL QUERY on the server, which
+      // is the only way to free a session stuck in a slow plan — closing the
+      // socket leaves the server working on it.
+      const [rows, fields] = await conn.query({
+        sql: text,
+        values,
+        timeout: QUERY_TIMEOUT_MS,
+      } as never);
+      const arr = Array.isArray(rows) ? rows : [];
+      const columns = fields && Array.isArray(fields) ? fields.map((f: { name: string }) => f.name) : [];
+      return {
+        columns,
+        rows: arr as Record<string, unknown>[],
+        rowCount: arr.length,
+      };
+    } catch (err) {
+      poisoned = true;
+      throw err;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      conn.release();
+      if (poisoned) {
+        try { conn.destroy(); } catch { /* already gone */ }
+      } else {
+        conn.release();
+      }
     }
   }
 
   async execute(sql: string, params?: Record<string, unknown>, _headers?: Record<string, string>, signal?: AbortSignal): Promise<ExecuteResult> {
     const pool = await this.getPool();
     const conn = await pool.getConnection();
-    const onAbort = () => { conn.destroy(); };
+    let poisoned = false;
+    const onAbort = () => { poisoned = true; conn.destroy(); };
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
     const { text, values } = namedToPositional(sql, params);
-    const [result] = await conn.execute({ sql: text, values } as never);
+    const [result] = await conn.execute({
+      sql: text,
+      values,
+      timeout: QUERY_TIMEOUT_MS,
+    } as never);
     const r = result as { affectedRows?: number; changedRows?: number; insertId?: number };
     const parts: string[] = [];
     if (r.affectedRows) parts.push(`affected: ${r.affectedRows}`);
@@ -88,9 +122,16 @@ export class MysqlDriver implements DataSourceDriver {
       affectedRows: r.affectedRows ?? 0,
       details: parts.join(", ") || "OK",
     };
+    } catch (err) {
+      poisoned = true;
+      throw err;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      conn.release();
+      if (poisoned) {
+        try { conn.destroy(); } catch { /* already gone */ }
+      } else {
+        conn.release();
+      }
     }
   }
 
