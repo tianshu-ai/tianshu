@@ -78,6 +78,7 @@ export function listMessagesAfter(
         WHERE s.user_id = ?
           AND (s.worker_role IS NULL OR s.worker_role <> ?)
           AND (m.entry_type IS NULL OR m.entry_type = 'message')
+          AND m.role IN ('user', 'assistant')
           AND m.created_at > ?
         ORDER BY m.created_at ASC
         LIMIT ?`,
@@ -215,6 +216,7 @@ export function listSessionMessages(db: TenantDbHandle, sessionId: string): Mess
       `SELECT id, role, content, created_at, turn_number
          FROM messages
         WHERE session_id = ?
+          AND role IN ('user', 'assistant')
         ORDER BY created_at ASC`,
     )
     .all(sessionId);
@@ -239,6 +241,7 @@ export function listSessionTasks(db: TenantDbHandle, parentSessionId: string): T
  *  tool output. Best-effort — unknown shapes fall back to the raw
  *  string, truncated. */
 export function messageToText(role: string, contentJson: string, turnNumber?: number | null): string {
+  if (role === "tool") return "";
   const turnTag = typeof turnNumber === "number" && turnNumber > 0
     ? `[turn ${turnNumber}] `
     : "";
@@ -280,7 +283,8 @@ export function messageToText(role: string, contentJson: string, turnNumber?: nu
     }
   }
   const text = parts.join("\n").trim();
-  return `${turnTag}${role}: ${truncate(text || "(no text)", 4000)}`;
+  if (!text) return "";
+  return `${turnTag}${role}: ${truncate(text, 4000)}`;
 }
 
 function truncate(s: string, n: number): string {
