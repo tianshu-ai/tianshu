@@ -275,6 +275,10 @@ const plugin: PluginServerModule = {
               { key: "username", label: "Username", placeholder: "root", required: true },
               { key: "password", label: "Password", secret: true, required: true },
               { key: "database", label: "Database", required: true },
+              // Enforced server-side per connection: `SET SESSION
+              // max_execution_time`. Blank means the plugin default (180s).
+              { key: "queryTimeoutMs", label: "field.queryTimeoutMs", placeholder: "180000" },
+              { key: "lockWaitTimeoutSec", label: "field.lockWaitTimeoutSec", placeholder: "30" },
             ]},
             { id: "rest", name: "REST API", fields: [
               { key: "baseUrl", label: "Base URL", placeholder: "https://api.example.com", required: true },

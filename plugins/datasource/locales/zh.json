@@ -33,5 +33,7 @@
   "ds.description": "说明",
   "ds.failed": "连接失败",
   "ds.noConnections": "还没有配置连接。",
-  "ds.testConnection": "测试连接"
+  "ds.testConnection": "测试连接",
+  "field.queryTimeoutMs": "查询超时（毫秒）",
+  "field.lockWaitTimeoutSec": "锁等待（秒）"
 }
