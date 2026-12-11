@@ -20,7 +20,7 @@ import type { WireAttachment } from "../types/chat";
 // chevron. Expanded body shows the tool's result text inside a
 // monospace pre block.
 
-import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { useUiPrimitives, useDateLocale } from "@tianshu-ai/plugin-sdk/client";
 import { useThemeStore } from "../stores/theme-store";
@@ -61,7 +61,8 @@ import {
 import { useVoiceStore } from "../stores/voice-store";
 import { spokenTextFor } from "../hooks/useAutoSpeakReplies";
 import { ClickableImage } from "./ui/ImageLightbox";
-import { rewriteWorkspaceUri } from "../lib/workspace-uri";
+import { rewriteWorkspaceUri, rewriteWorkspaceUriScoped, useWorkspaceScope } from "../lib/workspace-uri";
+import { rewriteMarkdownFileLinks } from "../lib/markdown-components";
 import type {
   MergedAssistantBlock,
   MergedMessage,
@@ -143,8 +144,38 @@ function A2aMessageCard({
 
 function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSessionId?: string | null }) {
   const isUser = m.role === "user";
+  const readOnly = useContext(MessageReadOnlyContext);
+  const attachmentScope = useWorkspaceScope();
+  /**
+   * URL for an attachment path.
+   *
+   * An attachment path is a bare workspace path ("/uploads/x.png"), not a
+   * workspace:// URI — passing it to the URI rewrite returned it unchanged
+   * and broke every attachment, including for the user who uploaded it.
+   * The normal case keeps the route the files plugin understands; only the
+   * admin viewer redirects it at the author's home.
+   */
+  const attachmentUrl = (p: string, scope?: { tenantId?: string; userId?: string }): string => {
+    if (p.startsWith("/api/") || p.startsWith("http") || p.startsWith("data:")) return p;
+    if (scope?.userId) {
+      const tenant = scope.tenantId ? `&tenantId=${encodeURIComponent(scope.tenantId)}` : "";
+      return `/api/admin/usage/file?userId=${encodeURIComponent(scope.userId)}&path=${encodeURIComponent(p)}${tenant}`;
+    }
+    return `/api/p/files/raw?path=${encodeURIComponent(p)}`;
+  };
+
   const t = useT();
-  const { MarkdownBlock } = useUiPrimitives();
+  const { MarkdownBlock: RawMarkdownBlock } = useUiPrimitives();
+  // Historical rows sometimes paste a finished /api/p/files/raw?path=… URL into
+  // their own text; urlTransform cannot recognise that as a workspace path, so
+  // the whole body is rewritten first. Harmless when there is nothing to change.
+  const MarkdownBlock = useMemo(
+    () =>
+      function ScopedMarkdown({ children, noProse }: { children: string; noProse?: boolean }) {
+        return <RawMarkdownBlock noProse={noProse}>{rewriteMarkdownFileLinks(children)}</RawMarkdownBlock>;
+      },
+    [RawMarkdownBlock],
+  );
   const isDark = useThemeStore((s) => s.resolved === "dark");  // classical resolves as light-family
   const proseInvert = isDark ? " prose-invert" : "";
 
@@ -257,7 +288,7 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
 
   return (
     <div className={isEvent ? "flex justify-end" : isUser ? "flex justify-end" : "flex justify-start"}>
-      <div className={`flex max-w-[85%] min-w-0 flex-col ${isEvent ? "items-end" : isUser ? "items-end" : "items-start"}`}>
+      <div className={`flex min-w-0 flex-col ${isEvent ? "items-end" : isUser ? "items-end" : "items-start"}`}>
         {!isEvent && (
           <div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-wider text-fg-faint">
             {isUser ? <User size={11} /> : <img src="/classical/tianshu-avatar.png" alt="" className="h-5 w-5 rounded-full object-cover" />}
@@ -363,7 +394,7 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
                   {(hasImages || hasFiles) && (
                     <div className="mb-3 flex flex-wrap justify-end gap-1.5">
                       {imageAtts.map((a) => {
-                        const url = a.path.startsWith("/api/") ? a.path : `/api/p/files/raw?path=${encodeURIComponent(a.path)}`;
+                        const url = attachmentUrl(a.path, attachmentScope);
                         return (
                           <a key={a.path} href={url} target="_blank" rel="noreferrer"
                             className="block overflow-hidden rounded-lg border border-border-subtle hover:bg-bg-hover transition-colors"
@@ -373,7 +404,7 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
                         );
                       })}
                       {fileAtts.map((a) => {
-                        const url = a.path.startsWith("/api/") ? a.path : `/api/p/files/raw?path=${encodeURIComponent(a.path)}`;
+                        const url = attachmentUrl(a.path, attachmentScope);
                         const fileName = a.name ?? a.path.split("/").pop() ?? "file";
                         const ext = fileName.includes(".") ? fileName.split(".").pop()?.toLowerCase() ?? "" : "";
                         const styles = (fileIconStyles as Record<string, Record<string, unknown>>)[ext] ?? {};
@@ -443,7 +474,7 @@ function MessageBubbleImpl({ m, activeSessionId }: { m: MergedMessage; activeSes
                           <MarkdownBlock noProse>{displayText}</MarkdownBlock>
                         </div>
                       )}
-                      {isUser && m.id && (!activeSessionId || m.sessionId === activeSessionId) && (
+                      {isUser && !readOnly && m.id && (!activeSessionId || m.sessionId === activeSessionId) && (
                         <EditResendButton messageId={m.id} originalText={m.text} />
                       )}
                     </div>
@@ -597,6 +628,16 @@ function CopyMessageButton({ text }: { text: string }) {
     </button>
   );
 }
+
+/**
+ * True while a transcript is being viewed rather than participated in.
+ *
+ * The admin session viewer renders the same bubbles as the chat, and the
+ * chat's bubbles carry affordances — edit-and-resend, speak, retry — that
+ * assume the reader is a participant. One flag turns those off in one place,
+ * instead of threading a prop through every leaf that renders a button.
+ */
+export const MessageReadOnlyContext = createContext(false);
 
 const MessageBubble = memo(MessageBubbleImpl);
 export default MessageBubble;
@@ -884,12 +925,12 @@ function ToolCallRow({ call, inCard = false }: { call: MergedToolCall; inCard?: 
         const resultText = call.result.text;
         const voiceFileMatch = resultText.match(/voiceFile["']?\s*[:=]\s*["']?(workspace:\/\/\/[^"'\s,}]+)/);
         if (voiceFileMatch) {
-          audioUrl = rewriteWorkspaceUri(voiceFileMatch[1]);
+          audioUrl = rewriteWorkspaceUriScoped(voiceFileMatch[1]);
         }
       } catch { /* ignore */ }
       // Also check structured result
       if (!audioUrl && typeof (call.result as unknown as Record<string, unknown>).voiceFile === "string") {
-        audioUrl = rewriteWorkspaceUri((call.result as unknown as Record<string, unknown>).voiceFile as string);
+        audioUrl = rewriteWorkspaceUriScoped((call.result as unknown as Record<string, unknown>).voiceFile as string);
       }
     }
     // Extract file info from tool result
@@ -911,7 +952,7 @@ function ToolCallRow({ call, inCard = false }: { call: MergedToolCall; inCard?: 
         }
       } catch { /* ignore */ }
     }
-    const fileUrl = sentFiles[0] ? (sentFiles[0].path.startsWith("workspace://") ? rewriteWorkspaceUri(sentFiles[0].path) : rewriteWorkspaceUri(`workspace:///${sentFiles[0].path}`)) : undefined;
+    const fileUrl = sentFiles[0] ? (sentFiles[0].path.startsWith("workspace://") ? rewriteWorkspaceUriScoped(sentFiles[0].path) : rewriteWorkspaceUriScoped(`workspace:///${sentFiles[0].path}`)) : undefined;
     const fileName = sentFiles[0]?.name;
     return (
       <SendMessageCard
@@ -1909,7 +1950,7 @@ function RecallView({ text }: { text: string }) {
 
         return (
           <div key={i} className={isUser ? "flex justify-end" : "flex justify-start"}>
-            <div className={`flex max-w-[85%] min-w-0 flex-col ${isUser ? "items-end" : "items-start"}`}>
+            <div className={`flex min-w-0 flex-col ${isUser ? "items-end" : "items-start"}`}>
               {/* Turn label — same visual language as main chat */}
               <div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-wider text-fg-faint">
                 {isUser
@@ -3220,7 +3261,7 @@ function WeChatMessageCard({ name, text }: { name: string; text: string }) {
       {images.map((img, i) => (
         <ClickableImage
           key={i}
-          src={rewriteWorkspaceUri(img.url)}
+          src={rewriteWorkspaceUriScoped(img.url)}
           alt={img.alt || "图片"}
           imgClassName="max-h-64 max-w-xs rounded-xl border border-border-subtle shadow-sm"
         />

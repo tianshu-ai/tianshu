@@ -845,10 +845,45 @@ export function searchMessages(
   ctx: TenantContext,
   userId: string,
   query: string,
-  opts: { limit?: number } = {},
+  opts: { limit?: number; sessionId?: string } = {},
 ): SearchHit[] {
   const limit = Math.min(opts.limit ?? 30, 100);
   const like = `%${query}%`;
+
+  // Scoped to one session chain: the admin viewer reads a single user's
+  // conversation, and "search this conversation" must mean that conversation
+  // and its compacted ancestors — not every session the tenant holds.
+  if (opts.sessionId) {
+    const chain: string[] = [];
+    let cur: string | undefined = opts.sessionId;
+    for (let guard = 0; cur && guard < 100; guard++) {
+      chain.push(cur);
+      const row: { parent_id: string | null } | undefined = ctx.db
+        .prepare<[string], { parent_id: string | null }>(
+          "SELECT parent_id FROM sessions WHERE id = ?",
+        )
+        .get(cur);
+      cur = row?.parent_id ?? undefined;
+    }
+    const placeholders = chain.map(() => "?").join(",");
+    const rows = ctx.db
+      .prepare<
+        unknown[],
+        { id: string; session_id: string; role: string; content: string; created_at: number }
+      >(
+        `SELECT m.id, m.session_id, m.role, m.content, m.created_at
+           FROM messages m
+          WHERE m.session_id IN (${placeholders})
+            AND (m.entry_type IS NULL OR m.entry_type = 'message')
+            AND m.role IN ('user','assistant')
+            AND m.content LIKE ?
+          ORDER BY m.created_at DESC
+          LIMIT ?`,
+      )
+      .all(...chain, like, limit);
+    return rows.map((r) => toHit(r, query));
+  }
+
   const rows = ctx.db
     .prepare<
       [string, string, number],
@@ -874,7 +909,14 @@ export function searchMessages(
     )
     .all(userId, like, limit);
 
-  return rows.map((r) => {
+  return rows.map((r) => toHit(r, query));
+}
+
+/** Shared by both search paths: plain-text window around the match. */
+function toHit(
+  r: { id: string; session_id: string; role: string; content: string; created_at: number },
+  query: string,
+): SearchHit {
     // Extract a plain-text snippet from the content for display.
     let plain = r.content;
     if (plain.startsWith("{")) {
@@ -911,7 +953,6 @@ export function searchMessages(
       createdAt: r.created_at,
       snippet,
     };
-  });
 }
 
 /**

@@ -1,4 +1,5 @@
 import { fileIconLabelFix } from "../lib/file-icon-utils";
+import { currentWorkspaceScope, useWorkspaceScope } from "../lib/workspace-uri";
 // Renders attachment chips/thumbnails on a user message.
 //
 // Renders nothing itself \u2014 it dispatches each attachment to the
@@ -43,9 +44,19 @@ function formatSize(bytes: number | undefined): string {
  * Centralising the URL here means:
  *  1. Renderer plugins (which receive `rawUrl` via props) don't\n *     hard-code `/api/p/files/raw`.\n *  2. We can swap to a CDN cache or signed URL later in one place.
  */
-function hostRawUrl(p: string): string {
+function hostRawUrl(p: string, scope?: { tenantId?: string; userId?: string }): string {
   // Synthetic paths from the message-image API are already full URLs.
   if (p.startsWith("/api/")) return p;
+  // Honour the active workspace scope: an admin reading another user's
+  // conversation must resolve attachments against that user's home. Without
+  // this the image URL points at the reader's own directory and 404s — the
+  // failure was a broken image, not an error.
+  if (scope?.userId) {
+    const extra = scope.tenantId ? `&tenantId=${encodeURIComponent(scope.tenantId)}` : "";
+    // `p` is a bare workspace path ("/uploads/x.png"), so it goes through
+    // verbatim — the admin route resolves it against the target user's home.
+    return `/api/admin/usage/file?userId=${encodeURIComponent(scope.userId)}&path=${encodeURIComponent(p)}${extra}`;
+  }
   return `/api/p/files/raw?path=${encodeURIComponent(p)}`;
 }
 
@@ -62,6 +73,10 @@ export default function MessageAttachments({
 }) {
   const me = useChatStore((s) => s.me);
   const plugins = usePluginStore((s) => s.plugins);
+  // Read during render, not from a module cell set in an effect: the effect
+  // runs after these children have already painted, so the first pass would
+  // resolve paths against the reader's own home and the files 404'd.
+  const scope = useWorkspaceScope();
   if (!attachments || attachments.length === 0) return null;
 
   const renderers = plugins ? collectRenderers(plugins) : [];
@@ -85,7 +100,7 @@ export default function MessageAttachments({
               },
               attachment: asDescriptor(a),
               align,
-              rawUrl: hostRawUrl,
+              rawUrl: (p: string) => hostRawUrl(p, scope),
             };
             return <Comp key={a.path} {...props} />;
           }
@@ -95,7 +110,7 @@ export default function MessageAttachments({
         const fileName = a.name ?? a.path.split("/").pop() ?? "file";
         const ext = fileName.includes(".") ? fileName.split(".").pop()?.toLowerCase() ?? "" : "";
         const styles = (fileIconStyles as Record<string, Record<string, unknown>>)[ext] ?? {};
-        const rawUrl = hostRawUrl(a.path);
+        const rawUrl = hostRawUrl(a.path, scope);
         return (
           <a
             key={a.path}

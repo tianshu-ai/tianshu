@@ -108,7 +108,7 @@ export type ClientMsg =
   | { type: "queue_edit"; queueId: string; content: string }
   /** Reorder the queue — send the full ordered list of ids. */
   | { type: "queue_reorder"; order: string[] }
-  | { type: "search"; query: string; limit?: number }
+  | { type: "search"; query: string; limit?: number; sessionId?: string }
   | { type: "history_around"; messageId: string; context?: number }
   | { type: "history_more_after"; after: string; limit?: number }
   /** Request the compact session chain for the recompact picker. */

@@ -48,6 +48,7 @@ import {
   writeGlobalConfig,
   buildResolverChain,
   assertAuthArmable,
+  getUserHomeDir,
 } from "./core/index.js";
 import {
   mountPublicAuthRoutes,
@@ -1010,6 +1011,7 @@ mountUsageRoutes(app, {
   getTenantDb: (tid) => {
     try { return globalOps.open(tid).db; } catch { return null; }
   },
+  userHomeDir: (tid, uid) => getUserHomeDir(tid, uid),
 });
 
 mountExperienceRoutes(app, { pluginRegistry });

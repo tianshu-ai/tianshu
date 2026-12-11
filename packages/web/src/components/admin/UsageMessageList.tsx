@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Clock, User, Cpu, MessageSquare, ChevronRight } from "lucide-react";
 import { useT } from "../../hooks/useT";
 import { useDateLocale } from "@tianshu-ai/plugin-sdk/client";
+import ChatTranscript from "../ChatTranscript";
 
 interface MessageRow {
   messageId: string; sessionId: string; userId: string;
@@ -44,6 +45,7 @@ export default function UsageMessageList({ day, onBack }: { day: string; onBack:
   const dateLoc = useDateLocale();
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [detail, setDetail] = useState<MessageDetail | null>(null);
+  const [viewing, setViewing] = useState<{ sessionId: string; userId: string } | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -63,6 +65,35 @@ export default function UsageMessageList({ day, onBack }: { day: string; onBack:
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  if (viewing) {
+    return (
+      <div className="flex h-[calc(100vh-220px)] flex-col">
+        <div className="mb-3 flex items-center gap-3">
+          <button
+            onClick={() => setViewing(null)}
+            className="flex items-center gap-1 text-xs text-link hover:underline"
+          >
+            <ArrowLeft size={12} /> {t("usage.backToMessages")}
+          </button>
+          <span className="text-sm font-semibold text-fg-default">{t("usage.sessionTitle")}</span>
+          <span className="font-mono text-xs text-fg-faint truncate">{viewing.userId}</span>
+          <span className="ml-auto rounded bg-amber-950/40 px-2 py-0.5 text-[11px] text-amber-300">
+            {t("usage.readOnly")}
+          </span>
+        </div>
+        {/* The chat's own renderer: same bubbles, same markdown, same tool
+            chips. Admin scope resolves workspace paths against the author. */}
+        <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border-subtle">
+          <ChatTranscript
+            sessionId={viewing.sessionId}
+            source="admin"
+            workspaceUser={viewing.userId}
+          />
+        </div>
+      </div>
+    );
+  }
 
   if (detail) {
     return (
@@ -161,6 +192,16 @@ export default function UsageMessageList({ day, onBack }: { day: string; onBack:
                   {m.cacheRead > 0 && <span>Cache: {fmt(m.cacheRead)}</span>}
                 </div>
               </div>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setViewing({ sessionId: m.sessionId, userId: m.userId });
+                }}
+                className="shrink-0 rounded border border-border-default px-2 py-1 text-[11px] text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+                title={t("usage.viewSession")}
+              >
+                {t("usage.viewSession")}
+              </button>
               <ChevronRight size={14} className="text-fg-fainter shrink-0" />
             </button>
           ))}
