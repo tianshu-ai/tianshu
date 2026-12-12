@@ -136,6 +136,8 @@ export type ServerEvent =
   | {
       type: "search_result";
       query: string;
+      /** Echoed back so a scoped search ignores results for another session. */
+      sessionId?: string;
       hits: Array<{
         id: string;
         sessionId: string;

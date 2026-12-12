@@ -5,8 +5,11 @@
  * GET /api/admin/usage?tenantId=demo&days=30
  */
 
+import path from "node:path";
+import fs from "node:fs";
 import { type Express, type Request, type Response } from "express";
 import { requireSuperAdmin } from "./routes-auth.js";
+import { toWire } from "../chat/ws-protocol.js";
 
 import { createLogger } from "../setup/logger.js";
 
@@ -27,6 +30,8 @@ export function mountUsageRoutes(
   deps: {
     listTenants: () => string[];
     getTenantDb: (tenantId: string) => import("better-sqlite3").Database | null;
+    /** Absolute home directory of a user inside a tenant. */
+    userHomeDir: (tenantId: string, userId: string) => string;
   },
 ): void {
   // Per-user usage breakdown for a tenant
@@ -339,5 +344,207 @@ export function mountUsageRoutes(
       log.error(`message detail failed:`, e);
       res.status(500).json({ error: `query failed: ${e instanceof Error ? e.message : String(e)}` });
     }
+  });
+
+  // ─── Session viewer ─────────────────────────────────────────
+  //
+  // Super-admin read-only access to a user's live conversation. The
+  // rendering is the chat's own (ChatTranscript → MessageBubble), so this
+  // endpoint's only job is to resolve WHICH session belongs to whom and
+  // what the user's workspace root is, so embedded `workspace:///` links
+  // can be rewritten against the right home.
+
+  /** The user's active user-kind session — the one the chat UI shows. */
+  app.get("/api/admin/usage/user/:userId/session", requireSuperAdmin, (req: Request, res: Response) => {
+    const tenantId = String(req.query.tenantId ?? req.ctx?.tenant.tenantId ?? "");
+    const userId = String(req.params.userId ?? "");
+    const db = deps.getTenantDb(tenantId);
+    if (!db) { res.status(404).json({ error: "tenant_not_found" }); return; }
+    if (!userId) { res.status(400).json({ error: "user id required" }); return; }
+
+    try {
+      // A user normally has exactly one active `kind='user'` session; the
+      // chat UI binds to it. Older ones may linger as archived.
+      const row = db.prepare<[string], {
+        id: string; user_id: string; title: string | null;
+        status: string; created_at: number;
+      }>(`
+        SELECT id, user_id, title, status, created_at
+          FROM sessions
+         WHERE user_id = ? AND kind = 'user' AND status = 'active'
+         ORDER BY created_at DESC
+         LIMIT 1
+      `).get(userId);
+
+      if (!row) { res.status(404).json({ error: "no active session for user" }); return; }
+
+      const counts = db.prepare<[string], { n: number; last: number | null }>(
+        `SELECT COUNT(*) AS n, MAX(created_at) AS last FROM messages WHERE session_id = ?`,
+      ).get(row.id);
+
+      res.json({
+        sessionId: row.id,
+        userId: row.user_id,
+        tenantId,
+        title: row.title,
+        status: row.status,
+        createdAt: row.created_at,
+        messageCount: counts?.n ?? 0,
+        lastMessageAt: counts?.last ?? null,
+      });
+    } catch (e) {
+      log.error(`admin session lookup failed:`, e);
+      res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  /**
+   * Read-only transcript, one page at a time, walking the session chain.
+   *
+   * A "main session" is not one row: compaction closes a session and opens a
+   * child that points at it, so a year of conversation is a chain of sessions
+   * linked by parent_id. Reading only the newest hides everything before the
+   * last compaction, and loading it all at once is what the chat UI avoids —
+   * it pages backwards from the present.
+   *
+   * Query: ?tenantId=&sessionId=&before=<messageId>&limit=<n>
+   * Returns messages oldest-first for the page, plus a cursor for the next
+   * older page. When a session runs out, the walk continues into its parent,
+   * using that session's own summary as the boundary marker.
+   */
+  app.get("/api/admin/usage/session/:sessionId", requireSuperAdmin, (req: Request, res: Response) => {
+    const tenantId = String(req.query.tenantId ?? req.ctx?.tenant.tenantId ?? "");
+    const sessionId = String(req.params.sessionId ?? "");
+    const before = req.query.before ? String(req.query.before) : undefined;
+    const limit = Math.max(1, Math.min(200, parseInt(String(req.query.limit ?? "50"), 10) || 50));
+    const db = deps.getTenantDb(tenantId);
+    if (!db) { res.status(404).json({ error: "tenant_not_found" }); return; }
+
+    try {
+      const session = db.prepare<[string], {
+        id: string; user_id: string; kind: string; title: string | null; parent_id: string | null;
+      }>(`SELECT id, user_id, kind, title, parent_id FROM sessions WHERE id = ?`).get(sessionId);
+      if (!session) { res.status(404).json({ error: "session_not_found" }); return; }
+
+      // Resolve the cursor to a (created_at, id) pair within this session.
+      let cursor: { ts: number; id: string } | null = null;
+      if (before) {
+        const row = db.prepare<[string, string], { id: string; created_at: number }>(
+          `SELECT id, created_at FROM messages WHERE id = ? AND session_id = ?`,
+        ).get(before, sessionId);
+        if (row) cursor = { ts: row.created_at, id: row.id };
+      }
+
+      const sel = `SELECT id, session_id, role, content, created_at FROM messages WHERE session_id = ?`;
+      const order = `ORDER BY created_at DESC, id DESC LIMIT ?`;
+      const rows = cursor
+        ? db.prepare<[string, number, number, string, number], {
+            id: string; session_id: string; role: string; content: string; created_at: number;
+          }>(`${sel} AND (created_at < ? OR (created_at = ? AND id < ?)) ${order}`)
+            .all(sessionId, cursor.ts, cursor.ts, cursor.id, limit + 1)
+        : db.prepare<[string, number], {
+            id: string; session_id: string; role: string; content: string; created_at: number;
+          }>(`${sel} ${order}`).all(sessionId, limit + 1);
+
+      const hasMoreHere = rows.length > limit;
+      const trimmed = (hasMoreHere ? rows.slice(0, limit) : rows).reverse();
+
+      // Flip to oldest-first for the wire, matching the chat route.
+      const wire = trimmed.map((m) =>
+        toWire({
+          id: m.id,
+          sessionId: m.session_id,
+          role: m.role as "user" | "assistant" | "tool" | "system",
+          content: m.content,
+          createdAt: m.created_at,
+        }),
+      );
+
+      // Cursor for the next (older) page: the oldest row returned. When the
+      // session is exhausted, hand back the parent so the walk continues —
+      // the compaction summary sits at that boundary and the reader needs to
+      // see it rather than an unexplained jump in time.
+      const nextBefore = hasMoreHere ? trimmed[0]?.id : undefined;
+      const parent = hasMoreHere ? null : session.parent_id;
+
+      // The compaction summary that closed THIS session. When the walk
+      // crosses into the parent, the reader needs to see why the
+      // conversation seems to jump: a block of turns was folded into this.
+      const summaryRow = hasMoreHere
+        ? null
+        : db.prepare<[string], { compacted_summary: string | null; status: string }>(
+            `SELECT compacted_summary, status FROM sessions WHERE id = ?`,
+          ).get(sessionId);
+
+      res.json({
+        sessionId: session.id,
+        userId: session.user_id,
+        kind: session.kind,
+        title: session.title,
+        workspaceUser: session.user_id,
+        messages: wire,
+        hasMore: hasMoreHere || !!parent,
+        nextBefore: nextBefore ?? null,
+        nextSessionId: hasMoreHere ? null : parent,
+        // Emitted with the LAST page of a session, so the reader places the
+        // divider where the boundary actually is.
+        compactedSummary: summaryRow?.compacted_summary ?? null,
+        sessionEnded: !hasMoreHere,
+        isCurrent: session.kind === "user" && !parent ? true : session.id === sessionId,
+      });
+    } catch (e) {
+      log.error(`admin session transcript failed:`, e);
+      res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  /**
+   * Serve a file from another user's workspace.
+   *
+   * The files plugin resolves `/api/p/files/raw` against the caller's own
+   * home, so an admin viewing someone else's conversation would see their
+   * own directory — wrong at best, a leak at worst. This route resolves
+   * against the target user explicitly, and only for super-admins.
+   */
+  app.get("/api/admin/usage/file", requireSuperAdmin, (req: Request, res: Response) => {
+    const tenantId = String(req.query.tenantId ?? req.ctx?.tenant.tenantId ?? "");
+    const userId = String(req.query.userId ?? "");
+    const rawPath = String(req.query.path ?? "");
+    if (!userId || !rawPath) { res.status(400).json({ error: "userId and path required" }); return; }
+
+    const home = deps.userHomeDir(tenantId, userId);
+    // Same containment rule as the files plugin: resolve inside the home
+    // and reject anything that escapes it.
+    const rel = rawPath.replace(/^\/+/, "").replace(/\\/g, "/");
+    if (rel.split("/").some((seg) => seg === "..")) {
+      res.status(400).json({ error: "path_outside_workspace" });
+      return;
+    }
+    const resolved = path.resolve(home, rel);
+    if (resolved !== home && !resolved.startsWith(home + path.sep)) {
+      res.status(400).json({ error: "path_outside_workspace" });
+      return;
+    }
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+
+    const ext = path.extname(resolved).toLowerCase();
+    const mime = ({
+      ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+      ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+      ".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
+      ".md": "text/plain; charset=utf-8", ".json": "application/json",
+      ".csv": "text/csv; charset=utf-8", ".html": "text/html; charset=utf-8",
+    } as Record<string, string>)[ext] ?? "application/octet-stream";
+
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${path.basename(resolved).replace(/[^\x20-\x7e]+/g, "_")}"`,
+    );
+    fs.createReadStream(resolved).pipe(res);
   });
 }

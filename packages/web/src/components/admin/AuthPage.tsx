@@ -31,7 +31,11 @@ import {
   UserCog,
   Users,
   X,
+  MessageSquare,
+  ArrowLeft,
+  Search,
 } from "lucide-react";
+import ChatTranscript from "../ChatTranscript";
 import { Modal } from "../ui/Modal";
 import {
   api,
@@ -107,6 +111,7 @@ function PageShell({
   saving,
   error,
   saved,
+  wide,
   children,
 }: {
   title: string;
@@ -115,11 +120,20 @@ function PageShell({
   saving?: boolean;
   error?: string | null;
   saved?: boolean;
+  /** Widen past the form-friendly column. The conversation viewer needs the
+      pane; settings tables do not. */
+  wide?: boolean;
   children: React.ReactNode;
 }) {
   const t = useT();
   return (
-    <div className="mx-auto max-w-3xl p-6">
+    <div
+      className={
+        wide
+          ? "flex h-[calc(100dvh-2rem)] w-full max-w-none flex-col p-4"
+          : "mx-auto max-w-3xl p-6"
+      }
+    >
       <div className="mb-6 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <ShieldCheck size={20} className="text-brand-400" />
@@ -159,7 +173,7 @@ function PageShell({
           <CheckCircle2 size={14} /> {t("auth.savedRearm")}
         </div>
       )}
-      {children}
+      <div className="min-h-0 flex-1">{children}</div>
     </div>
   );
 }
@@ -454,7 +468,8 @@ export function AuthPlatformUsersPage() {
   }, []);
   if (allowed === null) return <div className="p-6 text-sm text-fg-faint">{t("common.loading")}</div>;
   return (
-    <PageShell title={t("auth.platformUsers.title")}>
+    // wide: this page hosts the conversation viewer, which needs the pane.
+    <PageShell title={t("auth.platformUsers.title")} wide>
       {allowed ? (
         <PlatformUsersSection />
       ) : (
@@ -473,6 +488,37 @@ function PlatformUsersSection() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [assignFor, setAssignFor] = useState<import("../../lib/api").AdminPlatformUser | null>(null);
+  /** Read-only conversation viewer: which user, in which tenant. */
+  const [viewing, setViewing] = useState<{
+    userId: string;
+    tenantId: string;
+    sessionId: string;
+  } | null>(null);
+  const [transcriptSearch, setTranscriptSearch] = useState(false);
+
+  const openSession = async (userId: string, tenantId: string) => {
+    setErr(null);
+    try {
+      const res = await fetch(
+        `/api/admin/usage/user/${encodeURIComponent(userId)}/session?tenantId=${encodeURIComponent(tenantId)}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setErr(
+          d.error === "no active session for user"
+            ? t("usage.noSession")
+            : d.error || `HTTP ${res.status}`,
+        );
+        return;
+      }
+      const d = (await res.json()) as { sessionId: string };
+      setViewing({ userId, tenantId, sessionId: d.sessionId });
+      setTranscriptSearch(false);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const load = useCallback(async () => {
     setErr(null);
@@ -501,6 +547,70 @@ function PlatformUsersSection() {
       setBusy(false);
     }
   };
+
+  // The conversation viewer replaces the list rather than opening a modal: an
+  // admin reads a whole transcript, and a dialog that size fights the markdown,
+  // the tool chips and the image lightbox.
+  if (viewing) {
+    // Layout mirrors ChatArea: a full-height flex column whose header is a
+    // fixed bar and whose message area is a relative flex-1 wrapper with a
+    // scrolling child. `<main className="flex h-full min-w-0 flex-1 flex-col">`
+    // is the reference — the height comes from that chain, not from a calc().
+    // The page owns the viewport; only the transcript scrolls. AdminShell's
+    // <main> is overflow-y-auto, so anything taller than the pane scrolls the
+    // whole page — header included — and the transcript gets a second
+    // scrollbar. Pinning this page to the viewport and forbidding its own
+    // overflow leaves exactly one scroll container.
+    return (
+      <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border-default/40 px-4">
+          <button
+            type="button"
+            onClick={() => {
+              setViewing(null);
+              setTranscriptSearch(false);
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-default px-2 py-1 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+          >
+            <ArrowLeft size={12} /> {t("usage.backToMessages")}
+          </button>
+          <span className="shrink-0 text-sm font-medium text-fg-default">{t("usage.sessionTitle")}</span>
+          <span className="truncate font-mono text-xs text-fg-faint">{viewing.userId}</span>
+          <span className="shrink-0 rounded bg-bg-raised px-1.5 py-0.5 text-xs text-fg-faint">
+            {viewing.tenantId}
+          </span>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <span className="rounded bg-amber-950/40 px-2 py-0.5 text-[11px] text-amber-300">
+              {t("usage.readOnly")}
+            </span>
+            <button
+              type="button"
+              onClick={() => setTranscriptSearch((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                transcriptSearch
+                  ? "border-accent/40 bg-accent/15 text-accent"
+                  : "border-border-default text-fg-muted hover:bg-bg-hover hover:text-fg-default"
+              }`}
+              title={t("usage.searchInConversation")}
+            >
+              <Search size={12} />
+              {t("chat.searchHistory")}
+            </button>
+          </div>
+        </header>
+        <div className="relative flex-1 min-h-0">
+          <ChatTranscript
+            sessionId={viewing.sessionId}
+            source="admin"
+            tenantId={viewing.tenantId}
+            workspaceUser={viewing.userId}
+            searchOpen={transcriptSearch}
+            onSearchOpenChange={setTranscriptSearch}
+          />
+        </div>
+      </main>
+    );
+  }
 
   return (
     <section className="mb-6">
@@ -595,14 +705,30 @@ function PlatformUsersSection() {
                             key={m.tenantId}
                             className="group inline-flex items-center gap-1 rounded border border-border-subtle bg-bg-base px-1.5 py-0.5 text-xs text-fg-muted"
                           >
-                            <span className="text-fg-default">{m.tenantId}</span>
-                            <span className="text-fg-fainter">
-                              {m.role === "admin" ? t("user.role.admin") : t("user.role.member")}
-                            </span>
+                            {/* The whole chip is the control. A separate
+                                10px icon inside it made the target the
+                                smallest thing on the row while the label —
+                                the part that names the tenant — did nothing
+                                when clicked. The × stops propagation so
+                                removing a membership never opens a
+                                conversation on the way out. */}
+                            <button
+                              type="button"
+                              onClick={() => void openSession(u.id, m.tenantId)}
+                              className="inline-flex items-center gap-1 rounded px-0.5 text-left transition-colors hover:bg-bg-hover hover:text-fg-default"
+                              title={`${t("usage.viewSession")} · ${m.tenantId}`}
+                            >
+                              <MessageSquare size={10} className="text-fg-fainter" />
+                              <span className="text-fg-default">{m.tenantId}</span>
+                              <span className="text-fg-fainter">
+                                {m.role === "admin" ? t("user.role.admin") : t("user.role.member")}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={async () => {
+                              onClick={async (ev) => {
+                                ev.stopPropagation();
                                 setBusy(true);
                                 try {
                                   await api.adminPlatformSetMembership(u.id, m.tenantId, false);

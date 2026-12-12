@@ -38,6 +38,14 @@ export interface MergedMessage
    *  this when set; falls back to `text + resolvedToolCalls` for
    *  legacy rows. */
   resolvedBlocks?: MergedAssistantBlock[];
+  /**
+   * Every message id folded into this bubble.
+   *
+   * Coalescing keeps the first row's `id`, but a search hit can be any of the
+   * folded rows — the anchors must cover all of them or a jump lands on the
+   * wrong turn.
+   */
+  mergedIds?: string[];
   /** Yu, 2026-09-19: original assistant text INCLUDING any
    *  <voice_summary>...</voice_summary> tag, preserved for the
    *  voice pipeline. `text` (and any resolvedBlocks[].text) has the
@@ -229,8 +237,10 @@ function coalesceAssistantTurns(rows: MergedMessage[]): MergedMessage[] {
       const mergedSpeech = [prev.speechSource, row.speechSource]
         .filter((s): s is string => !!s && s.length > 0)
         .join("\n\n");
+      const prevIds = prev.mergedIds ?? [prev.id];
       out[out.length - 1] = {
         ...prev,
+        mergedIds: [...prevIds, ...(row.mergedIds ?? [row.id])],
         // Keep the later turn's metadata (final model/usage) + newest
         // timestamp so the merged bubble reads as the completed turn.
         meta: row.meta ?? prev.meta,

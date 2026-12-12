@@ -19,7 +19,7 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { VscFile, VscFilePdf, VscFileCode, VscFileMedia, VscFileText, VscFileZip, VscFileBinary } from "react-icons/vsc";
-import { rewriteWorkspaceUri } from "./workspace-uri.js";
+import { rewriteWorkspaceUri, scopedUrlTransform, currentWorkspaceScope, rewriteWorkspaceUrisInText } from "./workspace-uri.js";
 import { ImageLightbox } from "../components/ui/ImageLightbox";
 
 /** URL transform applied to both `[text](url)` and `![alt](src)`.
@@ -29,7 +29,20 @@ import { ImageLightbox } from "../components/ui/ImageLightbox";
  *  can be unit-tested without React. */
 export function urlTransform(url: string): string {
   if (!url) return url;
-  return rewriteWorkspaceUri(url);
+  return scopedUrlTransform(url);
+}
+
+/**
+ * Pre-pass for markdown bodies.
+ *
+ * Formats that paste a finished `/api/p/files/raw?path=…` URL into the text
+ * cannot be fixed by urlTransform alone: it sees a URL that no longer looks
+ * like a workspace reference. Rewriting the string before markdown parses it
+ * covers those, and leaves ordinary prose untouched.
+ */
+export function rewriteMarkdownFileLinks(text: string): string {
+  const scope = currentWorkspaceScope();
+  return rewriteWorkspaceUrisInText(text, scope);
 }
 
 function MarkdownImg(props: ComponentProps<"img">) {

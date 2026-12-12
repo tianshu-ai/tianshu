@@ -632,10 +632,22 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
           sendDirect({ type: "search_result", query: "", hits: [] });
           return;
         }
-        const hits = searchMessages(ctx, userId, q, { limit: parsed.limit });
+        // sessionId narrows the search to one conversation chain. The admin
+        // viewer reads a single user's transcript and expects search to mean
+        // "this conversation", including the compacted sessions it descends
+        // from — not every session the tenant holds.
+        const hits = searchMessages(ctx, userId, q, {
+          limit: parsed.limit,
+          ...(typeof parsed.sessionId === "string" && parsed.sessionId
+            ? { sessionId: parsed.sessionId }
+            : {}),
+        });
         sendDirect({
           type: "search_result",
           query: q,
+          ...(typeof parsed.sessionId === "string" && parsed.sessionId
+            ? { sessionId: parsed.sessionId }
+            : {}),
           hits: hits.map((h) => ({
             id: h.id,
             sessionId: h.sessionId,
