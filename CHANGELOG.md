@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.158.0](https://github.com/tianshu-ai/tianshu/compare/v0.157.1...v0.158.0) (2026-12-12)
+
+
+### Features
+
+* **admin:** read-only conversation viewer for any user in a tenant ([#794](https://github.com/tianshu-ai/tianshu/issues/794)) ([121ebb6](https://github.com/tianshu-ai/tianshu/commit/121ebb602202d6a54f5dcc7479a150c8ad987596))
+
 ## [0.157.1](https://github.com/tianshu-ai/tianshu/compare/v0.157.0...v0.157.1) (2026-12-09)
 
 
