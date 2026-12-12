@@ -705,14 +705,30 @@ function PlatformUsersSection() {
                             key={m.tenantId}
                             className="group inline-flex items-center gap-1 rounded border border-border-subtle bg-bg-base px-1.5 py-0.5 text-xs text-fg-muted"
                           >
-                            <span className="text-fg-default">{m.tenantId}</span>
-                            <span className="text-fg-fainter">
-                              {m.role === "admin" ? t("user.role.admin") : t("user.role.member")}
-                            </span>
+                            {/* The whole chip is the control. A separate
+                                10px icon inside it made the target the
+                                smallest thing on the row while the label —
+                                the part that names the tenant — did nothing
+                                when clicked. The × stops propagation so
+                                removing a membership never opens a
+                                conversation on the way out. */}
+                            <button
+                              type="button"
+                              onClick={() => void openSession(u.id, m.tenantId)}
+                              className="inline-flex items-center gap-1 rounded px-0.5 text-left transition-colors hover:bg-bg-hover hover:text-fg-default"
+                              title={`${t("usage.viewSession")} · ${m.tenantId}`}
+                            >
+                              <MessageSquare size={10} className="text-fg-fainter" />
+                              <span className="text-fg-default">{m.tenantId}</span>
+                              <span className="text-fg-fainter">
+                                {m.role === "admin" ? t("user.role.admin") : t("user.role.member")}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={async () => {
+                              onClick={async (ev) => {
+                                ev.stopPropagation();
                                 setBusy(true);
                                 try {
                                   await api.adminPlatformSetMembership(u.id, m.tenantId, false);
@@ -735,25 +751,6 @@ function PlatformUsersSection() {
                   </td>
                   <td className="px-4 py-2.5">
                     <div className="flex items-center justify-end gap-1">
-                      {/* Conversation lives per tenant, so this opens the
-                          first tenant's session and the label names it.
-                          Kept in the actions column, away from the chip's ×. */}
-                      {!u.superAdmin && u.tenants.length > 0 && (
-                        <div className="mr-1 flex items-center gap-0.5 rounded-md border border-border-default">
-                          {u.tenants.map((m) => (
-                            <button
-                              key={m.tenantId}
-                              type="button"
-                              onClick={() => void openSession(u.id, m.tenantId)}
-                              className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg-default"
-                              title={`${t("usage.viewSession")} · ${m.tenantId}`}
-                            >
-                              <MessageSquare size={10} />
-                              <span className="max-w-[7rem] truncate">{m.tenantId}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
                       {/* A super admin reaches every tenant by identity
                           (tenantsForUser short-circuits), so assigning one
                           to a tenant would write a row that changes

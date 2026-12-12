@@ -248,7 +248,6 @@ export default function ChatTranscript({
     if (!el) return;
     const onScroll = () => {
       const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      console.error("[scroller]", el.scrollHeight, el.clientHeight, el.scrollTop, "dist", distFromBottom);
       setShowScrollDown(distFromBottom > 200);
       stickRef.current = distFromBottom < 150;
     };
