@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { User } from "lucide-react";
+import { useT } from "../hooks/useT";
 import type { MergedMessage, MergedAssistantBlock } from "../lib/merge-tool-turns";
 
 const MARKER_HEIGHT = 12; // px per marker row
@@ -23,6 +24,7 @@ export default function ChatPositionRail({
   scrollRef: React.RefObject<HTMLDivElement | null>;
   turnsBefore: number;
 }) {
+  const t = useT();
   const marksRef = useRef<HTMLDivElement>(null);
   const [visibleIds, setVisibleIds] = useState<Set<string>>(new Set());
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -294,7 +296,7 @@ export default function ChatPositionRail({
                   <img src="/classical/tianshu-avatar.png" alt="" className="h-3 w-3 rounded-full object-cover flex-shrink-0" />
                 )}
                 <span className="text-[11px] font-semibold text-fg-faint">
-                  {previewPos.role === "user" ? "You" : "Tianshu"}
+                  {previewPos.role === "user" ? (t("chat.roleYou") || "You") : "Tianshu"}
                 </span>
                 <span className="text-[10px] text-fg-fainter ml-auto">
                   #{previewPos.turn}
