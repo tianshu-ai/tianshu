@@ -1352,7 +1352,7 @@ function buildResetTool(): AgentTool {
   };
 }
 
-function buildDayDoneTool(): AgentTool {
+function buildDayDoneTool(pctx?: PluginContext): AgentTool {
   return {
     available: isWikiWorker,
     schema: {
@@ -1398,6 +1398,15 @@ function buildDayDoneTool(): AgentTool {
         return { ok: false, text: "Persist the current daily journal with source turn references before advancing the cursor." };
       }
       setCursor(tctx.userHomeDir, ms);
+      try {
+        pctx?.broadcast("plugin_event", {
+          event: "wiki:day_done",
+          throughMs: ms,
+          day,
+        });
+      } catch {
+        /* best-effort */
+      }
       if (ontologyRunKeys.has(runKey(tctx.tenantId, tctx.userId) + ":ontology")) {
         pushOntologyLog(
           runKey(tctx.tenantId, tctx.userId) + ":ontology",
@@ -1640,6 +1649,15 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig, pctx?:
         writePage(file, content);
       } catch (err) {
         return { ok: false, text: `write failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      try {
+        pctx?.broadcast("plugin_event", {
+          event: "wiki:journal_written",
+          section,
+          period,
+        });
+      } catch {
+        /* best-effort */
       }
       if (level === "daily" && mode === "overwrite") {
         try {
@@ -5228,7 +5246,7 @@ const plugin: PluginServerModule = {
     );
     const toolExports = {
         WikiNextDayTool: buildNextDayTool(ctx),
-        WikiDayDoneTool: buildDayDoneTool(),
+        WikiDayDoneTool: buildDayDoneTool(ctx),
         WikiListSourcesTool: buildListSourcesTool(),
         WikiListPagesTool: buildListPagesTool(),
         WikiReadTool: buildReadTool(),

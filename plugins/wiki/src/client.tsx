@@ -79,6 +79,13 @@ const SECTION_LABEL: Record<string, string> = {
 };
 /** Sections with many entries show this many initially; click "Show more" to expand. */
 const SECTION_PREVIEW_COUNT = 5;
+/** Format a Date in the local timezone as YYYY-MM-DD. */
+function toLocalYMD(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 /** Journal sections that grow unbounded — default collapsed when > PREVIEW. */
 const JOURNAL_SECTIONS = new Set(["journal/daily", "journal/weekly", "journal/monthly", "journal/yearly"]);
 
@@ -150,8 +157,7 @@ function WikiPanel(_props: PanelProps) {
   // Compute effective date range [from, to] as YYYY-MM-DD strings
   const dateRange = useMemo(() => {
     const now = new Date();
-    const toStr = (d: Date) => d.toISOString().slice(0, 10);
-    const to = toStr(now);
+    const to = toLocalYMD(now);
     if (rangePreset === "custom" && customFrom) {
       return { from: customFrom, to: customTo || to };
     }
@@ -159,7 +165,7 @@ function WikiPanel(_props: PanelProps) {
     const daysMap: Record<string, number> = { "7d": 7, "1m": 30, "3m": 90 };
     const days = daysMap[rangePreset] ?? 30;
     const from = new Date(now.getTime() - days * 86400000);
-    return { from: toStr(from), to };
+    return { from: toLocalYMD(from), to };
   }, [rangePreset, customFrom, customTo]);
   const [selected, setSelected] = useState<string | null>(null);
   const [markdown, setMarkdown] = useState<string>("");
@@ -282,7 +288,7 @@ function WikiPanel(_props: PanelProps) {
     if (wm) {
       const jan4 = new Date(Number(wm[1]), 0, 4);
       const d = new Date(jan4.getTime() + (Number(wm[2]) - 1) * 7 * 86400000);
-      return d.toISOString().slice(0, 10);
+      return toLocalYMD(d);
     }
     // Monthly: "2026-08" → first of month
     const mm = p.slug.match(/^(\d{4}-\d{2})$/);
@@ -520,8 +526,8 @@ function WikiPanel(_props: PanelProps) {
                 if (!customFrom) {
                   const d = new Date();
                   d.setDate(d.getDate() - 30);
-                  setCustomFrom(d.toISOString().slice(0, 10));
-                  setCustomTo(new Date().toISOString().slice(0, 10));
+                  setCustomFrom(toLocalYMD(d));
+                  setCustomTo(toLocalYMD(new Date()));
                 }
               }}
               className={"rounded-full px-2 py-0.5 text-xs font-medium transition-colors " +
