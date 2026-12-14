@@ -288,7 +288,8 @@
   "rolling.userCustom": "User Custom",
   "rolling.resetDefault": "Reset to Default",
   "rolling.resetSuccess": "Restored system default configuration",
-  "rolling.scopeHint": "Inherits from config.json by default. Changes saved here apply to your user scope.",
+  "rolling.scopeHint": "Inherits config.json by default. Changes are automatically saved as custom settings and take effect immediately.",
   "rolling.backToRolling": "Back to Rolling Memory",
-  "rolling.viewDraft": "View Draft"
+  "rolling.viewDraft": "View Draft",
+  "rolling.autoSaved": "Active"
 }

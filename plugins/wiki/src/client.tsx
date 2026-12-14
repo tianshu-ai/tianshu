@@ -2509,6 +2509,10 @@ function RollingMemoryTab({
   const [recentTurns, setRecentTurns] = useState(5);
   const [reviewBytes, setReviewBytes] = useState(16384);
   const [cooldownMin, setCooldownMin] = useState(60);
+  const [savedFeedback, setSavedFeedback] = useState(false);
+
+  const savingRef = useRef(false);
+  const savedTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const fetchStatus = useCallback(() => {
     fetch(`${API_BASE}/rolling-status`, { credentials: "include" })
@@ -2516,10 +2520,12 @@ function RollingMemoryTab({
       .then((res: RollingStatusData | null) => {
         if (res) {
           setData(res);
-          setEnabled(res.config.enabled);
-          setRecentTurns(res.config.recentTurnsToKeep);
-          setReviewBytes(res.config.journalReviewBytes);
-          setCooldownMin(Math.round(res.config.journalReviewCooldownMs / 60000));
+          if (!savingRef.current) {
+            setEnabled(res.config.enabled);
+            setRecentTurns(res.config.recentTurnsToKeep);
+            setReviewBytes(res.config.journalReviewBytes);
+            setCooldownMin(Math.round(res.config.journalReviewCooldownMs / 60000));
+          }
         }
         setLoading(false);
       })
@@ -2555,30 +2561,77 @@ function RollingMemoryTab({
     }
   };
 
-  const handleSaveConfig = async () => {
+  const handleUpdateConfig = async (patch: {
+    enabled?: boolean;
+    recentTurnsToKeep?: number;
+    journalReviewBytes?: number;
+    journalReviewCooldownMs?: number;
+  }) => {
+    // 1. Optimistic updates
+    if (patch.enabled !== undefined) setEnabled(patch.enabled);
+    if (patch.recentTurnsToKeep !== undefined) setRecentTurns(patch.recentTurnsToKeep);
+    if (patch.journalReviewBytes !== undefined) setReviewBytes(patch.journalReviewBytes);
+    if (patch.journalReviewCooldownMs !== undefined) setCooldownMin(Math.round(patch.journalReviewCooldownMs / 60000));
+
+    if (data) {
+      const nextReviewBytes = patch.journalReviewBytes ?? data.config.journalReviewBytes;
+      setData({
+        ...data,
+        config: {
+          ...data.config,
+          ...patch,
+          isUserCustom: true,
+        },
+        today: data.today ? {
+          ...data.today,
+          reviewBytes: nextReviewBytes,
+          reviewRequired: data.today.sizeBytes >= nextReviewBytes,
+        } : data.today,
+      });
+    }
+
+    savingRef.current = true;
     setSaving(true);
     setMsg(null);
+
     try {
       const res = await fetch(`${API_BASE}/rolling-config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({
-          enabled,
-          recentTurnsToKeep: Number(recentTurns),
-          journalReviewBytes: Number(reviewBytes),
-          journalReviewCooldownMs: Number(cooldownMin) * 60000,
-        }),
+        body: JSON.stringify(patch),
       });
       if (res.ok) {
-        setMsg({ type: "success", text: t("rolling.saved") || "配置已保存并即时生效" });
-        fetchStatus();
+        const json = await res.json();
+        if (json.config && data) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const updatedReviewBytes = json.config.journalReviewBytes;
+            return {
+              ...prev,
+              config: json.config,
+              today: prev.today ? {
+                ...prev.today,
+                reviewBytes: updatedReviewBytes,
+                reviewRequired: prev.today.sizeBytes >= updatedReviewBytes,
+              } : prev.today,
+            };
+          });
+        }
+        setSavedFeedback(true);
+        if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = setTimeout(() => {
+          setSavedFeedback(false);
+        }, 2000);
       } else {
         setMsg({ type: "error", text: t("rolling.saveFailed") || "保存配置失败" });
+        fetchStatus();
       }
     } catch (e) {
       setMsg({ type: "error", text: String(e) });
+      fetchStatus();
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -2651,11 +2704,7 @@ function RollingMemoryTab({
             <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-neutral-500/15 text-neutral-400")}>
               {data.config.enabled ? (t("rolling.enabled") || "已启用") : (t("rolling.disabled") || "已停用")}
             </span>
-            {enabled !== data.config.enabled && (
-              <span className="rounded-full px-1.5 py-0.5 text-[9px] font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
-                {t("rolling.unsaved") || "未保存"}
-              </span>
-            )}
+
           </div>
           <p className="mt-0.5 text-[11px] leading-relaxed text-fg-muted">
             {t("rolling.desc") || "5轮前的历史对话自动沉淀为高密度结构化日记，长会话 Token 消耗降低 70%+，首字响应恢复至秒级。"}
@@ -2802,6 +2851,17 @@ function RollingMemoryTab({
             <span>{t("rolling.configTitle") || "控制与参数配置"}</span>
           </div>
           <div className="flex items-center gap-1.5">
+            {saving ? (
+              <span className="flex items-center gap-1 text-[10px] text-brand-400 font-normal">
+                <Loader2 size={10} className="animate-spin" />
+                <span>{t("rolling.saving") || "保存中..."}</span>
+              </span>
+            ) : savedFeedback ? (
+              <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-normal">
+                <Check size={10} />
+                <span>{t("rolling.autoSaved") || "已即时生效"}</span>
+              </span>
+            ) : null}
             <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.isUserCustom ? "bg-amber-500/15 text-amber-400 border border-amber-500/30" : "bg-neutral-500/15 text-fg-muted")}>
               {data.config.isUserCustom ? (t("rolling.userCustom") || "用户自定义") : (t("rolling.systemDefault") || "系统默认")}
             </span>
@@ -2820,7 +2880,7 @@ function RollingMemoryTab({
           </div>
         </div>
         <div className="text-[11px] text-fg-fainter leading-relaxed">
-          {t("rolling.scopeHint") || "默认继承 config.json 系统配置，此处修改保存后将作为个人自定义配置独立生效。"}
+          {t("rolling.scopeHint") || "默认继承 config.json 系统配置，更改后将自动保存并作为个人自定义配置即时生效。"}
         </div>
 
         <div className="space-y-3 pt-1">
@@ -2833,7 +2893,7 @@ function RollingMemoryTab({
             <input
               type="checkbox"
               checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
+              onChange={(e) => handleUpdateConfig({ enabled: e.target.checked })}
               className="h-4 w-4 rounded border-border-subtle text-brand-500 focus:ring-brand-500/20 cursor-pointer"
             />
           </div>
@@ -2846,7 +2906,7 @@ function RollingMemoryTab({
             </div>
             <select
               value={recentTurns}
-              onChange={(e) => setRecentTurns(Number(e.target.value))}
+              onChange={(e) => handleUpdateConfig({ recentTurnsToKeep: Number(e.target.value) })}
               className="rounded-lg border border-border-subtle bg-bg-default px-2.5 py-1 text-xs text-fg-default focus:border-brand-500 focus:outline-none"
             >
               <option value={3}>{t("rolling.turnOption3") || "3 轮 (极致紧凑)"}</option>
@@ -2867,7 +2927,7 @@ function RollingMemoryTab({
                 <button
                   key={b}
                   type="button"
-                  onClick={() => setReviewBytes(b)}
+                  onClick={() => handleUpdateConfig({ journalReviewBytes: b })}
                   className={"rounded px-2 py-0.5 text-[11px] font-medium border transition-all " + (reviewBytes === b ? "border-brand-500 bg-brand-500/15 text-brand-400" : "border-border-subtle text-fg-muted hover:bg-bg-hover")}
                 >
                   {b / 1024}K
@@ -2884,7 +2944,7 @@ function RollingMemoryTab({
             </div>
             <select
               value={cooldownMin}
-              onChange={(e) => setCooldownMin(Number(e.target.value))}
+              onChange={(e) => handleUpdateConfig({ journalReviewCooldownMs: Number(e.target.value) * 60000 })}
               className="rounded-lg border border-border-subtle bg-bg-default px-2.5 py-1 text-xs text-fg-default focus:border-brand-500 focus:outline-none"
             >
               <option value={30}>{t("rolling.min30") || "30 分钟"}</option>
@@ -2892,17 +2952,6 @@ function RollingMemoryTab({
               <option value={120}>{t("rolling.min120") || "120 分钟"}</option>
             </select>
           </div>
-        </div>
-
-        <div className="pt-2">
-          <button
-            onClick={handleSaveConfig}
-            disabled={saving}
-            className="w-full rounded-lg bg-brand-500 hover:bg-brand-600 text-white font-medium py-1.5 text-xs transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 shadow-sm"
-          >
-            {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-            <span>{saving ? (t("rolling.saving") || "正在保存配置...") : (t("rolling.saveSettings") || "保存并即时生效")}</span>
-          </button>
         </div>
       </div>
     </div>
