@@ -281,5 +281,12 @@
   "rolling.saveFailed": "Failed to save settings",
   "rolling.consolidateFailed": "Failed to consolidate journal",
   "rolling.consolidateSuccess": "Journal consolidated and marked active",
-  "rolling.draftTag": "Draft"
+  "rolling.draftTag": "Draft",
+  "rolling.unsaved": "Unsaved",
+  "rolling.loadFailed": "Failed to load rolling memory status. Please try again.",
+  "rolling.systemDefault": "System Default",
+  "rolling.userCustom": "User Custom",
+  "rolling.resetDefault": "Reset to Default",
+  "rolling.resetSuccess": "Restored system default configuration",
+  "rolling.scopeHint": "Inherits from config.json by default. Changes saved here apply to your user scope."
 }

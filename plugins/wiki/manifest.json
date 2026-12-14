@@ -396,6 +396,21 @@
         "method": "GET",
         "path": "/ontology-migrate-status",
         "handler": "ontology-migrate-status"
+      },
+      {
+        "method": "GET",
+        "path": "/rolling-status",
+        "handler": "rolling-status"
+      },
+      {
+        "method": "POST",
+        "path": "/rolling-config",
+        "handler": "rolling-config"
+      },
+      {
+        "method": "POST",
+        "path": "/consolidate-journal",
+        "handler": "consolidate-journal"
       }
     ],
     "styles": [

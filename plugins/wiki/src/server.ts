@@ -18,7 +18,7 @@
 // REST routes). Path-safe + per-user isolated by construction
 // (everything lives under the caller's userHomeDir).
 
-import { journalReviewDue, readRollingConfig, writeRollingConfig, type WikiRollingConfig } from "./journal-review.js";
+import { journalReviewDue, readRollingConfig, writeRollingConfig, resetRollingConfig, type WikiRollingConfig } from "./journal-review.js";
 import type {
   PluginContext,
   PluginServerExports,
@@ -5044,7 +5044,7 @@ toolScope: "explicit",
     const cfg = readRollingConfig(home, (ctx.tenantConfig as Record<string, unknown> | undefined)?.models as { rollingWikiHistory?: Partial<WikiRollingConfig> } | undefined, ctx.pluginConfig as Partial<WikiRollingConfig> | undefined);
     const today = localDay(Date.now(), LOCAL_TZ);
 
-    const dailyDir = path.join(home, "journal", "daily");
+    const dailyDir = path.join(wikiRoot(home), "journal", "daily");
     let todayInfo = {
       date: today,
       exists: false,
@@ -5103,7 +5103,13 @@ toolScope: "explicit",
     const userId = userIdFromReq(req);
     if (!userId) return void res.status(401).json({ error: "no user context" });
     const home = ctx.userHomeDir(userId);
-    const body = (req.body as Partial<WikiRollingConfig> | undefined) ?? {};
+    const body = (req.body as (Partial<WikiRollingConfig> & { reset?: boolean }) | undefined) ?? {};
+    if (body.reset) {
+      resetRollingConfig(home);
+      const restored = readRollingConfig(home, (ctx.tenantConfig as Record<string, unknown> | undefined)?.models as { rollingWikiHistory?: Partial<WikiRollingConfig> } | undefined, ctx.pluginConfig as Partial<WikiRollingConfig> | undefined);
+      ctx.broadcast("status", { type: "rolling-config-updated", config: restored });
+      return void res.json({ ok: true, config: restored, message: "Reset to system defaults" });
+    }
     const updated = writeRollingConfig(home, body);
     ctx.broadcast("status", { type: "rolling-config-updated", config: updated });
     res.json({ ok: true, config: updated });
@@ -5118,7 +5124,7 @@ toolScope: "explicit",
 
     const periodsToProcess: string[] = [];
     if (body.allDrafts) {
-      const dailyDir = path.join(home, "journal", "daily");
+      const dailyDir = path.join(wikiRoot(home), "journal", "daily");
       if (fs.existsSync(dailyDir)) {
         for (const f of fs.readdirSync(dailyDir)) {
           if (f.endsWith(".md")) {
@@ -5151,8 +5157,8 @@ toolScope: "explicit",
       }
       nextContent = nextContent.replace(/^(title:\s*["'][^"']*?)\s*\(Draft\)(["'])/m, "$1$2");
 
-      writePage(path.join(home, "journal", "daily", `${period}.md`), nextContent);
-      const cooldownFile = path.join(home, ".wiki", `journal-review-${period}.json`);
+      writePage(path.join(wikiRoot(home), "journal", "daily", `${period}.md`), nextContent);
+      const cooldownFile = path.join(wikiRoot(home), ".wiki", `journal-review-${period}.json`);
       if (fs.existsSync(cooldownFile)) {
         try { fs.unlinkSync(cooldownFile); } catch { /* ignore */ }
       }

@@ -281,5 +281,12 @@
   "rolling.saveFailed": "保存配置失败",
   "rolling.consolidateFailed": "收敛定稿操作失败",
   "rolling.consolidateSuccess": "日记已成功收敛定稿并转为 Active",
-  "rolling.draftTag": "草稿"
+  "rolling.draftTag": "草稿",
+  "rolling.unsaved": "未保存",
+  "rolling.loadFailed": "加载滚动记忆状态失败，请重试",
+  "rolling.systemDefault": "系统默认",
+  "rolling.userCustom": "用户自定义",
+  "rolling.resetDefault": "恢复系统默认",
+  "rolling.resetSuccess": "已恢复系统默认配置",
+  "rolling.scopeHint": "默认继承 config.json 系统配置，此处修改保存后将作为个人自定义配置独立生效。"
 }

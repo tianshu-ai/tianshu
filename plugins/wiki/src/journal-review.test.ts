@@ -24,3 +24,74 @@ describe('journal review scheduling', () => {
     expect(journalReviewDue(5000, 1000, 1600, 4000, 500)).toBe(true);
   });
 });
+
+import fsExtra from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { readRollingConfig, writeRollingConfig, resetRollingConfig, DEFAULT_ROLLING_CONFIG } from "./journal-review.js";
+
+describe("rolling config multi-tier scope and reset", () => {
+  it("falls back to system config.json defaults when user scope is empty", () => {
+    const tmpDir = fsExtra.mkdtempSync(path.join(os.tmpdir(), "wiki-cfg-test-"));
+    try {
+      const cfg = readRollingConfig(tmpDir, {
+        rollingWikiHistory: {
+          enabled: false,
+          recentTurnsToKeep: 8,
+          journalReviewBytes: 20480,
+          journalReviewCooldownMs: 7200000,
+        },
+      });
+      expect(cfg.enabled).toBe(false);
+      expect(cfg.recentTurnsToKeep).toBe(8);
+      expect(cfg.journalReviewBytes).toBe(20480);
+      expect(cfg.journalReviewCooldownMs).toBe(7200000);
+      expect(cfg.isUserCustom).toBe(false);
+    } finally {
+      fsExtra.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("user scope overrides system config and can be reset back to system default", () => {
+    const tmpDir = fsExtra.mkdtempSync(path.join(os.tmpdir(), "wiki-cfg-test-"));
+    try {
+      const systemDefault = {
+        rollingWikiHistory: {
+          enabled: true,
+          recentTurnsToKeep: 5,
+          journalReviewBytes: 16384,
+          journalReviewCooldownMs: 3600000,
+        },
+      };
+
+      // 1. Initial read: should be system default
+      const initial = readRollingConfig(tmpDir, systemDefault);
+      expect(initial.recentTurnsToKeep).toBe(5);
+      expect(initial.isUserCustom).toBe(false);
+
+      // 2. User modifies in Wiki panel -> saves to user scope
+      const written = writeRollingConfig(tmpDir, {
+        recentTurnsToKeep: 10,
+        journalReviewBytes: 12288,
+      });
+      expect(written.recentTurnsToKeep).toBe(10);
+      expect(written.journalReviewBytes).toBe(12288);
+      expect(written.isUserCustom).toBe(true);
+
+      // 3. Subsequent read respects user scope
+      const readBack = readRollingConfig(tmpDir, systemDefault);
+      expect(readBack.recentTurnsToKeep).toBe(10);
+      expect(readBack.journalReviewBytes).toBe(12288);
+      expect(readBack.isUserCustom).toBe(true);
+
+      // 4. Reset to system default -> deletes user scope file
+      resetRollingConfig(tmpDir);
+      const afterReset = readRollingConfig(tmpDir, systemDefault);
+      expect(afterReset.recentTurnsToKeep).toBe(5);
+      expect(afterReset.journalReviewBytes).toBe(16384);
+      expect(afterReset.isUserCustom).toBe(false);
+    } finally {
+      fsExtra.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

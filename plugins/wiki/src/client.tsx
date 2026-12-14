@@ -2459,6 +2459,7 @@ interface RollingStatusData {
     recentTurnsToKeep: number;
     journalReviewBytes: number;
     journalReviewCooldownMs: number;
+    isUserCustom?: boolean;
   };
   today: {
     date: string;
@@ -2489,6 +2490,7 @@ function RollingMemoryTab({
   const [data, setData] = useState<RollingStatusData | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [consolidating, setConsolidating] = useState(false);
   const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -2519,6 +2521,29 @@ function RollingMemoryTab({
     const id = setInterval(fetchStatus, data?.running ? 2000 : 6000);
     return () => clearInterval(id);
   }, [fetchStatus, data?.running]);
+
+  const handleResetConfig = async () => {
+    setResetting(true);
+    setMsg(null);
+    try {
+      const res = await fetch(`${API_BASE}/rolling-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ reset: true }),
+      });
+      if (res.ok) {
+        setMsg({ type: "success", text: t("rolling.resetSuccess") || "已恢复系统默认配置" });
+        fetchStatus();
+      } else {
+        setMsg({ type: "error", text: t("rolling.saveFailed") || "恢复默认失败" });
+      }
+    } catch (e) {
+      setMsg({ type: "error", text: String(e) });
+    } finally {
+      setResetting(false);
+    }
+  };
 
   const handleSaveConfig = async () => {
     setSaving(true);
@@ -2582,7 +2607,23 @@ function RollingMemoryTab({
     );
   }
 
-  const today = data?.today;
+  if (!data) {
+    return (
+      <div className="flex flex-col items-center justify-center h-48 gap-2 text-xs text-fg-muted p-4">
+        <AlertTriangle size={20} className="text-amber-400" />
+        <span>{t("rolling.loadFailed") || "加载滚动记忆状态失败，请重试"}</span>
+        <button
+          onClick={fetchStatus}
+          className="mt-2 rounded-lg border border-border-subtle bg-bg-raised hover:bg-bg-hover text-fg-default px-3 py-1.5 text-xs transition-all flex items-center gap-1.5"
+        >
+          <RefreshCw size={12} />
+          <span>{t("panel.refreshTitle") || "重试"}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const today = data.today;
   const sizeKb = today ? (today.sizeBytes / 1024).toFixed(1) : "0";
   const limitKb = today ? (today.reviewBytes / 1024).toFixed(1) : "16";
   const ratio = today && today.reviewBytes > 0 ? Math.min(100, Math.round((today.sizeBytes / today.reviewBytes) * 100)) : 0;
@@ -2597,9 +2638,14 @@ function RollingMemoryTab({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-[13px] font-semibold text-fg-default">{t("rolling.title") || "长会话滚动记忆"}</span>
-            <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data?.config.enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-neutral-500/15 text-neutral-400")}>
-              {data?.config.enabled ? (t("rolling.enabled") || "已启用") : (t("rolling.disabled") || "已停用")}
+            <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-neutral-500/15 text-neutral-400")}>
+              {data.config.enabled ? (t("rolling.enabled") || "已启用") : (t("rolling.disabled") || "已停用")}
             </span>
+            {enabled !== data.config.enabled && (
+              <span className="rounded-full px-1.5 py-0.5 text-[9px] font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                {t("rolling.unsaved") || "未保存"}
+              </span>
+            )}
           </div>
           <p className="mt-0.5 text-[11px] leading-relaxed text-fg-muted">
             {t("rolling.desc") || "5轮前的历史对话自动沉淀为高密度结构化日记，长会话 Token 消耗降低 70%+，首字响应恢复至秒级。"}
@@ -2735,9 +2781,31 @@ function RollingMemoryTab({
 
       {/* ── Card 3: Configuration Settings ── */}
       <div className="rounded-xl bg-bg-raised/50 border border-border-subtle p-3.5 space-y-3">
-        <div className="flex items-center gap-2 font-semibold text-fg-default">
-          <Sliders size={14} className="text-brand-400" />
-          <span>{t("rolling.configTitle") || "控制与参数配置"}</span>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 font-semibold text-fg-default">
+            <Sliders size={14} className="text-brand-400" />
+            <span>{t("rolling.configTitle") || "控制与参数配置"}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.isUserCustom ? "bg-amber-500/15 text-amber-400 border border-amber-500/30" : "bg-neutral-500/15 text-fg-muted")}>
+              {data.config.isUserCustom ? (t("rolling.userCustom") || "用户自定义") : (t("rolling.systemDefault") || "系统默认")}
+            </span>
+            {data.config.isUserCustom && (
+              <button
+                type="button"
+                onClick={handleResetConfig}
+                disabled={resetting || saving}
+                className="rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:text-fg-default hover:bg-bg-hover transition-all border border-border-subtle flex items-center gap-1"
+                title={t("rolling.resetDefault") || "恢复系统默认"}
+              >
+                {resetting && <Loader2 size={10} className="animate-spin" />}
+                <span>{t("rolling.resetDefault") || "恢复默认"}</span>
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="text-[11px] text-fg-fainter leading-relaxed">
+          {t("rolling.scopeHint") || "默认继承 config.json 系统配置，此处修改保存后将作为个人自定义配置独立生效。"}
         </div>
 
         <div className="space-y-3 pt-1">
