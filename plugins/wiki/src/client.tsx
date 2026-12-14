@@ -392,7 +392,7 @@ function WikiPanel(_props: PanelProps) {
           onClick={() => setTab("rolling")}
           className={"flex-1 px-3 py-1.5 text-xs font-medium transition-colors " + (tab === "rolling" ? "text-brand-400 border-b-2 border-brand-400" : "text-fg-muted hover:text-fg-default")}
         >
-          {t("tab.rolling") || "滚动记忆"}
+          {t("tab.rolling") || "自动记忆"}
         </button>
       </div>
 
@@ -640,7 +640,7 @@ function WikiPanel(_props: PanelProps) {
               className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default transition-colors"
             >
               <ChevronLeft size={14} />
-              <span>{prevTabRef.current === "rolling" ? (t("rolling.backToRolling") || "返回滚动记忆") : (t("reader.backToList") || "Back")}</span>
+              <span>{prevTabRef.current === "rolling" ? (t("rolling.backToRolling") || "返回自动记忆") : (t("reader.backToList") || "Back")}</span>
             </button>
             {pageTitle && (
               <span className="truncate text-xs font-medium text-fg-default">{pageTitle}</span>
@@ -2706,7 +2706,7 @@ function RollingMemoryTab({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-[13px] font-semibold text-fg-default">{t("rolling.title") || "长期记忆与对话整理"}</span>
+            <span className="text-[13px] font-semibold text-fg-default">{t("rolling.title") || "自动记忆与对话整理"}</span>
             <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-neutral-500/15 text-neutral-400")}>
               {data.config.enabled ? (t("rolling.enabled") || "已启用") : (t("rolling.disabled") || "已停用")}
             </span>
@@ -2893,7 +2893,7 @@ function RollingMemoryTab({
           {/* Enabled toggle */}
           <div className="flex items-center justify-between">
             <div>
-              <div className="font-medium text-fg-default text-[12px]">{t("rolling.enableTitle") || "启用长期记忆（每日日记）"}</div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.enableTitle") || "启用自动记忆（工作日记）"}</div>
               <div className="text-[11px] text-fg-fainter">{t("rolling.enableDesc")}</div>
             </div>
             <input
