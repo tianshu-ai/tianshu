@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.159.0](https://github.com/tianshu-ai/tianshu/compare/v0.158.1...v0.159.0) (2026-12-14)
+
+
+### Features
+
+* **wiki:** rolling history context projection and auto-memory journal governance ([#806](https://github.com/tianshu-ai/tianshu/issues/806)) ([b395d78](https://github.com/tianshu-ai/tianshu/commit/b395d78f15392b4cf17c3667b1ee11583cc03653))
+
 ## [0.158.1](https://github.com/tianshu-ai/tianshu/compare/v0.158.0...v0.158.1) (2026-12-14)
 
 
