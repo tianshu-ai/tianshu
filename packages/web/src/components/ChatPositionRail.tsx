@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { User } from "lucide-react";
+import { useT } from "../hooks/useT";
 import type { MergedMessage, MergedAssistantBlock } from "../lib/merge-tool-turns";
 
 const MARKER_HEIGHT = 12; // px per marker row
@@ -23,6 +24,7 @@ export default function ChatPositionRail({
   scrollRef: React.RefObject<HTMLDivElement | null>;
   turnsBefore: number;
 }) {
+  const t = useT();
   const marksRef = useRef<HTMLDivElement>(null);
   const [visibleIds, setVisibleIds] = useState<Set<string>>(new Set());
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -72,19 +74,41 @@ export default function ChatPositionRail({
       const isCompactSummary = m.role === "assistant" && m.text?.startsWith("[Conversation summary");
       if (isCompactSummary || m.role === "system" || m.role === "tool") continue;
 
+      // Skip system-injected notices from creating turn ticks
+      const rawText = m.text || "";
+      const isInternalNotice = m.role === "user" && (
+        rawText.startsWith("[plugin-system]") ||
+        rawText.startsWith("[system note]") ||
+        rawText.startsWith("[Conversation summary") ||
+        rawText.startsWith("<!--inbox-events:")
+      );
+      if (isInternalNotice && !m.turnNumber) continue;
+
+      const currentTurn = typeof m.turnNumber === "number" && m.turnNumber > 0
+        ? m.turnNumber
+        : (m.role === "user" ? ++turnNum : turnNum);
+      if (typeof m.turnNumber === "number" && m.turnNumber > 0) {
+        turnNum = m.turnNumber;
+      }
+
       if (m.role === "user") {
         if (lastAssistant) {
-          result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: turnNum });
+          const assistantTurn = typeof lastAssistant.turnNumber === "number" && lastAssistant.turnNumber > 0
+            ? lastAssistant.turnNumber
+            : Math.max(1, currentTurn - 1);
+          result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: assistantTurn });
         }
-        turnNum++;
-        result.push({ id: m.id, role: "user", text: m.text || "", turn: turnNum });
+        result.push({ id: m.id, role: "user", text: m.text || "", turn: currentTurn });
         lastAssistant = null;
       } else if (m.role === "assistant") {
         lastAssistant = m;
       }
     }
     if (lastAssistant) {
-      result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: turnNum });
+      const assistantTurn = typeof lastAssistant.turnNumber === "number" && lastAssistant.turnNumber > 0
+        ? lastAssistant.turnNumber
+        : turnNum;
+      result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: assistantTurn });
     }
     return result;
   }, [messages, turnsBefore]);
@@ -272,7 +296,7 @@ export default function ChatPositionRail({
                   <img src="/classical/tianshu-avatar.png" alt="" className="h-3 w-3 rounded-full object-cover flex-shrink-0" />
                 )}
                 <span className="text-[11px] font-semibold text-fg-faint">
-                  {previewPos.role === "user" ? "You" : "Tianshu"}
+                  {previewPos.role === "user" ? (t("chat.roleYou") || "You") : "Tianshu"}
                 </span>
                 <span className="text-[10px] text-fg-fainter ml-auto">
                   #{previewPos.turn}

@@ -126,7 +126,10 @@ export function normalizeJournalTitle(level: JournalLevel, period: string, rawTi
 
   if (!rawTitle) return baseTitle;
 
-  const parts = rawTitle
+  const cleanRaw = rawTitle.replace(/\s*\(Draft\)$/i, "").trim();
+  if (!cleanRaw) return baseTitle;
+
+  const parts = cleanRaw
     .split(/\s+[·•]\s+/)
     .map((p) => p.trim())
     .filter(Boolean);
@@ -237,6 +240,7 @@ export interface ListedPage {
   slug: string;
   title: string;
   updatedAt?: string;
+  status?: string;
   path: string; // "<section>/<slug>"
   /** Ontology class from frontmatter, when the page declares one. The
    *  browse list groups pages by it, so the list would otherwise need a
@@ -261,6 +265,7 @@ export function listPages(userHome: string): ListedPage[] {
       let title = slug;
       let updatedAt: string | undefined;
       let type: string | undefined;
+      let status: string | undefined;
       try {
         const head = fs.readFileSync(file, "utf8").slice(0, 800);
         const t = head.match(/^title:\s*(.+)$/m);
@@ -269,6 +274,8 @@ export function listPages(userHome: string): ListedPage[] {
         if (u) updatedAt = u[1]!.trim().replace(/^"|"$/g, "");
         const ty = head.match(/^type:\s*([A-Za-z][\w-]*)\s*$/m);
         if (ty) type = ty[1];
+        const st = head.match(/^status:\s*([A-Za-z][\w-]*)\s*$/m);
+        if (st) status = st[1];
       } catch {
         /* ignore */
       }
@@ -279,6 +286,7 @@ export function listPages(userHome: string): ListedPage[] {
         updatedAt,
         path: `${section}/${slug}`,
         ...(type ? { type } : {}),
+        ...(status ? { status } : {}),
       });
     }
   }

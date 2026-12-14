@@ -6,7 +6,7 @@
 // GET /api/p/wiki/{list,read,search}. Refreshes on workspace changes.
 
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, ChevronRight, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus, User } from "lucide-react";
+import { Notebook, Search, RefreshCw, FileText, Trash2, List, Share2, Boxes, ChevronLeft, ChevronDown, ChevronRight, Sparkles, Clock, Calendar, Lightbulb, Loader2, Square, Plus, User, CheckCircle2, AlertTriangle, Sliders, Zap, Check } from "lucide-react";
 
 // react-force-graph-2d pulls in the whole d3-force / canvas stack, so
 // load it lazily — it only ships in a separate chunk fetched when the
@@ -49,6 +49,7 @@ interface WikiPage {
   slug: string;
   title: string;
   updatedAt?: string;
+  status?: string;
   path: string;
   /** Ontology class, used to split the `pages` section into kinds. */
   type?: string;
@@ -78,6 +79,13 @@ const SECTION_LABEL: Record<string, string> = {
 };
 /** Sections with many entries show this many initially; click "Show more" to expand. */
 const SECTION_PREVIEW_COUNT = 5;
+/** Format a Date in the local timezone as YYYY-MM-DD. */
+function toLocalYMD(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 /** Journal sections that grow unbounded — default collapsed when > PREVIEW. */
 const JOURNAL_SECTIONS = new Set(["journal/daily", "journal/weekly", "journal/monthly", "journal/yearly"]);
 
@@ -111,7 +119,7 @@ function displayTitle(p: { section: string; slug: string; title: string }): stri
   const period = m[1]!;
   const title = (p.title ?? "").trim();
   if (!title) return period;
-  return title.startsWith(period) ? title : `${period} · ${title}`;
+  return title.startsWith(period) || title.includes(period) ? title : `${period} · ${title}`;
 }
 
 function formatRelativeDate(iso: string, locale?: string): string {
@@ -132,7 +140,8 @@ function WikiPanel(_props: PanelProps) {
   const { MarkdownBlock, Modal } = useUiPrimitives();
   const t = usePluginT("wiki");
   const dateLoc = useDateLocale();
-  const [tab, setTab] = useState<"browse" | "indexing" | "ontology">("browse");
+  const [tab, setTab] = useState<"browse" | "indexing" | "ontology" | "rolling">("browse");
+  const prevTabRef = useRef<"browse" | "indexing" | "ontology" | "rolling">("browse");
   const [sourceFilter, setSourceFilter] = useState<"all" | "kb" | "session">("all");
   const [pages, setPages] = useState<WikiPage[]>([]);
   // Distinguishes a manual refresh (spinner in the button) from the
@@ -148,8 +157,7 @@ function WikiPanel(_props: PanelProps) {
   // Compute effective date range [from, to] as YYYY-MM-DD strings
   const dateRange = useMemo(() => {
     const now = new Date();
-    const toStr = (d: Date) => d.toISOString().slice(0, 10);
-    const to = toStr(now);
+    const to = toLocalYMD(now);
     if (rangePreset === "custom" && customFrom) {
       return { from: customFrom, to: customTo || to };
     }
@@ -157,7 +165,7 @@ function WikiPanel(_props: PanelProps) {
     const daysMap: Record<string, number> = { "7d": 7, "1m": 30, "3m": 90 };
     const days = daysMap[rangePreset] ?? 30;
     const from = new Date(now.getTime() - days * 86400000);
-    return { from: toStr(from), to };
+    return { from: toLocalYMD(from), to };
   }, [rangePreset, customFrom, customTo]);
   const [selected, setSelected] = useState<string | null>(null);
   const [markdown, setMarkdown] = useState<string>("");
@@ -247,6 +255,8 @@ function WikiPanel(_props: PanelProps) {
   }, [fetchList]);
 
   const openPage = useCallback((p: string) => {
+    prevTabRef.current = tab;
+    setTab("browse");
     setView("list");
     setSelected(p);
     // Last segment is the slug; everything before is the section, so a
@@ -266,7 +276,7 @@ function WikiPanel(_props: PanelProps) {
         setMarkdown(stripFrontmatter(raw));
       })
       .catch(() => setMarkdown(t("page.loadFailed")));
-  }, [t]);
+  }, [tab, t]);
 
   /** Extract a comparable YYYY-MM-DD date string from a page (slug or updatedAt). */
   const pageDate = useCallback((p: WikiPage): string | null => {
@@ -278,7 +288,7 @@ function WikiPanel(_props: PanelProps) {
     if (wm) {
       const jan4 = new Date(Number(wm[1]), 0, 4);
       const d = new Date(jan4.getTime() + (Number(wm[2]) - 1) * 7 * 86400000);
-      return d.toISOString().slice(0, 10);
+      return toLocalYMD(d);
     }
     // Monthly: "2026-08" → first of month
     const mm = p.slug.match(/^(\d{4}-\d{2})$/);
@@ -378,6 +388,12 @@ function WikiPanel(_props: PanelProps) {
         >
           {t("tab.ontology") || "Ontology"}
         </button>
+        <button
+          onClick={() => setTab("rolling")}
+          className={"flex-1 px-3 py-1.5 text-xs font-medium transition-colors " + (tab === "rolling" ? "text-brand-400 border-b-2 border-brand-400" : "text-fg-muted hover:text-fg-default")}
+        >
+          {t("tab.rolling") || "自动记忆"}
+        </button>
       </div>
 
       {tab === "ontology" ? (
@@ -387,6 +403,10 @@ function WikiPanel(_props: PanelProps) {
       ) : tab === "indexing" ? (
         <div className="flex-1 overflow-y-auto">
           <IndexingTab onIndexed={fetchList} />
+        </div>
+      ) : tab === "rolling" ? (
+        <div className="flex-1 overflow-y-auto">
+          <RollingMemoryTab onConsolidated={fetchList} onOpenPage={openPage} />
         </div>
       ) : (<>
       {/* Search bar — full width, clean */}
@@ -428,7 +448,7 @@ function WikiPanel(_props: PanelProps) {
             setSearchResults(null);
             if (next === "semantic" && filter.trim()) runSemanticSearch(filter);
           }}
-          title={searchMode === "semantic" ? "Switch to filter" : "Switch to semantic search"}
+          title={searchMode === "semantic" ? (t("panel.switchToFilter") || "Switch to filter") : (t("panel.switchToSemantic") || "Switch to semantic search")}
           className={
             "rounded-md p-1.5 transition-colors " +
             (searchMode === "semantic"
@@ -506,8 +526,8 @@ function WikiPanel(_props: PanelProps) {
                 if (!customFrom) {
                   const d = new Date();
                   d.setDate(d.getDate() - 30);
-                  setCustomFrom(d.toISOString().slice(0, 10));
-                  setCustomTo(new Date().toISOString().slice(0, 10));
+                  setCustomFrom(toLocalYMD(d));
+                  setCustomTo(toLocalYMD(new Date()));
                 }
               }}
               className={"rounded-full px-2 py-0.5 text-xs font-medium transition-colors " +
@@ -515,7 +535,7 @@ function WikiPanel(_props: PanelProps) {
                   ? "bg-brand-500/15 text-brand-400"
                   : "text-fg-muted hover:bg-bg-hover")}
             >
-              自定义
+              {t("filter.period.custom") || "Custom"}
             </button>
           </div>
           {/* Custom date inputs */}
@@ -609,11 +629,18 @@ function WikiPanel(_props: PanelProps) {
           {/* Back bar */}
           <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-2 py-1.5">
             <button
-              onClick={() => { setSelected(null); setMarkdown(""); setPageTitle(""); }}
+              onClick={() => {
+                setSelected(null);
+                setMarkdown("");
+                setPageTitle("");
+                if (prevTabRef.current && prevTabRef.current !== "browse") {
+                  setTab(prevTabRef.current);
+                }
+              }}
               className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default transition-colors"
             >
               <ChevronLeft size={14} />
-              <span>{t("reader.backToList") || "Back"}</span>
+              <span>{prevTabRef.current === "rolling" ? (t("rolling.backToRolling") || "返回自动记忆") : (t("reader.backToList") || "Back")}</span>
             </button>
             {pageTitle && (
               <span className="truncate text-xs font-medium text-fg-default">{pageTitle}</span>
@@ -766,8 +793,13 @@ function WikiPanel(_props: PanelProps) {
                 >
                   <FileText size={14} className="shrink-0 text-fg-fainter group-hover:text-fg-muted" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] leading-snug text-fg-muted group-hover:text-fg-default">
-                      {displayTitle(p)}
+                    <div className="flex items-center gap-1.5 truncate text-[13px] leading-snug text-fg-muted group-hover:text-fg-default">
+                      <span className="truncate">{displayTitle(p)}</span>
+                      {p.status === "draft" && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+                          {t("rolling.draftTag") || "Draft"}
+                        </span>
+                      )}
                     </div>
                     {p.updatedAt && (
                       <div className="text-xs text-fg-fainter">
@@ -2429,6 +2461,504 @@ function OntologyGraphView({ graph }: { graph: OntologyGraphPayload }) {
             {t("ontology.untypedLegend", { n: graph.stats.untyped })}
           </span>
         )}
+      </div>
+    </div>
+  );
+}
+
+
+// ─── Rolling Memory Control & Status Tab ──────────────────────────
+
+interface RollingStatusData {
+  config: {
+    enabled: boolean;
+    recentTurnsToKeep: number;
+    journalReviewBytes: number;
+    journalReviewCooldownMs: number;
+    isUserCustom?: boolean;
+  };
+  today: {
+    date: string;
+    exists: boolean;
+    title: string;
+    status: string;
+    sizeBytes: number;
+    reviewBytes: number;
+    reviewRequired: boolean;
+  };
+  pendingDrafts: Array<{
+    date: string;
+    title: string;
+    sizeBytes: number;
+    status: string;
+  }>;
+  running: boolean;
+}
+
+function RollingMemoryTab({
+  onConsolidated,
+  onOpenPage,
+}: {
+  onConsolidated?: () => void;
+  onOpenPage?: (path: string) => void;
+}) {
+  const t = usePluginT("wiki");
+  const [data, setData] = useState<RollingStatusData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [consolidating, setConsolidating] = useState(false);
+  const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Form states
+  const [enabled, setEnabled] = useState(true);
+  const [recentTurns, setRecentTurns] = useState(5);
+  const [reviewBytes, setReviewBytes] = useState(16384);
+  const [cooldownMin, setCooldownMin] = useState(60);
+  const [savedFeedback, setSavedFeedback] = useState(false);
+
+  const savingRef = useRef(false);
+  const savedTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const fetchStatus = useCallback(() => {
+    fetch(`${API_BASE}/rolling-status`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: RollingStatusData | null) => {
+        if (res) {
+          setData(res);
+          if (!savingRef.current) {
+            setEnabled(res.config.enabled);
+            setRecentTurns(res.config.recentTurnsToKeep);
+            setReviewBytes(res.config.journalReviewBytes);
+            setCooldownMin(Math.round(res.config.journalReviewCooldownMs / 60000));
+          }
+        }
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    fetchStatus();
+    const id = setInterval(fetchStatus, data?.running ? 2000 : 6000);
+    return () => clearInterval(id);
+  }, [fetchStatus, data?.running]);
+
+  const handleResetConfig = async () => {
+    setResetting(true);
+    setMsg(null);
+    try {
+      const res = await fetch(`${API_BASE}/rolling-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ reset: true }),
+      });
+      if (res.ok) {
+        setMsg({ type: "success", text: t("rolling.resetSuccess") || "已恢复推荐默认配置" });
+        fetchStatus();
+      } else {
+        setMsg({ type: "error", text: t("rolling.saveFailed") || "恢复默认失败" });
+      }
+    } catch (e) {
+      setMsg({ type: "error", text: String(e) });
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const handleUpdateConfig = async (patch: {
+    enabled?: boolean;
+    recentTurnsToKeep?: number;
+    journalReviewBytes?: number;
+    journalReviewCooldownMs?: number;
+  }) => {
+    // 1. Optimistic updates
+    if (patch.enabled !== undefined) setEnabled(patch.enabled);
+    if (patch.recentTurnsToKeep !== undefined) setRecentTurns(patch.recentTurnsToKeep);
+    if (patch.journalReviewBytes !== undefined) setReviewBytes(patch.journalReviewBytes);
+    if (patch.journalReviewCooldownMs !== undefined) setCooldownMin(Math.round(patch.journalReviewCooldownMs / 60000));
+
+    if (data) {
+      const nextReviewBytes = patch.journalReviewBytes ?? data.config.journalReviewBytes;
+      setData({
+        ...data,
+        config: {
+          ...data.config,
+          ...patch,
+          isUserCustom: true,
+        },
+        today: data.today ? {
+          ...data.today,
+          reviewBytes: nextReviewBytes,
+          reviewRequired: data.today.sizeBytes >= nextReviewBytes,
+        } : data.today,
+      });
+    }
+
+    savingRef.current = true;
+    setSaving(true);
+    setMsg(null);
+
+    try {
+      const res = await fetch(`${API_BASE}/rolling-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.config && data) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const updatedReviewBytes = json.config.journalReviewBytes;
+            return {
+              ...prev,
+              config: json.config,
+              today: prev.today ? {
+                ...prev.today,
+                reviewBytes: updatedReviewBytes,
+                reviewRequired: prev.today.sizeBytes >= updatedReviewBytes,
+              } : prev.today,
+            };
+          });
+        }
+        setSavedFeedback(true);
+        if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = setTimeout(() => {
+          setSavedFeedback(false);
+        }, 2000);
+      } else {
+        setMsg({ type: "error", text: t("rolling.saveFailed") || "保存配置失败" });
+        fetchStatus();
+      }
+    } catch (e) {
+      setMsg({ type: "error", text: String(e) });
+      fetchStatus();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleConsolidate = async (period?: string, allDrafts?: boolean) => {
+    setConsolidating(true);
+    setMsg(null);
+    try {
+      const res = await fetch(`${API_BASE}/consolidate-journal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ period, allDrafts }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setMsg({ type: "success", text: json.message || t("rolling.consolidateSuccess") || "日记已成功整理并定稿归档" });
+        fetchStatus();
+        onConsolidated?.();
+      } else {
+        setMsg({ type: "error", text: t("rolling.consolidateFailed") || "整理定稿操作失败" });
+      }
+    } catch (e) {
+      setMsg({ type: "error", text: String(e) });
+    } finally {
+      setConsolidating(false);
+    }
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="flex h-48 items-center justify-center text-xs text-fg-muted">
+        <Loader2 size={16} className="animate-spin text-brand-400 mr-2" />
+        <span>{t("rolling.loading") || "加载记忆配置与状态..."}</span>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="flex flex-col items-center justify-center h-48 gap-2 text-xs text-fg-muted p-4">
+        <AlertTriangle size={20} className="text-amber-400" />
+        <span>{t("rolling.loadFailed") || "加载状态失败，请重试"}</span>
+        <button
+          onClick={fetchStatus}
+          className="mt-2 rounded-lg border border-border-subtle bg-bg-raised hover:bg-bg-hover text-fg-default px-3 py-1.5 text-xs transition-all flex items-center gap-1.5"
+        >
+          <RefreshCw size={12} />
+          <span>{t("panel.refreshTitle") || "重试"}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const today = data.today;
+  const sizeKb = today ? (today.sizeBytes / 1024).toFixed(1) : "0";
+  const limitKb = today ? (today.reviewBytes / 1024).toFixed(1) : "16";
+  const ratio = today && today.reviewBytes > 0 ? Math.min(100, Math.round((today.sizeBytes / today.reviewBytes) * 100)) : 0;
+
+  return (
+    <div className="space-y-4 p-4 text-xs text-fg-default">
+      {/* ── Header Overview ── */}
+      <div className="flex items-center gap-3 rounded-xl bg-bg-raised/70 border border-border-subtle p-3.5">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-500/10 text-brand-400">
+          <Zap size={18} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] font-semibold text-fg-default">{t("rolling.title") || "自动记忆与对话整理"}</span>
+            <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-neutral-500/15 text-neutral-400")}>
+              {data.config.enabled ? (t("rolling.enabled") || "已启用") : (t("rolling.disabled") || "已停用")}
+            </span>
+
+          </div>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-fg-muted">
+            {t("rolling.desc") || "自动将历史长对话浓缩为每日工作日记，长对话不卡顿、关键历史记忆不丢失。"}
+          </p>
+        </div>
+      </div>
+
+      {msg && (
+        <div className={"flex items-center gap-2 rounded-lg px-3 py-2 text-xs " + (msg.type === "success" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : "bg-rose-500/10 text-rose-400 border border-rose-500/20")}>
+          {msg.type === "success" ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+          <span>{msg.text}</span>
+        </div>
+      )}
+
+      {/* ── Card 1: Today Journal Status ── */}
+      <div className="rounded-xl bg-bg-raised/50 border border-border-subtle p-3.5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Calendar size={14} className="text-brand-400" />
+            <span className="font-semibold text-fg-default">{t("rolling.todayStatus") || "今日日记状态"}</span>
+            <span className="text-fg-fainter font-mono text-[11px]">({today?.date})</span>
+          </div>
+          {today?.exists ? (
+            <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (today.status === "draft" ? "bg-amber-500/15 text-amber-400" : "bg-emerald-500/15 text-emerald-400")}>
+              {today.status === "draft" ? (t("rolling.draftBadge") || "记录中 (草稿)") : (t("rolling.activeBadge") || "已定稿归档")}
+            </span>
+          ) : (
+            <span className="text-fg-fainter text-[11px]">{t("rolling.noJournal") || "今日暂无日记"}</span>
+          )}
+        </div>
+
+        {today?.exists && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-fg-muted">
+              <span>{t("rolling.currentSize") || "当前大小"}: <strong className="text-fg-default font-mono">{sizeKb} KB</strong> / {t("rolling.threshold") || "精炼上限"}: {limitKb} KiB</span>
+              <span className="font-mono text-fg-fainter">{ratio}%</span>
+            </div>
+            {/* Progress Bar */}
+            <div className="h-1.5 w-full rounded-full bg-bg-hover overflow-hidden">
+              <div
+                className={"h-full transition-all duration-300 " + (ratio >= 100 ? "bg-amber-500" : "bg-brand-500")}
+                style={{ width: `${Math.min(100, ratio)}%` }}
+              />
+            </div>
+            {ratio >= 100 && today.status === "draft" && (
+              <div className="rounded-md bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 text-[11px] text-amber-400 flex items-center gap-1.5">
+                <AlertTriangle size={12} className="shrink-0" />
+                <span>{t("rolling.needReviewPrompt", { limitKb }) || "日记篇幅已达到建议上限，系统下次记录时将自动合并重复内容并精简。"}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 pt-1">
+          {today?.exists && (
+            <>
+              {today.status === "draft" && (
+                <button
+                  onClick={() => handleConsolidate(today.date)}
+                  disabled={consolidating}
+                  className="rounded-lg border border-brand-500/30 bg-brand-500/10 hover:bg-brand-500/20 text-brand-400 px-3 py-1.5 text-xs font-medium transition-all disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <Zap size={12} className={consolidating ? "animate-spin" : ""} />
+                  <span>{consolidating ? (t("rolling.consolidating") || "正在整理精炼...") : (t("rolling.consolidateNow") || "立即精炼定稿")}</span>
+                </button>
+              )}
+              <button
+                onClick={() => onOpenPage?.(`journal/daily/${today.date}`)}
+                className="rounded-lg border border-border-subtle hover:bg-bg-hover text-fg-muted hover:text-fg-default px-3 py-1.5 text-xs transition-all"
+              >
+                {t("rolling.viewToday") || "查看今日日记"}
+              </button>
+            </>
+          )}
+          <button
+            onClick={fetchStatus}
+            className="ml-auto rounded-lg border border-border-subtle hover:bg-bg-hover text-fg-fainter hover:text-fg-default p-1.5 transition-all"
+            title={t("panel.refreshTitle") || "刷新状态"}
+          >
+            <RefreshCw size={12} />
+          </button>
+        </div>
+      </div>
+
+      {/* ── Card 2: Pending Drafts Watchdog ── */}
+      <div className="rounded-xl bg-bg-raised/50 border border-border-subtle p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Clock size={14} className="text-amber-400" />
+            <span className="font-semibold text-fg-default">{t("rolling.watchdog") || "往期日记归档状态"}</span>
+          </div>
+          {data?.pendingDrafts && data.pendingDrafts.length > 0 && (
+            <button
+              onClick={() => handleConsolidate(undefined, true)}
+              disabled={consolidating}
+              className="rounded-md border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 px-2 py-0.5 text-[11px] font-medium transition-all"
+            >
+              {t("rolling.reconcileAll") || "一键全部定稿"}
+            </button>
+          )}
+        </div>
+
+        {data?.pendingDrafts && data.pendingDrafts.length > 0 ? (
+          <div className="space-y-1.5">
+            <p className="text-[11px] text-fg-muted">
+              {t("rolling.pendingCountDesc", { count: data.pendingDrafts.length }) || "发现往期草稿日记，建议及时定稿以保持记忆整洁。"}
+            </p>
+            <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+              {data.pendingDrafts.map((d) => (
+                <div key={d.date} className="flex items-center justify-between rounded-lg bg-bg-default px-2.5 py-1.5 border border-border-subtle">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPage?.(`journal/daily/${d.date}`)}
+                    className="truncate min-w-0 pr-2 text-left hover:underline cursor-pointer group"
+                    title={t("rolling.viewDraft") || "查看草稿"}
+                  >
+                    <span className="font-mono text-[11px] text-fg-default group-hover:text-brand-400">{d.date}</span>
+                    <span className="ml-2 text-[10px] text-fg-fainter">({(d.sizeBytes / 1024).toFixed(1)} KB)</span>
+                  </button>
+                  <button
+                    onClick={() => handleConsolidate(d.date)}
+                    disabled={consolidating}
+                    className="shrink-0 rounded px-2 py-0.5 text-[10px] font-medium bg-brand-500/10 text-brand-400 hover:bg-brand-500/20 transition-all"
+                  >
+                    {t("rolling.finalize") || "定稿"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-emerald-400 text-[11px] py-1">
+            <CheckCircle2 size={13} />
+            <span>{t("rolling.allSettled") || "所有往期日记均已整理定稿，历史记忆运转正常"}</span>
+          </div>
+        )}
+      </div>
+
+      {/* ── Card 3: Configuration Settings ── */}
+      <div className="rounded-xl bg-bg-raised/50 border border-border-subtle p-3.5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 font-semibold text-fg-default">
+            <Sliders size={14} className="text-brand-400" />
+            <span>{t("rolling.configTitle") || "记忆与整理参数配置"}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {saving ? (
+              <span className="flex items-center gap-1 text-[10px] text-brand-400 font-normal">
+                <Loader2 size={10} className="animate-spin" />
+                <span>{t("rolling.saving") || "保存中..."}</span>
+              </span>
+            ) : savedFeedback ? (
+              <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-normal">
+                <Check size={10} />
+                <span>{t("rolling.autoSaved") || "已即时生效"}</span>
+              </span>
+            ) : null}
+            <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.isUserCustom ? "bg-amber-500/15 text-amber-400 border border-amber-500/30" : "bg-neutral-500/15 text-fg-muted")}>
+              {data.config.isUserCustom ? (t("rolling.userCustom") || "个人设置") : (t("rolling.systemDefault") || "系统推荐")}
+            </span>
+            {data.config.isUserCustom && (
+              <button
+                type="button"
+                onClick={handleResetConfig}
+                disabled={resetting || saving}
+                className="rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:text-fg-default hover:bg-bg-hover transition-all border border-border-subtle flex items-center gap-1"
+                title={t("rolling.resetDefault") || "恢复系统默认"}
+              >
+                {resetting && <Loader2 size={10} className="animate-spin" />}
+                <span>{t("rolling.resetDefault") || "恢复默认"}</span>
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="text-[11px] text-fg-fainter leading-relaxed">
+          {t("rolling.scopeHint") || "当前使用推荐默认设置。更改任意选项将自动保存并立即对您的会话生效。"}
+        </div>
+
+        <div className="space-y-3 pt-1">
+          {/* Enabled toggle */}
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.enableTitle") || "启用自动记忆（工作日记）"}</div>
+              <div className="text-[11px] text-fg-fainter">{t("rolling.enableDesc")}</div>
+            </div>
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(e) => handleUpdateConfig({ enabled: e.target.checked })}
+              className="h-4 w-4 rounded border-border-subtle text-brand-500 focus:ring-brand-500/20 cursor-pointer"
+            />
+          </div>
+
+          {/* Recent Turns */}
+          <div className="flex items-center justify-between pt-1">
+            <div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.recentTurns") || "保留最近对话原文"}</div>
+              <div className="text-[11px] text-fg-fainter">{t("rolling.recentTurnsDesc")}</div>
+            </div>
+            <select
+              value={recentTurns}
+              onChange={(e) => handleUpdateConfig({ recentTurnsToKeep: Number(e.target.value) })}
+              className="rounded-lg border border-border-subtle bg-bg-default px-2.5 py-1 text-xs text-fg-default focus:border-brand-500 focus:outline-none"
+            >
+              <option value={3}>{t("rolling.turnOption3") || "3 轮 (轻量省流量)"}</option>
+              <option value={5}>{t("rolling.turnOption5") || "5 轮 (标准推荐，平衡流畅与连贯)"}</option>
+              <option value={8}>{t("rolling.turnOption8") || "8 轮 (更多上下文)"}</option>
+              <option value={10}>{t("rolling.turnOption10") || "10 轮 (完整全景)"}</option>
+            </select>
+          </div>
+
+          {/* Review Threshold Bytes */}
+          <div className="flex items-center justify-between pt-1">
+            <div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.reviewThreshold") || "单日日记大小上限"}</div>
+              <div className="text-[11px] text-fg-fainter">{t("rolling.reviewThresholdDesc")}</div>
+            </div>
+            <div className="flex items-center gap-1">
+              {[12288, 16384, 20480].map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => handleUpdateConfig({ journalReviewBytes: b })}
+                  className={"rounded px-2 py-0.5 text-[11px] font-medium border transition-all " + (reviewBytes === b ? "border-brand-500 bg-brand-500/15 text-brand-400" : "border-border-subtle text-fg-muted hover:bg-bg-hover")}
+                >
+                  {b / 1024}K
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Cooldown */}
+          <div className="flex items-center justify-between pt-1">
+            <div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.cooldown") || "自动精炼最小间隔"}</div>
+              <div className="text-[11px] text-fg-fainter">{t("rolling.cooldownDesc")}</div>
+            </div>
+            <select
+              value={cooldownMin}
+              onChange={(e) => handleUpdateConfig({ journalReviewCooldownMs: Number(e.target.value) * 60000 })}
+              className="rounded-lg border border-border-subtle bg-bg-default px-2.5 py-1 text-xs text-fg-default focus:border-brand-500 focus:outline-none"
+            >
+              <option value={30}>{t("rolling.min30") || "30 分钟"}</option>
+              <option value={60}>{t("rolling.min60") || "60 分钟 (推荐)"}</option>
+              <option value={120}>{t("rolling.min120") || "120 分钟"}</option>
+            </select>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -265,6 +265,13 @@ export interface ModelsCatalog {
    *  turns are rendered with tool calls + results elided down to short
    *  stubs; the agent can recover full text on demand via the
    *  `recall_tool_call` / `recall_range` host tools. */
+  /** Wiki-backed context projection; defaults on, retaining five recent turns. */
+  rollingWikiHistory?: {
+    enabled?: boolean;
+    recentTurnsToKeep?: number;
+    journalReviewBytes?: number;
+    journalReviewCooldownMs?: number;
+  };
   progressiveHistory?: ProgressiveHistoryConfig;
 }
 

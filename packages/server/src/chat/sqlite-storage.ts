@@ -594,7 +594,11 @@ function safeParseJson(s: string): Record<string, unknown> {
   return {};
 }
 
-function parseLegacySafeMessage(content: string, role: string): unknown {
+function parseLegacySafeMessage(
+  content: string,
+  role: string,
+  defaultTimestamp?: number,
+): unknown {
   // Try the modern path first: content should be a JSON-serialised
   // pi-ai Message. If it parses to an object with a role, use it.
   try {
@@ -604,16 +608,22 @@ function parseLegacySafeMessage(content: string, role: string): unknown {
       typeof parsed === "object" &&
       typeof (parsed as { role?: unknown }).role === "string"
     ) {
+      if (
+        defaultTimestamp &&
+        typeof (parsed as { timestamp?: unknown }).timestamp !== "number"
+      ) {
+        (parsed as { timestamp: number }).timestamp = defaultTimestamp;
+      }
       return parsed;
     }
   } catch {
     // fall through to legacy plain-text upgrade
   }
-  // Legacy plain-text upgrade — best-effort minimum viable pi-ai
+  // Legacy plain-text upgrade - best-effort minimum viable pi-ai
   // Message. We fill just enough so callers that inspect .role /
   // .content / .usage / .stopReason don't NPE; the fake
   // provider/model strings are inert (they only affect display).
-  const now = Date.now();
+  const now = defaultTimestamp ?? Date.now();
   if (role === "user") {
     return {
       role: "user",
@@ -679,7 +689,7 @@ function rowToEntry(row: MessageRow): Entry {
     // crashes on real production data. JSON.parse blowing up
     // aborts every auto-compact decision (see chat/compact-
     // decision.ts catch block).
-    const msg = parseLegacySafeMessage(row.content, row.role);
+    const msg = parseLegacySafeMessage(row.content, row.role, row.created_at);
     return { ...base, type: "message", message: msg } as MessageEntry;
   }
   const details = row.entry_details ? safeParseJson(row.entry_details) : {};

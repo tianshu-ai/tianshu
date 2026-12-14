@@ -36,6 +36,7 @@ const STRINGS: Record<Locale, Record<string, string>> = {
   en: {
     // chat composer
     "chat.placeholder": "Message Tianshu — Enter to send, Shift+Enter for newline",
+    "chat.roleYou": "You",
     "chat.stop": "Stop",
     "chat.compacting": "Compacting history…",
     "chat.context": "Context",
@@ -909,6 +910,7 @@ const STRINGS: Record<Locale, Record<string, string>> = {
   },
   zh: {
     "chat.placeholder": "发消息给天枢 — Enter 发送，Shift+Enter 换行",
+    "chat.roleYou": "你",
     "chat.stop": "停止",
     "chat.compacting": "正在压缩上下文…",
     "chat.context": "上下文",
@@ -1776,6 +1778,7 @@ const STRINGS: Record<Locale, Record<string, string>> = {
   de: {
     // chat composer
     "chat.placeholder": "Nachricht an Tianshu — Enter zum Senden, Shift+Enter für Zeilenumbruch",
+    "chat.roleYou": "Du",
     "chat.stop": "Stopp",
     "chat.compacting": "Verlauf wird komprimiert…",
     "chat.context": "Kontext",

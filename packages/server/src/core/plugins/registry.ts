@@ -1404,6 +1404,10 @@ function makePluginContext(args: {
       branding: c.branding,
       outputLanguage: c.outputLanguage,
       agentBluetooth: c.agentBluetooth,
+      // ModelsCatalog has concrete fields; ResolvedConfigShape.models is
+      // Record<string, unknown>. The cast is safe: the object IS a plain
+      // config shape, plugins read it through the SDK's generic surface.
+      models: c.models as unknown as Record<string, unknown> | undefined,
     };
   };
 

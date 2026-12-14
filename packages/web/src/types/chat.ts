@@ -80,6 +80,8 @@ export interface WireMessage {
   id: string;
   sessionId: string;
   role: "user" | "assistant" | "tool" | "system";
+  /** Real user turn number assigned to this turn (starts from 1). */
+  turnNumber?: number;
   /** Human-readable text body. May be empty for tool-only assistant turns. */
   text: string;
   /** Model thinking/reasoning content, if any. */

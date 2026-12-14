@@ -18,6 +18,7 @@
 // REST routes). Path-safe + per-user isolated by construction
 // (everything lives under the caller's userHomeDir).
 
+import { journalReviewDue, readRollingConfig, writeRollingConfig, resetRollingConfig, type WikiRollingConfig } from "./journal-review.js";
 import type {
   PluginContext,
   PluginServerExports,
@@ -129,8 +130,9 @@ import {
 // incrementally and distils each into pages across three dimensions.
 const RECORD_WIKI_STEPS = [
   "You are updating the user's LLM Wiki from their conversation timeline. Work one DAY at a time, chronologically:",
-  "1. Call wiki_next_day to fetch the next unrecorded day's raw transcript (timestamped messages, merged across all sessions) + that day's tasks + progress. If a day has high message volume, wiki_next_day yields it in consecutive chunks to fit context limits without dropping any dialogue.",
-  "2. Read it, then record the day in TWO PASSES - high-level outline first, synthesized prose second.",
+  "1. Call wiki_next_day to fetch the next unrecorded day's raw transcript (timestamped messages, merged across all sessions) + that day's tasks + progress. If a day has high message volume, wiki_next_day yields it in consecutive chunks to fit context limits without dropping any dialogue. If wiki_next_day reports reconciliationRequired=true (Day-Close Reconciliation Gate), the previous day is still in DRAFT status. Before recording the new day, read that day's draft journal with wiki_read, consolidate it into an active executive record using wiki_journal_write with mode=overwrite, and call wiki_next_day again.",
+  "2. Read the NEW chunk, then record it in TWO PASSES - outline first, synthesized prose second. Follow the daily index rules below. Always persist daily chunks using mode=append FIRST. Daily entries in mode=append automatically receive status: draft and a (Draft) title suffix. Do not review the whole day on ordinary turns.",
+  "   Only when wiki_journal_write returns reviewRequired=true, or when wiki_next_day triggers Day-Close Reconciliation Gate on day transitions, read the FULL saved daily journal with wiki_read and review against the same index rules. Consolidate and finalize using mode=overwrite (which transitions status to active and cleans the (Draft) suffix). Retain decisions, constraints, unresolved items and source turn references. Never overwrite a full day with just the latest chunk.",
   "   GRANULARITY & CONVERGENCE PRINCIPLE - a daily journal is an executive engineering log, NOT a commit replay or transcript dump.",
   "   • OUTLINE BUDGET: Aim for 5-10 overarching engineering threads per day (hard cap: 12 bullets even on busy days with 100+ turns).",
   "   • THREAD TEST (AGGREGATION RULE): Group ALL attempts, debug loops, retries, minor config tweaks, and incremental commits of the same objective into ONE single thread. A 40-turn debugging session that ended in one PR is 1 bullet, not 10. Combine minor unrelated one-off questions into a single 'Miscellaneous' bullet.",
@@ -147,7 +149,7 @@ const RECORD_WIKI_STEPS = [
   "       2. Crux / Decision: What was the primary hurdle, root cause, or design choice? (Explain the why/what, no raw logs).",
   "       3. Outcome / Artifact: What was verified, landed, or merged (PR #, commit, test green)?",
   "     Always keep the turn pointer in prose: '…(turns 12-45 → recall_range(12, 45))'. Deep details are delegated to recall_range.",
-  "   • TIME (wiki_journal_write): write the daily entry - level=daily, period=<that YYYY-MM-DD> - from the outline. Record what was VERIFIED, not only what was attempted. Link to other journal entries with [[journal/...]] where a thread continues.",
+  "   • TIME (wiki_journal_write): write the daily entry - level=daily, period=<that YYYY-MM-DD> - from the outline. Record what was VERIFIED, not only what was attempted. Preserve explicit decisions, user constraints, unfinished objectives, next actions and source turn pointers. When appending, preserve earlier unresolved items until explicitly resolved. Link to other journal entries with [[journal/...]] where a thread continues.",
   "   • TAGGING — this is the part the schema depends on. While writing the day, notice the subjects that RECUR: the same tool, system, project, person, problem, or idea showing up again and again. Give each one a tag.",
   "       - Lowercase kebab-case, in English: `a2a`, `bridge`, `context-compaction`.",
   "       - Reuse the EXACT label from earlier entries. If unsure how it was written before, search the wiki first (wiki_search) rather than inventing a variant — a synonym splits the count and the ontology pass reads the count.",
@@ -1153,6 +1155,30 @@ function buildNextDayTool(ctx: PluginContext): AgentTool {
           };
         }
         const firstDay = localDay(batch[0]!.created_at, LOCAL_TZ);
+        if (cursorMs > 0) {
+          const prevDay = localDay(cursorMs, LOCAL_TZ);
+          if (prevDay !== firstDay) {
+            const prevJournal = readPage(home, "journal/daily", prevDay);
+            if (prevJournal && /^status:\s*["']?draft["']?/m.test(prevJournal)) {
+              return {
+                ok: true,
+                text: [
+                  `Day-Close Reconciliation Gate: The daily journal for ${prevDay} is still in DRAFT status (status: draft).`,
+                  `Before opening and recording new messages for ${firstDay}, you must reconcile and finalize ${prevDay}:`,
+                  `1. Read the full draft journal with wiki_read(path: "journal/daily/${prevDay}").`,
+                  `2. Consolidate and clean up the outline and S-O-D records (eliminate duplicate outlines, unify engineering records, preserve source turn references).`,
+                  `3. Overwrite the page using wiki_journal_write with level="daily", period="${prevDay}", mode="overwrite". This marks status as "active" and removes the (Draft) flag.`,
+                  `4. After finalizing ${prevDay}, call wiki_next_day again to proceed with ${firstDay}.`,
+                ].join("\n"),
+                data: {
+                  reconciliationRequired: true,
+                  pendingDay: prevDay,
+                  nextDay: firstDay,
+                },
+              };
+            }
+          }
+        }
         const dayMsgs = batch.filter((m) => localDay(m.created_at, LOCAL_TZ) === firstDay);
         // If the 2000-row batch was ALL the same day and there may be
         // more of that day beyond it, pull the rest of that day too so we
@@ -1326,7 +1352,7 @@ function buildResetTool(): AgentTool {
   };
 }
 
-function buildDayDoneTool(): AgentTool {
+function buildDayDoneTool(pctx?: PluginContext): AgentTool {
   return {
     available: isWikiWorker,
     schema: {
@@ -1342,12 +1368,14 @@ function buildDayDoneTool(): AgentTool {
       let ms = typeof p.throughMs === "number" ? p.throughMs : 0;
       let day: string | null = null;
       let isDayComplete = true;
+      let journalWrittenThroughMs = 0;
       try {
         const markerPath = path.join(wikiRoot(tctx.userHomeDir), ".wiki", "current-day.json");
         const marker = JSON.parse(fs.readFileSync(markerPath, "utf8")) as {
           day?: string;
           endMs?: number;
           isDayComplete?: boolean;
+          journalWrittenThroughMs?: number;
         };
         if (typeof marker.endMs === "number" && marker.endMs > 0) {
           if (ms && Math.abs(ms - marker.endMs) > 1000) {
@@ -1359,12 +1387,26 @@ function buildDayDoneTool(): AgentTool {
           ms = marker.endMs;
           day = marker.day ?? null;
           isDayComplete = marker.isDayComplete ?? true;
+          journalWrittenThroughMs = marker.journalWrittenThroughMs ?? 0;
         }
       } catch {
         /* no marker: fall back to the argument, validated below */
       }
       if (!ms) return { ok: false, text: "throughMs is required (use the value from wiki_next_day)." };
+      const journal = day ? readPage(tctx.userHomeDir, "journal/daily", day) : null;
+      if (journalWrittenThroughMs !== ms || !journal || !/recall_range\(\s*\d+\s*,\s*\d+\s*\)/.test(journal)) {
+        return { ok: false, text: "Persist the current daily journal with source turn references before advancing the cursor." };
+      }
       setCursor(tctx.userHomeDir, ms);
+      try {
+        pctx?.broadcast("plugin_event", {
+          event: "wiki:day_done",
+          throughMs: ms,
+          day,
+        });
+      } catch {
+        /* best-effort */
+      }
       if (ontologyRunKeys.has(runKey(tctx.tenantId, tctx.userId) + ":ontology")) {
         pushOntologyLog(
           runKey(tctx.tenantId, tctx.userId) + ":ontology",
@@ -1467,7 +1509,7 @@ function buildMigrateJournalTitlesTool(): AgentTool {
   };
 }
 
-function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): AgentTool {
+function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig, pctx?: PluginContext): AgentTool {
   return {
     available: isWikiWorker,
     schema: {
@@ -1475,6 +1517,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
       description:
         "Create or overwrite a time-journal entry. Levels: daily (period YYYY-MM-DD), weekly (YYYY-Www, ISO week), monthly (YYYY-MM), yearly (YYYY). Fill `daily` as you process each day's sessions — note what was done that day and cross-link the topics/projects/concepts it touched with [[wikilinks]] (a day can span several topics; a topic can span several days). Recompute `weekly` by reading that week's dailies, `monthly` from its weeks, `yearly` from its months (roll-ups summarise, don't repeat detail; link down to the child entries). Writing is idempotent — safe to rewrite.",
       parameters: Type.Object({
+        mode: Type.Optional(Type.String({ description: "append | overwrite. Daily defaults to append; use overwrite only after reading and reviewing the complete day. Roll-ups default to overwrite." })),
         level: Type.String({ description: "daily | weekly | monthly | yearly" }),
         period: Type.String({
           description: "Period key: daily=YYYY-MM-DD, weekly=YYYY-Www, monthly=YYYY-MM, yearly=YYYY.",
@@ -1548,7 +1591,8 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         ? [...new Set(p.tags.map((t) => (typeof t === "string" ? normalizeTag(t) : "")).filter(Boolean))]
         : undefined;
 
-      const mode = String(p.mode ?? "overwrite").trim().toLowerCase();
+      const mode = String(p.mode ?? (level === "daily" ? "append" : "overwrite")).trim().toLowerCase();
+      if (mode !== "append" && mode !== "overwrite") return { ok: false, text: "mode must be append or overwrite" };
       let finalBody = body;
       let finalLinks = links;
       let finalTags = tags;
@@ -1578,9 +1622,14 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           }
           finalBody = `${existingBody.trim()}\n\n---\n\n${body}`;
         } catch (err) {
-          ctx.log.warn(`[wiki/journal] failed to read existing file for append: ${err}`);
+          return { ok: false, text: `Cannot append: failed to read existing journal; old journal and cursor retained: ${err}` };
         }
       }
+
+      const isDraft = mode === "append";
+      const status = isDraft ? "draft" : "active";
+      const cleanTitle = title.replace(/\s*\(Draft\)$/i, "");
+      const finalTitle = isDraft ? `${cleanTitle} (Draft)` : cleanTitle;
 
       const content = renderPage(
         {
@@ -1588,9 +1637,9 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           level,
           period,
           periodLabel: label,
-          title,
+          title: finalTitle,
           updatedAt: new Date().toISOString(),
-          status: "active",
+          status,
           links: finalLinks,
           tags: finalTags,
         },
@@ -1600,6 +1649,62 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
         writePage(file, content);
       } catch (err) {
         return { ok: false, text: `write failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      try {
+        pctx?.broadcast("plugin_event", {
+          event: "wiki:journal_written",
+          section,
+          period,
+        });
+      } catch {
+        /* best-effort */
+      }
+      if (level === "daily" && mode === "overwrite") {
+        try {
+          const reviewDir = path.join(wikiRoot(ctx.userHomeDir), ".wiki");
+          const reviewFile = path.join(reviewDir, `journal-review-${period}.json`);
+          if (fs.existsSync(reviewFile)) {
+            fs.unlinkSync(reviewFile);
+          }
+        } catch { /* ignore */ }
+      }
+      // Cheap size-based review scheduling, persisted across worker/server lifetimes.
+      let reviewHint = "";
+      if (level === "daily" && mode === "append") {
+        try {
+          const reviewDir = path.join(wikiRoot(ctx.userHomeDir), ".wiki");
+          const reviewFile = path.join(reviewDir, `journal-review-${period}.json`);
+          let lastRequestedAt = 0;
+          if (fs.existsSync(reviewFile)) {
+            lastRequestedAt = Number(JSON.parse(fs.readFileSync(reviewFile, "utf8")).lastRequestedAt) || 0;
+          }
+          const now = Date.now();
+          const bytes = Buffer.byteLength(finalBody, "utf8");
+          const rollingCfg = readRollingConfig(
+            wikiRoot(ctx.userHomeDir),
+            (pctx?.tenantConfig as Record<string, unknown> | undefined)?.models as { rollingWikiHistory?: Partial<WikiRollingConfig> } | undefined,
+            pctx?.pluginConfig as Partial<WikiRollingConfig> | undefined,
+          );
+          const thresholdBytes = rollingCfg.journalReviewBytes;
+          const cooldownMs = rollingCfg.journalReviewCooldownMs;
+          if (journalReviewDue(bytes, lastRequestedAt, now, thresholdBytes, cooldownMs)) {
+            fs.mkdirSync(reviewDir, { recursive: true });
+            fs.writeFileSync(reviewFile, JSON.stringify({ lastRequestedAt: now }), "utf8");
+            reviewHint = `; reviewRequired=true (${bytes} UTF-8 bytes). Read the FULL saved journal and review against daily index rules; overwrite only if necessary. Preserve decisions, constraints, unresolved items and source pointers.`;
+          }
+        } catch (err) {
+          ctx.log.warn(`[wiki/journal] review scheduling deferred: ${err}`);
+        }
+      }
+      // Certify only a successfully persisted write for the in-flight chunk.
+      if (level === "daily") {
+        try {
+          const markerPath = path.join(wikiRoot(ctx.userHomeDir), ".wiki", "current-day.json");
+          const marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
+          if (marker.day === period && Number.isFinite(marker.endMs)) {
+            fs.writeFileSync(markerPath, JSON.stringify({ ...marker, journalWrittenThroughMs: marker.endMs }), "utf8");
+          }
+        } catch { /* No certification means day_done retains the old cursor. */ }
       }
       // Only daily entries see raw days, so only they feed the tally.
       // Weekly/monthly/yearly carry the same tags upward for reading, but
@@ -1626,7 +1731,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           new WikiIndex(db, ctx.userId),
           cfg,
           `${section}/${period}`,
-          `${title}\n\n${body}`,
+          `${title}\n\n${finalBody}`,
         );
         if (!emb.ok) {
           ctx.log.warn(
@@ -1634,7 +1739,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           );
           return {
             ok: true,
-            text: `wrote ${section}/${period} — ⚠️ semantic index NOT updated (embedding failed: ${emb.reason}). The page is saved but won't be semantically searchable until the embedding model is reachable.`,
+            text: `wrote ${section}/${period} — ⚠️ semantic index NOT updated (embedding failed: ${emb.reason}). The page is saved but won't be semantically searchable until the embedding model is reachable.${reviewHint}`,
           };
         }
         ctx.log.info(`[wiki/embed] journal_write ${section}/${period} → indexed`);
@@ -1643,7 +1748,7 @@ function buildJournalWriteTool(db: TenantDbHandle, cfg?: EmbeddingConfig): Agent
           `[wiki/embed] journal_write ${section}/${period} SKIPPED — no embedding config in this context`,
         );
       }
-      return { ok: true, text: `wrote ${section}/${period}` };
+      return { ok: true, text: `wrote ${section}/${period}${reviewHint}` };
     },
   };
 }
@@ -2824,6 +2929,7 @@ function userIdFromReq(req: Request): string {
 function buildRoutes(
   ctx: PluginContext,
   cfg?: EmbeddingConfig,
+  rolling?: { start?: (userId: string) => void },
 ): Record<string, PluginRouteHandler> {
   const list: PluginRouteHandler = (req: Request, res: Response) => {
     const userId = userIdFromReq(req);
@@ -3055,21 +3161,15 @@ function buildRoutes(
     });
   };
 
-  const record: PluginRouteHandler = (req: Request, res: Response) => {
-    const userId = userIdFromReq(req);
-    if (!userId) return void res.status(401).json({ error: "no user context" });
+  const startRecord = (userId: string, parentSessionId: string | null = null): { started: boolean; reason?: string } => {
     const key = runKey(ctx.tenantId, userId);
     if (running.has(key)) {
-      return void res.json({ started: false, reason: "a wiki update is already running" });
+      return { started: false, reason: "a wiki update is already running" };
     }
     const runner = ctx.capabilities.get<AgentLoopRunner>("host.agentLoop");
     if (!runner) {
-      return void res.status(503).json({ error: "host.agentLoop unavailable" });
+      return { started: false, reason: "host.agentLoop unavailable" };
     }
-    const parentSessionId =
-      typeof (req.body as { sessionId?: unknown })?.sessionId === "string"
-        ? (req.body as { sessionId: string }).sessionId
-        : null;
 
     running.add(key);
     const ac = new AbortController();
@@ -3146,7 +3246,16 @@ toolScope: "explicit",
       }
     })();
 
-    res.json({ started: true });
+    return { started: true };
+  };
+  if (rolling) rolling.start = (userId) => {
+    if (readCursor(ctx.userHomeDir(userId)).cursorMs < messageTimeSpan(ctx.db, userId).max) startRecord(userId);
+  };
+  const record: PluginRouteHandler = (req, res) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId : null;
+    res.json(startRecord(userId, sessionId));
   };
 
   // Rebuild the semantic index from every existing page. Panel-only
@@ -4944,7 +5053,145 @@ toolScope: "explicit",
     });
   };
 
-  return { list, read, search, "semantic-search": semanticSearchRoute, status, lint, record, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, ontology: ontologyGet, "ontology-save": ontologyPut, "ontology-refine": ontologyRefine, "ontology-status": ontologyStatus, "ontology-apply": ontologyApplyProposal,
+
+  // Rolling context & journal convergence status
+  const rollingStatusRoute: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const home = ctx.userHomeDir(userId);
+    const cfg = readRollingConfig(home, (ctx.tenantConfig as Record<string, unknown> | undefined)?.models as { rollingWikiHistory?: Partial<WikiRollingConfig> } | undefined, ctx.pluginConfig as Partial<WikiRollingConfig> | undefined);
+    const today = localDay(Date.now(), LOCAL_TZ);
+
+    const dailyDir = path.join(wikiRoot(home), "journal", "daily");
+    let todayInfo = {
+      date: today,
+      exists: false,
+      title: "",
+      status: "active",
+      sizeBytes: 0,
+      reviewBytes: cfg.journalReviewBytes,
+      reviewRequired: false,
+    };
+
+    const pendingDrafts: Array<{ date: string; title: string; sizeBytes: number; status: string }> = [];
+
+    if (fs.existsSync(dailyDir)) {
+      const files = fs.readdirSync(dailyDir).filter((f) => f.endsWith(".md")).sort();
+      for (const f of files) {
+        const period = f.slice(0, -3);
+        const fPath = path.join(dailyDir, f);
+        const stat = fs.statSync(fPath);
+        const content = fs.readFileSync(fPath, "utf-8");
+        const isDraft = /^status:\s*["']?draft["']?/m.test(content);
+        const titleMatch = content.match(/^title:\s*["']([^"']+)["']/m);
+        const title = titleMatch ? titleMatch[1] : `Daily · ${period}`;
+
+        if (period === today) {
+          todayInfo = {
+            date: today,
+            exists: true,
+            title,
+            status: isDraft ? "draft" : "active",
+            sizeBytes: stat.size,
+            reviewBytes: cfg.journalReviewBytes,
+            reviewRequired: stat.size >= cfg.journalReviewBytes,
+          };
+        }
+        if (isDraft) {
+          pendingDrafts.push({
+            date: period,
+            title,
+            sizeBytes: stat.size,
+            status: "draft",
+          });
+        }
+      }
+    }
+
+    const key = runKey(ctx.tenantId, userId);
+    res.json({
+      config: cfg,
+      today: todayInfo,
+      pendingDrafts,
+      running: running.has(key),
+    });
+  };
+
+  const rollingConfigRoute: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const home = ctx.userHomeDir(userId);
+    const body = (req.body as (Partial<WikiRollingConfig> & { reset?: boolean }) | undefined) ?? {};
+    if (body.reset) {
+      resetRollingConfig(home);
+      const restored = readRollingConfig(home, (ctx.tenantConfig as Record<string, unknown> | undefined)?.models as { rollingWikiHistory?: Partial<WikiRollingConfig> } | undefined, ctx.pluginConfig as Partial<WikiRollingConfig> | undefined);
+      ctx.broadcast("status", { type: "rolling-config-updated", config: restored });
+      return void res.json({ ok: true, config: restored, message: "Reset to system defaults" });
+    }
+    const updated = writeRollingConfig(home, body);
+    ctx.broadcast("status", { type: "rolling-config-updated", config: updated });
+    res.json({ ok: true, config: updated });
+  };
+
+  const consolidateJournalRoute: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) return void res.status(401).json({ error: "no user context" });
+    const home = ctx.userHomeDir(userId);
+    const body = (req.body as { period?: string; allDrafts?: boolean } | undefined) ?? {};
+    const targetPeriod = body.period || localDay(Date.now(), LOCAL_TZ);
+
+    const periodsToProcess: string[] = [];
+    if (body.allDrafts) {
+      const dailyDir = path.join(wikiRoot(home), "journal", "daily");
+      if (fs.existsSync(dailyDir)) {
+        for (const f of fs.readdirSync(dailyDir)) {
+          if (f.endsWith(".md")) {
+            const period = f.slice(0, -3);
+            const content = fs.readFileSync(path.join(dailyDir, f), "utf-8");
+            if (/^status:\s*["']?draft["']?/m.test(content)) {
+              periodsToProcess.push(period);
+            }
+          }
+        }
+      }
+    } else {
+      periodsToProcess.push(targetPeriod);
+    }
+
+    if (!periodsToProcess.length) {
+      return void res.json({ ok: true, message: "No draft journals to consolidate.", updatedPeriods: [] });
+    }
+
+    const updated: string[] = [];
+    for (const period of periodsToProcess) {
+      const page = readPage(home, "journal/daily", period);
+      if (!page) continue;
+
+      let nextContent = page;
+      if (/^status:\s*["']?draft["']?/m.test(nextContent)) {
+        nextContent = nextContent.replace(/^status:\s*["']?draft["']?/m, "status: active");
+      } else if (!/^status:/m.test(nextContent)) {
+        nextContent = nextContent.replace(/^---\n/, "---\nstatus: active\n");
+      }
+      nextContent = nextContent.replace(/^(title:\s*["'][^"']*?)\s*\(Draft\)(["'])/m, "$1$2");
+
+      writePage(path.join(wikiRoot(home), "journal", "daily", `${period}.md`), nextContent);
+      const cooldownFile = path.join(wikiRoot(home), ".wiki", `journal-review-${period}.json`);
+      if (fs.existsSync(cooldownFile)) {
+        try { fs.unlinkSync(cooldownFile); } catch { /* ignore */ }
+      }
+      updated.push(period);
+    }
+
+    ctx.broadcast("status", { type: "journal-consolidated", periods: updated });
+    res.json({
+      ok: true,
+      message: `Consolidated ${updated.length} journal(s) to active status.`,
+      updatedPeriods: updated,
+    });
+  };
+
+  return { list, read, search, "semantic-search": semanticSearchRoute, status, lint, record, reset, graph, reindex, "embedding-status": embeddingStatus, coverage, "fill-gaps": fillGaps, "rolling-status": rollingStatusRoute, "rolling-config": rollingConfigRoute, "consolidate-journal": consolidateJournalRoute, ontology: ontologyGet, "ontology-save": ontologyPut, "ontology-refine": ontologyRefine, "ontology-status": ontologyStatus, "ontology-apply": ontologyApplyProposal,
     "ontology-migrate": ontologyMigrate,
     "ontology-migrate-status": ontologyMigrateStatus,
     "ontology-proposal": ontologyProposalGet,
@@ -4999,7 +5246,7 @@ const plugin: PluginServerModule = {
     );
     const toolExports = {
         WikiNextDayTool: buildNextDayTool(ctx),
-        WikiDayDoneTool: buildDayDoneTool(),
+        WikiDayDoneTool: buildDayDoneTool(ctx),
         WikiListSourcesTool: buildListSourcesTool(),
         WikiListPagesTool: buildListPagesTool(),
         WikiReadTool: buildReadTool(),
@@ -5007,7 +5254,7 @@ const plugin: PluginServerModule = {
         WikiWritePageTool: buildWritePageTool(ctx.db, cfg),
         WikiDeletePageTool: buildDeletePageTool(ctx.db, cfg),
         WikiLintTool: buildLintTool(),
-        WikiJournalWriteTool: buildJournalWriteTool(ctx.db, cfg),
+        WikiJournalWriteTool: buildJournalWriteTool(ctx.db, cfg, ctx),
         WikiMigrateJournalTitlesTool: buildMigrateJournalTitlesTool(),
         WikiResetTool: buildResetTool(),
         WikiKbStatusTool: buildKbStatusTool(),
@@ -5030,10 +5277,41 @@ const plugin: PluginServerModule = {
         .map((t) => t.schema.name)
         .join(", ")})`,
     );
+    const rolling: { start?: (userId: string) => void } = {};
+    const routes = buildRoutes(ctx, cfg, rolling);
+    const ingest = {
+      ...buildIngestCapability(ctx),
+      afterTurn(userId: string) { rolling.start?.(userId); },
+      getConfig(userId: string) {
+        const home = ctx.userHomeDir(userId);
+        return readRollingConfig(home, (ctx.tenantConfig as Record<string, unknown> | undefined)?.models as { rollingWikiHistory?: Partial<WikiRollingConfig> } | undefined, ctx.pluginConfig as Partial<WikiRollingConfig> | undefined);
+      },
+      readMemory(userId: string, sessionId: string) {
+        const home = ctx.userHomeDir(userId);
+        const throughMs = readCursor(home).cursorMs;
+        if (!Number.isFinite(throughMs) || throughMs <= 0) return null;
+        const rows = ctx.db.prepare<[string, string, number], { created_at: number }>(
+          `SELECT m.created_at FROM messages m JOIN sessions s ON s.id=m.session_id
+           WHERE s.user_id=? AND s.id=? AND (m.entry_type IS NULL OR m.entry_type='message') AND m.created_at<=? AND m.role IN ('user','assistant')
+           ORDER BY m.created_at`,
+        ).all(userId, sessionId, throughMs);
+        const days = [...new Set(rows.map(r => localDay(r.created_at, LOCAL_TZ)))];
+        if (!days.length) return null;
+        const parts: string[] = [];
+        for (const day of days) {
+          const page = readPage(home, "journal/daily", day);
+          if (!page || !/recall_range\(\s*\d+\s*,\s*\d+\s*\)/.test(page)) return null;
+          parts.push(`[[journal/daily/${day}]]\n${page}`);
+        }
+        const text = parts.join("\n\n");
+        // Never truncate the replacement memory: fall back to raw history.
+        return text.length <= 24000 ? { throughMs, text } : null;
+      },
+    };
     return {
       tools: toolExports,
-      routes: buildRoutes(ctx, cfg),
-      capabilityProviders: { "wiki.ingest": buildIngestCapability(ctx) },
+      routes,
+      capabilityProviders: { "wiki.ingest": ingest },
       // Per-turn map of the vault: classes, hubs, journal span. Reading it
       // costs a directory scan, which is cheaper than the agent probing
       // with searches it would otherwise have to guess at.

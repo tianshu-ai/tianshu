@@ -93,6 +93,8 @@ interface ChatState {
 
   // conversation
   messages: WireMessage[];
+  /** Authoritative session for edits; never inferred from visible history. */
+  activeSessionId: string | null;
   /** True iff the server reports older messages exist beyond the
    *  oldest one currently in `messages`. Drives the "Load earlier"
    *  button visibility. False after a successful page that
@@ -301,6 +303,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   meError: null,
 
   messages: [],
+  activeSessionId: null,
   hasMoreHistory: false,
   turnsBefore: 0,
   loadingMore: false,
@@ -473,7 +476,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const msgs = (s.isStreaming || s._awaitingResponse)
           ? [...m.messages, { id: STREAMING_ID, sessionId: "", role: "assistant" as const, text: "", createdAt: Date.now() }]
           : m.messages;
-        return { messages: msgs, hasMoreHistory: m.hasMore, turnsBefore: m.turnsBefore ?? 0, loadingMore: false, _scrollGeneration: s._scrollGeneration + 1, _hasMoreAfter: false };
+        return { messages: msgs, activeSessionId: m.activeSessionId ?? s.viewingSessionId ?? s.activeSessionId, hasMoreHistory: m.hasMore, turnsBefore: m.turnsBefore ?? 0, loadingMore: false, _scrollGeneration: s._scrollGeneration + 1, _hasMoreAfter: false };
       }),
     );
     tianshuWs.on("history_page", (m) =>
@@ -1139,6 +1142,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   selectSession: (sessionId, channelId) => {
     set({
       viewingSessionId: sessionId,
+      activeSessionId: null,
       viewingChannelId: sessionId ? (channelId ?? null) : null,
       messages: [],
       hasMoreHistory: false,
