@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.158.1](https://github.com/tianshu-ai/tianshu/compare/v0.158.0...v0.158.1) (2026-12-14)
+
+
+### Performance
+
+* **chat:** stabilize system prompt for prefix caching and normalize per-turn user context ([#804](https://github.com/tianshu-ai/tianshu/issues/804)) ([1832d0e](https://github.com/tianshu-ai/tianshu/commit/1832d0ee850fba8e58fc9dfd85f4e9a2e4c5969c))
+
 ## [0.158.0](https://github.com/tianshu-ai/tianshu/compare/v0.157.1...v0.158.0) (2026-12-12)
 
 
