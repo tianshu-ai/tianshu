@@ -134,6 +134,7 @@ function WikiPanel(_props: PanelProps) {
   const t = usePluginT("wiki");
   const dateLoc = useDateLocale();
   const [tab, setTab] = useState<"browse" | "indexing" | "ontology" | "rolling">("browse");
+  const prevTabRef = useRef<"browse" | "indexing" | "ontology" | "rolling">("browse");
   const [sourceFilter, setSourceFilter] = useState<"all" | "kb" | "session">("all");
   const [pages, setPages] = useState<WikiPage[]>([]);
   // Distinguishes a manual refresh (spinner in the button) from the
@@ -248,6 +249,8 @@ function WikiPanel(_props: PanelProps) {
   }, [fetchList]);
 
   const openPage = useCallback((p: string) => {
+    prevTabRef.current = tab;
+    setTab("browse");
     setView("list");
     setSelected(p);
     // Last segment is the slug; everything before is the section, so a
@@ -267,7 +270,7 @@ function WikiPanel(_props: PanelProps) {
         setMarkdown(stripFrontmatter(raw));
       })
       .catch(() => setMarkdown(t("page.loadFailed")));
-  }, [t]);
+  }, [tab, t]);
 
   /** Extract a comparable YYYY-MM-DD date string from a page (slug or updatedAt). */
   const pageDate = useCallback((p: WikiPage): string | null => {
@@ -620,11 +623,18 @@ function WikiPanel(_props: PanelProps) {
           {/* Back bar */}
           <div className="flex flex-shrink-0 items-center gap-2 border-b border-border-subtle px-2 py-1.5">
             <button
-              onClick={() => { setSelected(null); setMarkdown(""); setPageTitle(""); }}
+              onClick={() => {
+                setSelected(null);
+                setMarkdown("");
+                setPageTitle("");
+                if (prevTabRef.current && prevTabRef.current !== "browse") {
+                  setTab(prevTabRef.current);
+                }
+              }}
               className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg-default transition-colors"
             >
               <ChevronLeft size={14} />
-              <span>{t("reader.backToList") || "Back"}</span>
+              <span>{prevTabRef.current === "rolling" ? (t("rolling.backToRolling") || "返回滚动记忆") : (t("reader.backToList") || "Back")}</span>
             </button>
             {pageTitle && (
               <span className="truncate text-xs font-medium text-fg-default">{pageTitle}</span>
@@ -2756,10 +2766,15 @@ function RollingMemoryTab({
             <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
               {data.pendingDrafts.map((d) => (
                 <div key={d.date} className="flex items-center justify-between rounded-lg bg-bg-default px-2.5 py-1.5 border border-border-subtle">
-                  <div className="truncate min-w-0 pr-2">
-                    <span className="font-mono text-[11px] text-fg-default">{d.date}</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPage?.(`journal/daily/${d.date}`)}
+                    className="truncate min-w-0 pr-2 text-left hover:underline cursor-pointer group"
+                    title={t("rolling.viewDraft") || "查看草稿"}
+                  >
+                    <span className="font-mono text-[11px] text-fg-default group-hover:text-brand-400">{d.date}</span>
                     <span className="ml-2 text-[10px] text-fg-fainter">({(d.sizeBytes / 1024).toFixed(1)} KB)</span>
-                  </div>
+                  </button>
                   <button
                     onClick={() => handleConsolidate(d.date)}
                     disabled={consolidating}

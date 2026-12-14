@@ -288,5 +288,7 @@
   "rolling.userCustom": "用户自定义",
   "rolling.resetDefault": "恢复系统默认",
   "rolling.resetSuccess": "已恢复系统默认配置",
-  "rolling.scopeHint": "默认继承 config.json 系统配置，此处修改保存后将作为个人自定义配置独立生效。"
+  "rolling.scopeHint": "默认继承 config.json 系统配置，此处修改保存后将作为个人自定义配置独立生效。",
+  "rolling.backToRolling": "返回滚动记忆",
+  "rolling.viewDraft": "查看草稿"
 }
