@@ -158,7 +158,7 @@ export type ServerMsg =
    * the client whether older pages exist (drives the "Load
    * earlier" button visibility).
    */
-  | { type: "history"; messages: WireMessage[]; hasMore: boolean; turnsBefore?: number }
+  | { type: "history"; messages: WireMessage[]; hasMore: boolean; turnsBefore?: number; activeSessionId?: string }
   /**
    * Prepends an older page to the client's current message list.
    * Sent in response to `history_more`. `messages` are still in
@@ -484,6 +484,8 @@ export interface WireMessage {
   id: string;
   sessionId: string;
   role: ChatMessage["role"];
+  /** Real user turn number assigned to this turn (starts from 1). */
+  turnNumber?: number;
   /** Human-readable text. Empty string for tool-only assistant turns. */
   text: string;
   /** Model thinking/reasoning content, if any. */
@@ -567,6 +569,7 @@ export function toWire(m: ChatMessage, opts: ToWireOpts = {}): WireMessage {
     sessionId: m.sessionId,
     role: m.role,
     createdAt: m.createdAt,
+    ...(typeof m.turnNumber === "number" && m.turnNumber > 0 ? { turnNumber: m.turnNumber } : {}),
   };
 
   // Try parsing the content as a structured pi-ai Message; fall back

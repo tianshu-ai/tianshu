@@ -415,6 +415,12 @@ export function classifyError(err: unknown): RetryClassification {
   const status = extractStatus(err, text);
   const retryAfterMs = extractRetryAfterMs(err, text);
 
+  // Gateways can wrap deterministic input errors in an InternalError/500.
+  // Prefer the actual validation failure over the outer transport status.
+  if (/\b(?:invalid[ _-](?:argument|request|parameter)|bad request|validation[ _-](?:error|failed)|context[ _-]length[ _-]exceeded|maximum context length|too many tokens)\b/.test(text)) {
+    return { retriable: false, authFailure: false, rateLimited: false, kind: "input" };
+  }
+
   if (status !== undefined) {
     if (status === 429) {
       return {
@@ -455,6 +461,13 @@ export function classifyError(err: unknown): RetryClassification {
     text.includes("429")
   ) {
     return { retriable: true, authFailure: false, rateLimited: true, retryAfterMs, kind: "rate-limit" };
+  }
+
+  // SAP/Vertex gateways may return only nested (even JSON-encoded)
+  // InternalError text, with no HTTP status. Match explicit transient
+  // signals, not UPSTREAM_LLM_ERROR alone: that wrapper can hide 4xx too.
+  if (/\b(?:internal[ _-]?(?:server[ _-]?)?error|service[ _-]unavailable|bad[ _-]gateway|gateway[ _-]timeout)\b/.test(text)) {
+    return { retriable: true, authFailure: false, rateLimited: false, retryAfterMs, kind: "upstream" };
   }
 
   if (NETWORK_HINTS.some((h) => text.includes(h))) {

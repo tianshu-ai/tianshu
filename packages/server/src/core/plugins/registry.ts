@@ -1404,6 +1404,7 @@ function makePluginContext(args: {
       branding: c.branding,
       outputLanguage: c.outputLanguage,
       agentBluetooth: c.agentBluetooth,
+      models: c.models,
     };
   };
 

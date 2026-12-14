@@ -26,6 +26,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | "tool" | "system";
   content: string;
   createdAt: number;
+  turnNumber?: number | null;
 }
 
 export interface ChatSession {
@@ -440,7 +441,7 @@ export function listMessagesForSessionPage(
             created_at: number;
           }
         >(
-          `SELECT id, session_id, role, content, created_at
+          `SELECT id, session_id, role, content, created_at, turn_number
              FROM messages
             WHERE session_id = ?
               AND (created_at < ? OR (created_at = ? AND id < ?))
@@ -459,7 +460,7 @@ export function listMessagesForSessionPage(
             created_at: number;
           }
         >(
-          `SELECT id, session_id, role, content, created_at
+          `SELECT id, session_id, role, content, created_at, turn_number
              FROM messages
             WHERE session_id = ?
             ORDER BY created_at DESC, id DESC
@@ -476,22 +477,23 @@ export function listMessagesForSessionPage(
   let turnsBefore = 0;
   if (trimmed.length > 0) {
     const oldest = trimmed[0];
-    const countRow = ctx.db
-      .prepare<[string, number], { c: number }>(
-        `SELECT count(*) as c FROM messages
+    const maxTurnRow = ctx.db
+      .prepare<[string, number], { max_turn: number | null; c: number }>(
+        `SELECT MAX(turn_number) as max_turn, count(*) as c FROM messages
          WHERE session_id = ? AND role = 'user' AND created_at < ?`,
       )
       .get(sessionId, oldest.created_at);
-    turnsBefore = countRow?.c ?? 0;
+    turnsBefore = maxTurnRow?.max_turn ?? maxTurnRow?.c ?? 0;
   }
 
   return {
-    messages: trimmed.map((r) => ({
+    messages: trimmed.map((r: any) => ({
       id: r.id,
       sessionId: r.session_id,
       role: r.role as ChatMessage["role"],
       content: r.content,
       createdAt: r.created_at,
+      turnNumber: r.turn_number ?? null,
     })),
     hasMore,
     turnsBefore,
@@ -513,18 +515,19 @@ export function listMessagesForSession(
         created_at: number;
       }
     >(
-      `SELECT id, session_id, role, content, created_at
+      `SELECT id, session_id, role, content, created_at, turn_number
        FROM messages
        WHERE session_id = ?
        ORDER BY created_at ASC`,
     )
     .all(sessionId)
-    .map((r) => ({
+    .map((r: any) => ({
       id: r.id,
       sessionId: r.session_id,
       role: r.role as ChatMessage["role"],
       content: r.content,
       createdAt: r.created_at,
+      turnNumber: r.turn_number ?? null,
     }));
 }
 
@@ -540,7 +543,7 @@ export function listMessagesForUser(ctx: TenantContext, userId: string): ChatMes
         created_at: number;
       }
     >(
-      `SELECT m.id, m.session_id, m.role, m.content, m.created_at
+      `SELECT m.id, m.session_id, m.role, m.content, m.created_at, m.turn_number
        FROM messages m
        JOIN sessions s ON m.session_id = s.id
        WHERE s.user_id = ?
@@ -550,12 +553,13 @@ export function listMessagesForUser(ctx: TenantContext, userId: string): ChatMes
        ORDER BY m.created_at ASC`,
     )
     .all(userId)
-    .map((r) => ({
+    .map((r: any) => ({
       id: r.id,
       sessionId: r.session_id,
       role: r.role as ChatMessage["role"],
       content: r.content,
       createdAt: r.created_at,
+      turnNumber: r.turn_number ?? null,
     }));
 }
 
@@ -636,7 +640,7 @@ export function listMessagesForUserPage(
             created_at: number;
           }
         >(
-          `SELECT m.id, m.session_id, m.role, m.content, m.created_at
+          `SELECT m.id, m.session_id, m.role, m.content, m.created_at, m.turn_number
            FROM messages m
            JOIN sessions s ON m.session_id = s.id
            WHERE s.user_id = ? AND s.kind = 'user'
@@ -660,7 +664,7 @@ export function listMessagesForUserPage(
             created_at: number;
           }
         >(
-          `SELECT m.id, m.session_id, m.role, m.content, m.created_at
+          `SELECT m.id, m.session_id, m.role, m.content, m.created_at, m.turn_number
            FROM messages m
            JOIN sessions s ON m.session_id = s.id
            WHERE s.user_id = ? AND s.kind = 'user'
@@ -681,34 +685,34 @@ export function listMessagesForUserPage(
   let turnsBefore = 0;
   if (sliced.length > 0) {
     const oldest = sliced[0];
-    const countRow = ctx.db
+    const maxTurnRow = ctx.db
       .prepare<
         [string, number],
-        { c: number }
+        { max_turn: number | null; c: number }
       >(
-        `SELECT count(*) as c
+        `SELECT MAX(m.turn_number) as max_turn, count(*) as c
          FROM messages m
          JOIN sessions s ON m.session_id = s.id
          WHERE s.user_id = ? AND s.kind = 'user'
            AND s.channel_id IS NULL
            AND s.status IN ('active', 'compacted')
            AND (m.entry_type IS NULL OR m.entry_type = 'message')
-           AND m.role = 'user'
            AND m.created_at < ?`,
       )
       .get(userId, oldest.created_at);
-    turnsBefore = countRow?.c ?? 0;
+    turnsBefore = maxTurnRow?.max_turn ?? maxTurnRow?.c ?? 0;
   }
 
   return {
     hasMore,
     turnsBefore,
-    messages: sliced.map((r) => ({
+    messages: sliced.map((r: any) => ({
       id: r.id,
       sessionId: r.session_id,
       role: r.role as ChatMessage["role"],
       content: r.content,
       createdAt: r.created_at,
+      turnNumber: r.turn_number ?? null,
     })),
   };
 }
@@ -741,9 +745,9 @@ export function listMessagesForUserPageAfter(
     ? ctx.db
         .prepare<
           [string, number, number, string, number],
-          { id: string; session_id: string; role: string; content: string; created_at: number }
+          { id: string; session_id: string; role: string; content: string; created_at: number; turn_number?: number | null }
         >(
-          `SELECT m.id, m.session_id, m.role, m.content, m.created_at
+          `SELECT m.id, m.session_id, m.role, m.content, m.created_at, m.turn_number
            FROM messages m
            JOIN sessions s ON m.session_id = s.id
            WHERE s.user_id = ? AND s.kind = 'user'
@@ -760,15 +764,37 @@ export function listMessagesForUserPageAfter(
   const hasMore = rows.length > requested;
   const sliced = rows.slice(0, requested);
 
+  let turnsBefore = 0;
+  if (sliced.length > 0) {
+    const oldest = sliced[0];
+    const maxTurnRow = ctx.db
+      .prepare<
+        [string, number],
+        { max_turn: number | null; c: number }
+      >(
+        `SELECT MAX(m.turn_number) as max_turn, count(*) as c
+         FROM messages m
+         JOIN sessions s ON m.session_id = s.id
+         WHERE s.user_id = ? AND s.kind = 'user'
+           AND s.channel_id IS NULL
+           AND s.status IN ('active', 'compacted')
+           AND (m.entry_type IS NULL OR m.entry_type = 'message')
+           AND m.created_at < ?`,
+      )
+      .get(userId, oldest.created_at);
+    turnsBefore = maxTurnRow?.max_turn ?? maxTurnRow?.c ?? 0;
+  }
+
   return {
     hasMore,
-    turnsBefore: 0,
-    messages: sliced.map((r) => ({
+    turnsBefore,
+    messages: sliced.map((r: any) => ({
       id: r.id,
       sessionId: r.session_id,
       role: r.role as ChatMessage["role"],
       content: r.content,
       createdAt: r.created_at,
+      turnNumber: r.turn_number ?? null,
     })),
   };
 }

@@ -31,6 +31,37 @@
           "description": "Pick an embedding model to enable semantic search. Configure the models themselves (base URL, API key, dimensions) in Settings → Models. Leave as “None” to use keyword search."
         },
         "description": "Choose one of the embedding models configured under Settings → Models. When set, the wiki builds a semantic index and searches it; otherwise it falls back to keyword search."
+      },
+      {
+        "key": "rollingHistoryEnabled",
+        "label": "Rolling Context Projection",
+        "kind": "boolean",
+        "group": {
+          "id": "rolling",
+          "label": "Rolling context & journal governance",
+          "description": "Inject compacted daily journals at head while keeping recent turns verbatim."
+        },
+        "description": "Enable rolling wiki history injection into chat context."
+      },
+      {
+        "key": "recentTurnsToKeep",
+        "label": "Recent Turns to Keep",
+        "kind": "number",
+        "group": {
+          "id": "rolling",
+          "label": "Rolling context & journal governance"
+        },
+        "description": "Number of raw dialogue turns to keep at the end of context (default: 5)."
+      },
+      {
+        "key": "journalReviewBytes",
+        "label": "Journal Review Threshold (Bytes)",
+        "kind": "number",
+        "group": {
+          "id": "rolling",
+          "label": "Rolling context & journal governance"
+        },
+        "description": "Daily journal size threshold to trigger review & overwrite consolidation (default: 16384)."
       }
     ]
   },

@@ -189,6 +189,7 @@ export function getDefaultModel(config: ResolvedConfig): ResolvedModelInfo | und
  * Build a pi-ai `Model<Api>` from a ResolvedModelInfo.
  */
 export function buildModel(info: ResolvedModelInfo): Model<Api> {
+  const thinkingLevelMap = resolveThinkingLevelMap(info);
   return {
     id: info.modelId,
     name: info.name,
@@ -201,8 +202,29 @@ export function buildModel(info: ResolvedModelInfo): Model<Api> {
     contextWindow: info.contextWindow,
     maxTokens: info.maxTokens,
     ...(info.compat ? { compat: info.compat as never } : {}),
-    ...(info.thinkingLevelMap ? { thinkingLevelMap: info.thinkingLevelMap as never } : {}),
+    ...(thinkingLevelMap ? { thinkingLevelMap: thinkingLevelMap as never } : {}),
   };
+}
+
+function resolveThinkingLevelMap(info: ResolvedModelInfo): ResolvedModelInfo["thinkingLevelMap"] {
+  // GPT Sol accepts only low/medium/high: pi's default Responses request
+  // for thinking=off sends "none", which this model rejects with a 400.
+  // Keep this capability profile narrow; other GPT models can support none.
+  if (!info.reasoning || !/^gpt-6\.1-sol(?:-|$)/i.test(info.modelId) ||
+      !["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses"].includes(info.api)) {
+    return info.thinkingLevelMap;
+  }
+  const map: Record<string, string | null> = {
+    off: "low", minimal: "low", low: "low", medium: "medium",
+    high: "high", xhigh: "high", max: "high",
+    ...info.thinkingLevelMap,
+  };
+  // Existing configs can explicitly map off to none. Correct that known
+  // invalid wire value too, while preserving supported overrides and null.
+  for (const level of Object.keys(map)) {
+    if (map[level] === "none") map[level] = "low";
+  }
+  return map;
 }
 
 /**

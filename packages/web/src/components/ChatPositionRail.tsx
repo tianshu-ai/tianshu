@@ -72,19 +72,41 @@ export default function ChatPositionRail({
       const isCompactSummary = m.role === "assistant" && m.text?.startsWith("[Conversation summary");
       if (isCompactSummary || m.role === "system" || m.role === "tool") continue;
 
+      // Skip system-injected notices from creating turn ticks
+      const rawText = m.text || "";
+      const isInternalNotice = m.role === "user" && (
+        rawText.startsWith("[plugin-system]") ||
+        rawText.startsWith("[system note]") ||
+        rawText.startsWith("[Conversation summary") ||
+        rawText.startsWith("<!--inbox-events:")
+      );
+      if (isInternalNotice && !m.turnNumber) continue;
+
+      const currentTurn = typeof m.turnNumber === "number" && m.turnNumber > 0
+        ? m.turnNumber
+        : (m.role === "user" ? ++turnNum : turnNum);
+      if (typeof m.turnNumber === "number" && m.turnNumber > 0) {
+        turnNum = m.turnNumber;
+      }
+
       if (m.role === "user") {
         if (lastAssistant) {
-          result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: turnNum });
+          const assistantTurn = typeof lastAssistant.turnNumber === "number" && lastAssistant.turnNumber > 0
+            ? lastAssistant.turnNumber
+            : Math.max(1, currentTurn - 1);
+          result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: assistantTurn });
         }
-        turnNum++;
-        result.push({ id: m.id, role: "user", text: m.text || "", turn: turnNum });
+        result.push({ id: m.id, role: "user", text: m.text || "", turn: currentTurn });
         lastAssistant = null;
       } else if (m.role === "assistant") {
         lastAssistant = m;
       }
     }
     if (lastAssistant) {
-      result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: turnNum });
+      const assistantTurn = typeof lastAssistant.turnNumber === "number" && lastAssistant.turnNumber > 0
+        ? lastAssistant.turnNumber
+        : turnNum;
+      result.push({ id: lastAssistant.id, role: "assistant", text: assistantPreview(lastAssistant), turn: assistantTurn });
     }
     return result;
   }, [messages, turnsBefore]);

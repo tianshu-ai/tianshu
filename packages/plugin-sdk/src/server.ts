@@ -78,6 +78,7 @@ export interface ResolvedConfigShape {
   outputLanguage?: "auto" | "en" | "zh" | "de" | "ja" | "ko";
   /** Agent Bluetooth relay config (instance-level). */
   agentBluetooth?: { url?: string };
+  models?: Record<string, unknown>;
 }
 
 export interface PluginLogger {

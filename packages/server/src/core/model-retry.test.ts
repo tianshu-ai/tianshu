@@ -124,6 +124,16 @@ const fastResilience = resolveResilience({
   respectRetryAfter: false,
 });
 
+const upstreamInternalError = JSON.stringify({
+  error: {
+    code: "UPSTREAM_LLM_ERROR",
+    message: JSON.stringify({
+      error: "InternalError",
+      message: "An error occurred while forwarding the request to GCP Vertex AI Gemini for the model gemini-3.8-flash",
+    }),
+  },
+});
+
 describe("classifyError", () => {
   it("marks 429 retriable, non-auth", () => {
     const c = classifyError({ status: 429, message: "rate limited" });
@@ -177,6 +187,29 @@ describe("classifyError", () => {
 
   it("treats unknown errors as non-retriable", () => {
     expect(classifyError(new Error("boom")).retriable).toBe(false);
+  });
+
+  it("recognizes nested gateway internal errors without an HTTP status", () => {
+    for (const err of [upstreamInternalError, new Error(upstreamInternalError), assistantError(upstreamInternalError)]) {
+      expect(classifyError(err)).toMatchObject({ retriable: true, kind: "upstream", authFailure: false });
+    }
+    // Logs can truncate the JSON; classification must not require parsing it.
+    expect(classifyError(upstreamInternalError.slice(0, 180)).retriable).toBe(true);
+  });
+
+  it.each(["InternalError", "internal_server_error", "Internal server error", "SERVICE_UNAVAILABLE", "Bad Gateway", "GATEWAY_TIMEOUT"])("retries status-less upstream failure %s", (message) => {
+    expect(classifyError(message)).toMatchObject({ retriable: true, kind: "upstream" });
+  });
+
+  it.each(["INVALID_ARGUMENT", "invalid request", "validation error", "context_length_exceeded", "maximum context length exceeded", "too many tokens"])("does not retry wrapped input failure %s", (message) => {
+    const error = JSON.stringify({ error: { code: "UPSTREAM_LLM_ERROR", message: `InternalError: ${message}` } });
+    expect(classifyError(error).retriable).toBe(false);
+    expect(classifyError({ status: 500, message: error }).retriable).toBe(false);
+  });
+
+  it("does not treat a generic upstream wrapper as proof of a transient failure", () => {
+    expect(classifyError('{"error":{"code":"UPSTREAM_LLM_ERROR"}}').retriable).toBe(false);
+    expect(classifyError({ status: 400, message: upstreamInternalError }).retriable).toBe(false);
   });
 
   it("parses Retry-After seconds header", () => {
@@ -340,6 +373,58 @@ describe("wrapStreamFn", () => {
     expect(result.stopReason).toBe("stop");
   });
 
+  it("retries the reported Gemini gateway error and emits a retry notice", async () => {
+    const { fn, calls } = scriptedStream([
+      { kind: "errorEvent", err: assistantError(upstreamInternalError) },
+      { kind: "done", text: "recovered" },
+    ]);
+    const onRetry = vi.fn();
+    const wrapped = wrapStreamFn(fn, { resilience: fastResilience, log: { warn: () => {} }, onRetry });
+    const { events, result } = await drain(wrapped({} as never, {} as never));
+    expect(calls()).toBe(2);
+    expect(result.stopReason).toBe("stop");
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "upstream", attempt: 1 }));
+  });
+
+  it("caps repeated gateway failures at maxAttempts", async () => {
+    const error = assistantError(upstreamInternalError);
+    const { fn, calls } = scriptedStream([{ kind: "errorEvent", err: error }]);
+    const wrapped = wrapStreamFn(fn, { resilience: fastResilience, log: { warn: () => {} } });
+    const { result } = await drain(wrapped({} as never, {} as never));
+    expect(calls()).toBe(fastResilience.maxAttempts);
+    expect(result).toBe(error);
+  });
+
+  it("does not retry a gateway-wrapped input error", async () => {
+    const { fn, calls } = scriptedStream([
+      { kind: "errorEvent", err: assistantError("InternalError: INVALID_ARGUMENT") },
+      { kind: "done", text: "unreached" },
+    ]);
+    const onRetry = vi.fn();
+    const wrapped = wrapStreamFn(fn, { resilience: fastResilience, log: { warn: () => {} }, onRetry });
+    const { result } = await drain(wrapped({} as never, {} as never));
+    expect(calls()).toBe(1);
+    expect(result.stopReason).toBe("error");
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it("stops gateway retries when the user cancels during backoff", async () => {
+    const { fn, calls } = scriptedStream([
+      { kind: "errorEvent", err: assistantError(upstreamInternalError) },
+      { kind: "done", text: "unreached" },
+    ]);
+    const ctl = new AbortController();
+    const wrapped = wrapStreamFn(fn, {
+      resilience: fastResilience,
+      log: { warn: () => {} },
+      onRetry: () => ctl.abort(),
+    });
+    const { result } = await drain(wrapped({} as never, {} as never, { signal: ctl.signal }));
+    expect(calls()).toBe(1);
+    expect(result.stopReason).toBe("error");
+  });
+
   it("exhausts attempts and surfaces terminal error", async () => {
     const { fn, calls } = scriptedStream([
       { kind: "errorEvent", err: assistantError("HTTP 429 rate limit") },
@@ -486,6 +571,17 @@ describe("wrapStreamFn", () => {
 });
 
 describe("retryCompletion", () => {
+  it("retries status-less gateway internal errors for non-streaming calls", async () => {
+    const run = vi.fn()
+      .mockRejectedValueOnce(new Error(upstreamInternalError))
+      .mockResolvedValue("ok");
+    await expect(retryCompletion(run, "k", {
+      resilience: fastResilience,
+      log: { warn: () => {} },
+    })).resolves.toBe("ok");
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
   it("retries transient failures then resolves", async () => {
     let n = 0;
     const run = vi.fn(async () => {
