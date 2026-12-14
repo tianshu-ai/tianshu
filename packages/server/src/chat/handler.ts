@@ -55,6 +55,7 @@ import { requireHomeDir } from "./require-home-dir.js";
 import {
   defaultSystemPrompt,
   formatAvailableToolGroupsBlock,
+  formatTurnTimeContext,
   type PluginPromptFragment,
 } from "./system-prompt.js";
 import {
@@ -87,6 +88,7 @@ export {
   formatOutputLanguageLine,
   formatPluginPromptFragments,
   formatRuntimeContextBlock,
+  formatTurnTimeContext,
   formatWorkerAgentContextBlock,
   formatWorkspaceContextBlock,
   substituteUserIdPlaceholders,
@@ -2241,13 +2243,13 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
       );
   // Decision routing: hint + meta embedded in promptText as HTML comments.
   // toWire() strips them for UI display; toProviderMessages injects hint into user message text for LLM.
+  // Pass wikiHint transiently on the latest user message (via toProviderMessages)
+  // rather than appending to the system prompt, so the system prompt prefix stays
+  // 100% byte-stable across turns for LLM KV / prefix caching.
   const wikiHint = needsWikiContext
-    ? `\n\n[Decision Model: Wiki Context]\n决策模型建议在执行此请求前先查询知识库(wiki)了解相关背景。请先用 wiki 搜索工具查找与当前请求相关的历史讨论、设计方案、架构决策等信息，充分了解上下文后再规划和执行任务。`
+    ? `[Decision Model: Wiki Context]\n决策模型建议在执行此请求前先查询知识库(wiki)了解相关背景。请先用 wiki 搜索工具查找与当前请求相关的历史讨论、设计方案、架构决策等信息，充分了解上下文后再规划和执行任务。`
     : "";
-  // Wiki hint still goes into system prompt (it's a general guidance)
-  const finalSystemPrompt = wikiHint
-    ? systemPrompt + wikiHint
-    : systemPrompt;
+  const finalSystemPrompt = systemPrompt;
   // Decision route hint: embed in promptText so it reaches LLM as part of user message
   if (decisionRouteHint && decisionRouteMeta) {
     promptText = `<!--decision-route:${JSON.stringify(decisionRouteMeta)}--><!--decision-hint:${decisionRouteHint}-->${promptText}`;
@@ -2497,80 +2499,18 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
       } catch { /* best-effort */ }
     }
 
-    // ── Inject runtime context into the last user message ────────
-    // Runtime context (current time, timezone, tenant, host) is
-    // injected here — at LLM-call time — so it is always fresh and
-    // never persisted to DB. This mirrors OpenClaw's approach of
-    // attaching context to each user message rather than relying on
-    // a cached system message.
-    try {
-      const _rtxNow = new Date();
-      const _rtxTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const _rtxOff = -_rtxNow.getTimezoneOffset();
-      const _rtxSign = _rtxOff >= 0 ? "+" : "-";
-      const _rtxPad = (n: number) => String(n).padStart(2, "0");
-      const _rtxIso = `${_rtxNow.getFullYear()}-${_rtxPad(_rtxNow.getMonth()+1)}-${_rtxPad(_rtxNow.getDate())}T${_rtxPad(_rtxNow.getHours())}:${_rtxPad(_rtxNow.getMinutes())}:${_rtxPad(_rtxNow.getSeconds())}${_rtxSign}${_rtxPad(Math.floor(Math.abs(_rtxOff)/60))}:${_rtxPad(Math.abs(_rtxOff)%60)}`;
-      const _rtxWd = _rtxNow.toLocaleDateString("en-US", { weekday: "long" });
-      const rtx = [
-        `Tianshu runtime context:`,
-        `- Time: ${_rtxIso} (${_rtxWd}, timezone ${_rtxTz})`,
-        `- Tenant: \`${ctx.tenantId}\` \u00b7 User: \`${userId}\``,
-        `- Host: ${process.platform} ${process.arch} \u00b7 Node ${process.versions.node}`,
-        `End Tianshu runtime context.`,
-      ].join("\n");
-      // Insert as a separate user message right before the last user
-      // message, so it stays close to the user's actual text without
-      // mutating it. Not persisted — toProviderMessages operates on
-      // a transient copy.
-      for (let i = stubbed.length - 1; i >= 0; i--) {
-        const msg = stubbed[i] as Record<string, unknown>;
-        if (msg.role === "user") {
-          stubbed.splice(i, 0, { role: "user", content: rtx } as unknown as Message);
-          break;
-        }
-      }
-    } catch { /* best-effort */ }
-
-    // Inject decision hint into the last user message text so LLM sees routing instructions
-    // as part of the user's request (much harder to ignore than system prompt suffix).
-    // The hint is stored as <!--decision-hint:...--> in the persisted message;
-    // toWire() strips it for UI, but here we surface it as visible text for the LLM.
-    for (let i = stubbed.length - 1; i >= 0; i--) {
-      const msg = stubbed[i] as Record<string, unknown>;
-      if (msg.role !== "user") continue;
-      const content = msg.content;
-      if (typeof content === "string") {
-        const hint = extractDecisionHintFromText(content);
-        if (hint) {
-          // Replace: strip the <!--decision-hint:...--> and <!--decision-route:...--> comments,
-          // then prepend the hint as visible text
-          const cleaned = content
-            .replace(/<!--decision-hint:[\s\S]*?-->/g, "")
-            .replace(/<!--decision-route:\{.*?\}-->/g, "")
-            .replace(/<!--decision-tools:\{.*?\}-->/g, "")
-            .trim();
-          msg.content = `${hint}\n\n${cleaned}`;
-        }
-      } else if (Array.isArray(content)) {
-        for (const part of content as Array<Record<string, unknown>>) {
-          if (part?.type === "text" && typeof part.text === "string") {
-            const hint = extractDecisionHintFromText(part.text);
-            if (hint) {
-              const cleaned = (part.text as string)
-                .replace(/<!--decision-hint:[\s\S]*?-->/g, "")
-                .replace(/<!--decision-route:\{.*?\}-->/g, "")
-                .replace(/<!--decision-tools:\{.*?\}-->/g, "")
-                .trim();
-              part.text = `${hint}\n\n${cleaned}`;
-            }
-            break; // only process the first text part of the last user message
-          }
-        }
-      }
-      break; // only process the last user message
-    }
-
-    return stubbed;
+    // ── Per-turn user message normalisation (non-mutating, not persisted) ──
+    // 1. Strip internal <!--decision-*--> comments from ALL user messages
+    //    (including historical turns and turns without a route hint).
+    // 2. Prepend the fresh per-turn wall-clock timestamp, optional wikiHint,
+    //    and extracted decision-hint directly onto the latest user message
+    //    instead of splicing a second consecutive `role: "user"` message.
+    //    This keeps the system prompt prefix 100% cache-stable across turns
+    //    and satisfies strict user/assistant alternation templates.
+    return transformUserMessagesForProvider(stubbed, {
+      turnTimeContext: formatTurnTimeContext(),
+      wikiHint: wikiHint || undefined,
+    });
   };
   // pi 0.85: `AgentHarness` is a static factory (`.create()`), not a
   // class. Returns `{ harness, open }`; `open` lists any operations
@@ -4379,6 +4319,138 @@ function extractDecisionHintFromText(text: string): string | null {
   const re = /<!--decision-hint:([\s\S]*?)-->/;
   const match = re.exec(text);
   return match ? match[1] : null;
+}
+
+/**
+ * Strip internal persisted decision-model HTML comments
+ * (`<!--decision-hint:...-->`, `<!--decision-route:{...}-->`,
+ * `<!--decision-tools:{...}-->`) so they never leak to the LLM.
+ */
+export function stripDecisionComments(text: string): string {
+  if (!text.includes("<!--decision-")) return text;
+  return text
+    .replace(/<!--decision-hint:[\s\S]*?-->/g, "")
+    .replace(/<!--decision-route:\{[\s\S]*?\}-->/g, "")
+    .replace(/<!--decision-tools:\{[\s\S]*?\}-->/g, "");
+}
+
+/**
+ * Pure, non-mutating pass over provider messages before an LLM call:
+ *   1. Strips persisted `<!--decision-*-->` metadata comments from EVERY
+ *      user message (both historical turns and the latest turn, regardless
+ *      of whether a `decision-hint` was present).
+ *   2. Prepends transient per-turn context (`turnTimeContext`, `wikiHint`,
+ *      and any extracted `decision-hint`) onto the latest user message's
+ *      content rather than splicing a second consecutive `role: "user"`
+ *      message - keeping strict user/assistant alternation intact and
+ *      allowing the system prompt to remain byte-stable for KV caching.
+ */
+export function transformUserMessagesForProvider(
+  messages: readonly Message[],
+  opts: {
+    turnTimeContext?: string;
+    wikiHint?: string;
+  } = {},
+): Message[] {
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx === -1) return [...messages];
+
+  return messages.map((msg, idx) => {
+    if (msg.role !== "user") return msg;
+    const isLatest = idx === lastUserIdx;
+    const content = msg.content;
+
+    if (typeof content === "string") {
+      const hint = isLatest ? extractDecisionHintFromText(content) : null;
+      const cleaned = stripDecisionComments(content);
+      if (!isLatest) {
+        return cleaned === content ? msg : { ...msg, content: cleaned };
+      }
+      const prefixes = [
+        opts.turnTimeContext,
+        opts.wikiHint,
+        hint,
+      ].filter((s): s is string => Boolean(s && s.trim()));
+      const nextContent =
+        prefixes.length > 0
+          ? cleaned
+            ? `${prefixes.join("\n\n")}\n\n${cleaned}`
+            : prefixes.join("\n\n")
+          : cleaned;
+      return nextContent === content ? msg : { ...msg, content: nextContent };
+    }
+
+    if (Array.isArray(content)) {
+      let extractedHint: string | null = null;
+      let anyChanged = false;
+      const cleanedParts = content.map((part) => {
+        if (
+          part &&
+          typeof part === "object" &&
+          part.type === "text" &&
+          typeof part.text === "string"
+        ) {
+          if (isLatest && !extractedHint) {
+            extractedHint = extractDecisionHintFromText(part.text);
+          }
+          const cleaned = stripDecisionComments(part.text);
+          if (cleaned !== part.text) {
+            anyChanged = true;
+            return { ...part, text: cleaned };
+          }
+        }
+        return part;
+      });
+
+      if (!isLatest) {
+        return anyChanged ? { ...msg, content: cleanedParts } : msg;
+      }
+
+      const prefixes = [
+        opts.turnTimeContext,
+        opts.wikiHint,
+        extractedHint,
+      ].filter((s): s is string => Boolean(s && s.trim()));
+
+      if (prefixes.length === 0) {
+        return anyChanged ? { ...msg, content: cleanedParts } : msg;
+      }
+
+      const prefixBlock = prefixes.join("\n\n");
+      const firstTextIdx = cleanedParts.findIndex(
+        (part) =>
+          part &&
+          typeof part === "object" &&
+          part.type === "text" &&
+          typeof part.text === "string",
+      );
+      let nextParts: typeof cleanedParts;
+      if (firstTextIdx >= 0) {
+        const target = cleanedParts[firstTextIdx] as { type: "text"; text: string };
+        nextParts = [...cleanedParts];
+        nextParts[firstTextIdx] = {
+          ...target,
+          text: target.text
+            ? `${prefixBlock}\n\n${target.text}`
+            : prefixBlock,
+        };
+      } else {
+        nextParts = [
+          { type: "text", text: prefixBlock } as (typeof cleanedParts)[number],
+          ...cleanedParts,
+        ];
+      }
+      return { ...msg, content: nextParts };
+    }
+
+    return msg;
+  });
 }
 
 function extractUserText(content: string): string {

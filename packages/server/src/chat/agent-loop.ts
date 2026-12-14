@@ -729,6 +729,7 @@ export async function runAgentLoop(
       skills,
       pluginFragments,
       { toolGroupsBlock: lazyToolGroupsBlock || undefined },
+      { includeTime: true },
     );
   }
   // Bind `<self>` / `<userId>` placeholders in the assembled
