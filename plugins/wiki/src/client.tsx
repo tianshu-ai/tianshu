@@ -2555,7 +2555,7 @@ function RollingMemoryTab({
         body: JSON.stringify({ reset: true }),
       });
       if (res.ok) {
-        setMsg({ type: "success", text: t("rolling.resetSuccess") || "已恢复系统默认配置" });
+        setMsg({ type: "success", text: t("rolling.resetSuccess") || "已恢复推荐默认配置" });
         fetchStatus();
       } else {
         setMsg({ type: "error", text: t("rolling.saveFailed") || "恢复默认失败" });
@@ -2654,11 +2654,11 @@ function RollingMemoryTab({
       });
       if (res.ok) {
         const json = await res.json();
-        setMsg({ type: "success", text: json.message || t("rolling.consolidateSuccess") || "日记已成功收敛定稿并转为 Active" });
+        setMsg({ type: "success", text: json.message || t("rolling.consolidateSuccess") || "日记已成功整理并定稿归档" });
         fetchStatus();
         onConsolidated?.();
       } else {
-        setMsg({ type: "error", text: t("rolling.consolidateFailed") || "收敛定稿操作失败" });
+        setMsg({ type: "error", text: t("rolling.consolidateFailed") || "整理定稿操作失败" });
       }
     } catch (e) {
       setMsg({ type: "error", text: String(e) });
@@ -2671,7 +2671,7 @@ function RollingMemoryTab({
     return (
       <div className="flex h-48 items-center justify-center text-xs text-fg-muted">
         <Loader2 size={16} className="animate-spin text-brand-400 mr-2" />
-        <span>{t("rolling.loading") || "加载滚动记忆状态..."}</span>
+        <span>{t("rolling.loading") || "加载记忆配置与状态..."}</span>
       </div>
     );
   }
@@ -2680,7 +2680,7 @@ function RollingMemoryTab({
     return (
       <div className="flex flex-col items-center justify-center h-48 gap-2 text-xs text-fg-muted p-4">
         <AlertTriangle size={20} className="text-amber-400" />
-        <span>{t("rolling.loadFailed") || "加载滚动记忆状态失败，请重试"}</span>
+        <span>{t("rolling.loadFailed") || "加载状态失败，请重试"}</span>
         <button
           onClick={fetchStatus}
           className="mt-2 rounded-lg border border-border-subtle bg-bg-raised hover:bg-bg-hover text-fg-default px-3 py-1.5 text-xs transition-all flex items-center gap-1.5"
@@ -2706,14 +2706,14 @@ function RollingMemoryTab({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-[13px] font-semibold text-fg-default">{t("rolling.title") || "长会话滚动记忆"}</span>
+            <span className="text-[13px] font-semibold text-fg-default">{t("rolling.title") || "长期记忆与对话整理"}</span>
             <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-neutral-500/15 text-neutral-400")}>
               {data.config.enabled ? (t("rolling.enabled") || "已启用") : (t("rolling.disabled") || "已停用")}
             </span>
 
           </div>
           <p className="mt-0.5 text-[11px] leading-relaxed text-fg-muted">
-            {t("rolling.desc") || "5轮前的历史对话自动沉淀为高密度结构化日记，长会话 Token 消耗降低 70%+，首字响应恢复至秒级。"}
+            {t("rolling.desc") || "自动将历史长对话浓缩为每日工作日记，长对话不卡顿、关键历史记忆不丢失。"}
           </p>
         </div>
       </div>
@@ -2735,7 +2735,7 @@ function RollingMemoryTab({
           </div>
           {today?.exists ? (
             <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (today.status === "draft" ? "bg-amber-500/15 text-amber-400" : "bg-emerald-500/15 text-emerald-400")}>
-              {today.status === "draft" ? (t("rolling.draftBadge") || "Draft 增量草稿") : (t("rolling.activeBadge") || "Active 已定稿")}
+              {today.status === "draft" ? (t("rolling.draftBadge") || "记录中 (草稿)") : (t("rolling.activeBadge") || "已定稿归档")}
             </span>
           ) : (
             <span className="text-fg-fainter text-[11px]">{t("rolling.noJournal") || "今日暂无日记"}</span>
@@ -2745,7 +2745,7 @@ function RollingMemoryTab({
         {today?.exists && (
           <div className="space-y-2">
             <div className="flex items-center justify-between text-[11px] text-fg-muted">
-              <span>{t("rolling.currentSize") || "当前体积"}: <strong className="text-fg-default font-mono">{sizeKb} KB</strong> / {t("rolling.threshold") || "阈值"}: {limitKb} KiB</span>
+              <span>{t("rolling.currentSize") || "当前大小"}: <strong className="text-fg-default font-mono">{sizeKb} KB</strong> / {t("rolling.threshold") || "精炼上限"}: {limitKb} KiB</span>
               <span className="font-mono text-fg-fainter">{ratio}%</span>
             </div>
             {/* Progress Bar */}
@@ -2758,7 +2758,7 @@ function RollingMemoryTab({
             {ratio >= 100 && today.status === "draft" && (
               <div className="rounded-md bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 text-[11px] text-amber-400 flex items-center gap-1.5">
                 <AlertTriangle size={12} className="shrink-0" />
-                <span>{t("rolling.needReviewPrompt", { limitKb }) || "日记已达到重构阈值，下次后台写入时将自动触发 S-O-D 归并重构。"}</span>
+                <span>{t("rolling.needReviewPrompt", { limitKb }) || "日记篇幅已达到建议上限，系统下次记录时将自动合并重复内容并精简。"}</span>
               </div>
             )}
           </div>
@@ -2774,7 +2774,7 @@ function RollingMemoryTab({
                   className="rounded-lg border border-brand-500/30 bg-brand-500/10 hover:bg-brand-500/20 text-brand-400 px-3 py-1.5 text-xs font-medium transition-all disabled:opacity-50 flex items-center gap-1.5"
                 >
                   <Zap size={12} className={consolidating ? "animate-spin" : ""} />
-                  <span>{consolidating ? (t("rolling.consolidating") || "正在收敛...") : (t("rolling.consolidateNow") || "立即收敛定稿")}</span>
+                  <span>{consolidating ? (t("rolling.consolidating") || "正在整理精炼...") : (t("rolling.consolidateNow") || "立即精炼定稿")}</span>
                 </button>
               )}
               <button
@@ -2800,7 +2800,7 @@ function RollingMemoryTab({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Clock size={14} className="text-amber-400" />
-            <span className="font-semibold text-fg-default">{t("rolling.watchdog") || "跨天草稿监控门禁"}</span>
+            <span className="font-semibold text-fg-default">{t("rolling.watchdog") || "往期日记归档状态"}</span>
           </div>
           {data?.pendingDrafts && data.pendingDrafts.length > 0 && (
             <button
@@ -2808,7 +2808,7 @@ function RollingMemoryTab({
               disabled={consolidating}
               className="rounded-md border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 px-2 py-0.5 text-[11px] font-medium transition-all"
             >
-              {t("rolling.reconcileAll") || "一键全部封板"}
+              {t("rolling.reconcileAll") || "一键全部定稿"}
             </button>
           )}
         </div>
@@ -2816,7 +2816,7 @@ function RollingMemoryTab({
         {data?.pendingDrafts && data.pendingDrafts.length > 0 ? (
           <div className="space-y-1.5">
             <p className="text-[11px] text-fg-muted">
-              {t("rolling.pendingCountDesc", { count: data.pendingDrafts.length }) || "发现处于 Draft 状态的日记。跨天门禁将在进入新一天前要求自动收敛。"}
+              {t("rolling.pendingCountDesc", { count: data.pendingDrafts.length }) || "发现往期草稿日记，建议及时定稿以保持记忆整洁。"}
             </p>
             <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
               {data.pendingDrafts.map((d) => (
@@ -2844,7 +2844,7 @@ function RollingMemoryTab({
         ) : (
           <div className="flex items-center gap-2 text-emerald-400 text-[11px] py-1">
             <CheckCircle2 size={13} />
-            <span>{t("rolling.allSettled") || "所有历史日记均已完成收敛审阅并归档定稿"}</span>
+            <span>{t("rolling.allSettled") || "所有往期日记均已整理定稿，历史记忆运转正常"}</span>
           </div>
         )}
       </div>
@@ -2854,7 +2854,7 @@ function RollingMemoryTab({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-fg-default">
             <Sliders size={14} className="text-brand-400" />
-            <span>{t("rolling.configTitle") || "控制与参数配置"}</span>
+            <span>{t("rolling.configTitle") || "记忆与整理参数配置"}</span>
           </div>
           <div className="flex items-center gap-1.5">
             {saving ? (
@@ -2869,7 +2869,7 @@ function RollingMemoryTab({
               </span>
             ) : null}
             <span className={"rounded-full px-2 py-0.5 text-[10px] font-medium " + (data.config.isUserCustom ? "bg-amber-500/15 text-amber-400 border border-amber-500/30" : "bg-neutral-500/15 text-fg-muted")}>
-              {data.config.isUserCustom ? (t("rolling.userCustom") || "用户自定义") : (t("rolling.systemDefault") || "系统默认")}
+              {data.config.isUserCustom ? (t("rolling.userCustom") || "个人设置") : (t("rolling.systemDefault") || "系统推荐")}
             </span>
             {data.config.isUserCustom && (
               <button
@@ -2886,14 +2886,14 @@ function RollingMemoryTab({
           </div>
         </div>
         <div className="text-[11px] text-fg-fainter leading-relaxed">
-          {t("rolling.scopeHint") || "默认继承 config.json 系统配置，更改后将自动保存并作为个人自定义配置即时生效。"}
+          {t("rolling.scopeHint") || "当前使用推荐默认设置。更改任意选项将自动保存并立即对您的会话生效。"}
         </div>
 
         <div className="space-y-3 pt-1">
           {/* Enabled toggle */}
           <div className="flex items-center justify-between">
             <div>
-              <div className="font-medium text-fg-default text-[12px]">{t("rolling.enableTitle") || "启用长会话滚动记忆"}</div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.enableTitle") || "启用长期记忆（每日日记）"}</div>
               <div className="text-[11px] text-fg-fainter">{t("rolling.enableDesc")}</div>
             </div>
             <input
@@ -2907,7 +2907,7 @@ function RollingMemoryTab({
           {/* Recent Turns */}
           <div className="flex items-center justify-between pt-1">
             <div>
-              <div className="font-medium text-fg-default text-[12px]">{t("rolling.recentTurns") || "保留最近原文轮数"}</div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.recentTurns") || "保留最近对话原文"}</div>
               <div className="text-[11px] text-fg-fainter">{t("rolling.recentTurnsDesc")}</div>
             </div>
             <select
@@ -2915,17 +2915,17 @@ function RollingMemoryTab({
               onChange={(e) => handleUpdateConfig({ recentTurnsToKeep: Number(e.target.value) })}
               className="rounded-lg border border-border-subtle bg-bg-default px-2.5 py-1 text-xs text-fg-default focus:border-brand-500 focus:outline-none"
             >
-              <option value={3}>{t("rolling.turnOption3") || "3 轮 (极致紧凑)"}</option>
-              <option value={5}>{t("rolling.turnOption5") || "5 轮 (标准推荐)"}</option>
-              <option value={8}>{t("rolling.turnOption8") || "8 轮 (宽裕)"}</option>
-              <option value={10}>{t("rolling.turnOption10") || "10 轮 (全景)"}</option>
+              <option value={3}>{t("rolling.turnOption3") || "3 轮 (轻量省流量)"}</option>
+              <option value={5}>{t("rolling.turnOption5") || "5 轮 (标准推荐，平衡流畅与连贯)"}</option>
+              <option value={8}>{t("rolling.turnOption8") || "8 轮 (更多上下文)"}</option>
+              <option value={10}>{t("rolling.turnOption10") || "10 轮 (完整全景)"}</option>
             </select>
           </div>
 
           {/* Review Threshold Bytes */}
           <div className="flex items-center justify-between pt-1">
             <div>
-              <div className="font-medium text-fg-default text-[12px]">{t("rolling.reviewThreshold") || "日记重构体积阈值"}</div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.reviewThreshold") || "单日日记大小上限"}</div>
               <div className="text-[11px] text-fg-fainter">{t("rolling.reviewThresholdDesc")}</div>
             </div>
             <div className="flex items-center gap-1">
@@ -2945,7 +2945,7 @@ function RollingMemoryTab({
           {/* Cooldown */}
           <div className="flex items-center justify-between pt-1">
             <div>
-              <div className="font-medium text-fg-default text-[12px]">{t("rolling.cooldown") || "审阅防抖冷却间隔"}</div>
+              <div className="font-medium text-fg-default text-[12px]">{t("rolling.cooldown") || "自动精炼最小间隔"}</div>
               <div className="text-[11px] text-fg-fainter">{t("rolling.cooldownDesc")}</div>
             </div>
             <select
