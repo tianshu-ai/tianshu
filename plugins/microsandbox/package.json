@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "@tianshu-ai/plugin-sdk": "*",
-    "microsandbox": "^0.7.13",
+    "microsandbox": "^0.8.4",
     "typebox": "1.4.7"
   },
   "devDependencies": {
