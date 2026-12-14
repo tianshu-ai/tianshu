@@ -91,6 +91,13 @@ export interface PerTurnPromptHints {
   /** When true, inject a task-mode fragment telling the agent to
    *  plan and execute autonomously instead of conversational Q&A. */
   taskMode?: boolean;
+  /** When true, include the per-second wall-clock timestamp inside
+   *  `## Runtime Context`. Defaults to false so the assembled system
+   *  prompt stays byte-stable across turns and preserves LLM prefix
+   *  KV caching (main chat injects fresh wall-clock time per-turn in
+   *  `toProviderMessages`). Workers that bypass per-turn user-message
+   *  time injection should pass `includeTime: true`. */
+  includeTime?: boolean;
 }
 
 /**
@@ -219,7 +226,14 @@ export function defaultSystemPrompt(
   // ..." line we used to emit here — same information, denser
   // format, single source of truth shared with the worker path
   // below.
-  lines.push(``, formatRuntimeContextBlock({ tenantId: ctx.tenantId, userId }));
+  lines.push(
+    ``,
+    formatRuntimeContextBlock({
+      tenantId: ctx.tenantId,
+      userId,
+      includeTime: turnHints.includeTime === true,
+    }),
+  );
 
   // Workspace layout / directory conventions / file-reference
   // rules used to live here as a host-hardcoded block. Per
@@ -279,20 +293,6 @@ export function defaultSystemPrompt(
   );
   if (ctxBlock) lines.push("", ctxBlock);
 
-  // Voice mode fragment. Injected before tenant prompt so the
-  // agent sees the voice mode instruction FIRST (per-turn behaviour)
-  // and can layer tenant-specific tenantPrompt guidance on top.
-  if (turnHints.voiceMode) {
-    lines.push("", formatVoiceModeFragment());
-  }
-
-  // Task mode fragment. When the user switches to task mode, the
-  // agent should plan and execute autonomously, only reporting back
-  // on completion or when blocked.
-  if (turnHints.taskMode) {
-    lines.push("", formatTaskModeFragment());
-  }
-
   // Tenant prompt override (applied solution). Injected right
   // after workspace context so it reads as tenant-level guidance
   // layered on top of the workspace files.
@@ -343,6 +343,18 @@ export function defaultSystemPrompt(
       ? mainOverrides.userOnboarding
       : formatUserOnboardingBlock(hasUserFile),
   );
+
+  // Per-turn mode fragments (voiceMode / taskMode) live at the very
+  // tail after all static sections (workspace context, plugin guidance,
+  // skills, tool groups, onboarding). Toggling a mode mid-session then
+  // preserves KV / prefix cache hits for the entire static prefix while
+  // giving the active turn mode maximum recency weight.
+  if (turnHints.voiceMode) {
+    lines.push("", formatVoiceModeFragment());
+  }
+  if (turnHints.taskMode) {
+    lines.push("", formatTaskModeFragment());
+  }
 
   // Final pass: bind `<self>` / `<userId>` placeholders that
   // appear anywhere in the assembled prompt (manifest fragments,
@@ -435,24 +447,35 @@ export function formatRuntimeContextBlock(opts: {
   tenantId: string;
   userId: string;
   brand?: string;
+  /** Include the per-second wall-clock time line. Defaults to true for
+   *  backwards compatibility (workers, standalone callers); main chat
+   *  passes false so the system prompt stays prefix-cacheable and
+   *  injects fresh time per turn via `formatTurnTimeContext`. */
+  includeTime?: boolean;
 }): string {
-  const now = new Date();
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  // ISO with local offset, not UTC — "now" matches the wall clock
-  // the user is reading. Date.toISOString() prints Z; we re-derive
-  // the offset by hand to avoid the date-fns/luxon dependency.
-  const isoWithOffset = formatLocalIso(now);
-  // Weekday helps a model reason about "is it the weekend?" type
-  // questions without an extra computation step.
-  const weekday = now.toLocaleDateString("en-US", { weekday: "long" });
+  const includeTime = opts.includeTime !== false;
+  const timeOrTzLine = includeTime
+    ? (() => {
+        const now = new Date();
+        // ISO with local offset, not UTC - "now" matches the wall clock
+        // the user is reading. Date.toISOString() prints Z; we re-derive
+        // the offset by hand to avoid the date-fns/luxon dependency.
+        const isoWithOffset = formatLocalIso(now);
+        // Weekday helps a model reason about "is it the weekend?" type
+        // questions without an extra computation step.
+        const weekday = now.toLocaleDateString("en-US", { weekday: "long" });
+        return `- Time: ${isoWithOffset} (${weekday}, timezone ${tz})`;
+      })()
+    : `- Timezone: ${tz}`;
   const lines: string[] = [
     `## Runtime Context`,
-    `- Time: ${isoWithOffset} (${weekday}, timezone ${tz})`,
+    timeOrTzLine,
     `- Tenant: \`${opts.tenantId}\` · User: \`${opts.userId}\``,
     `- Host: ${os.platform()} ${os.arch()} · Node ${process.versions.node}`,
   ];
   if (opts.brand) {
-    // Branding line is informational — the assembled prompt's
+    // Branding line is informational - the assembled prompt's
     // first sentence already states "You are <brand>...", so we
     // skip it here unless the caller passes one explicitly.
     lines.splice(1, 0, `- Assistant identity: ${opts.brand}`);
@@ -460,6 +483,18 @@ export function formatRuntimeContextBlock(opts: {
   return lines.join("\n");
 }
 
+/**
+ * Compact per-turn wall-clock timestamp attached transiently to the
+ * latest user message at LLM-call time. Keeping the changing clock out
+ * of the system prompt preserves prefix KV caching across turns while
+ * keeping every turn time-accurate.
+ */
+export function formatTurnTimeContext(now: Date = new Date()): string {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const isoWithOffset = formatLocalIso(now);
+  const weekday = now.toLocaleDateString("en-US", { weekday: "long" });
+  return `[Current time: ${isoWithOffset} (${weekday}, timezone ${tz})]`;
+}
 /**
  * `2026-06-23T23:45:12+08:00` from a Date in local time. The
  * native `toISOString()` always renders UTC, which is
@@ -823,7 +858,8 @@ export function formatAvailableToolGroupsBlock(
     `<available_tool_groups>`,
     `Call activate_tools(groups:["<group>"]) to load these tool groups:`,
   ];
-  for (const g of groups) {
+  const sorted = [...groups].sort((a, b) => a.groupId.localeCompare(b.groupId));
+  for (const g of sorted) {
     const plural = g.toolCount === 1 ? "tool" : "tools";
     lines.push(`- ${g.groupId} (${g.toolCount} ${plural}): ${g.description}`);
   }

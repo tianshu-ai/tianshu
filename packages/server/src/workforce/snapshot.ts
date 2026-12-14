@@ -226,8 +226,12 @@ export function buildWorkforceSnapshot(
     source: "host",
     origin: "host",
     editable: false,
-    text: formatRuntimeContextBlock({ tenantId: ctx.tenantId, userId }),
-    note: "Time, timezone, host OS, tenant + user identity. Refreshed every turn at runtime.",
+    text: formatRuntimeContextBlock({
+      tenantId: ctx.tenantId,
+      userId,
+      includeTime: false,
+    }),
+    note: "Static timezone, host OS, tenant + user identity (prefix-cacheable). Current wall-clock time is attached transiently to the latest user message each turn.",
   });
   // Execution bias: an applied solution can override the host
   // default (handler.ts passes mainConfig.overrides.executionBias

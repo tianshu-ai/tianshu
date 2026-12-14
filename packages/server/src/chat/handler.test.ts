@@ -7,11 +7,16 @@
 // every future PR will lean on.
 
 import { describe, it, expect } from "vitest";
+import type { Message } from "@earendil-works/pi-ai";
 import {
   buildAutoRecoveryPrompt,
   defaultSystemPrompt,
   extractToolCallNames,
+  formatAvailableToolGroupsBlock,
+  formatTurnTimeContext,
+  stripDecisionComments,
   substituteUserIdPlaceholders,
+  transformUserMessagesForProvider,
 } from "./handler.js";
 import type { TenantContext } from "../core/index.js";
 
@@ -43,15 +48,70 @@ describe("defaultSystemPrompt", () => {
     expect(out).toMatch(/User:\s*`alice`/);
   });
 
-  it("runtime-context block carries an ISO timestamp + timezone", () => {
-    // Specific format guarantees the LLM can parse without
-    // ambiguity: YYYY-MM-DDTHH:MM:SS±HH:MM. Don't pin the
-    // exact instant — just the shape.
+  it("runtime-context block is static & prefix-cacheable by default (timezone only, no per-second clock)", () => {
     const out = defaultSystemPrompt(fakeCtx(), "alice");
+    expect(out).toMatch(/Timezone:\s*\S+/);
+    expect(out).not.toMatch(
+      /Time:\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}/,
+    );
+  });
+
+  it("runtime-context block includes ISO timestamp when turnHints.includeTime is true (worker fallback)", () => {
+    const out = defaultSystemPrompt(
+      fakeCtx(),
+      "alice",
+      [],
+      [],
+      {},
+      { includeTime: true },
+    );
     expect(out).toMatch(
       /Time:\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}/,
     );
     expect(out).toMatch(/timezone\s+\S+/);
+  });
+
+  it("places per-turn voiceMode/taskMode fragments at the tail after static sections for prefix cache stability", () => {
+    const base = defaultSystemPrompt(fakeCtx(), "alice", [], [
+      { pluginId: "alpha", displayName: "Alpha", text: "Alpha guidance." },
+    ]);
+    const withModes = defaultSystemPrompt(
+      fakeCtx(),
+      "alice",
+      [],
+      [{ pluginId: "alpha", displayName: "Alpha", text: "Alpha guidance." }],
+      {},
+      { voiceMode: true, taskMode: true },
+    );
+    // Entire static base prompt must remain an identical prefix!
+    expect(withModes.startsWith(base)).toBe(true);
+    const onboardingIdx = withModes.indexOf("## User Profile (USER.md)");
+    const voiceIdx = withModes.indexOf("## Voice reply mode");
+    const taskIdx = withModes.indexOf("## Task mode");
+    expect(onboardingIdx).toBeGreaterThan(-1);
+    expect(voiceIdx).toBeGreaterThan(onboardingIdx);
+    expect(taskIdx).toBeGreaterThan(onboardingIdx);
+  });
+
+  it("formatTurnTimeContext renders compact ISO wall-clock timestamp with timezone", () => {
+    const out = formatTurnTimeContext(new Date("2026-12-14T04:30:00Z"));
+    expect(out).toMatch(
+      /^\[Current time:\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\s+\([A-Za-z]+,\s*timezone\s+\S+\)\]$/,
+    );
+  });
+
+  it("formatAvailableToolGroupsBlock sorts groups deterministically by groupId", () => {
+    const out = formatAvailableToolGroupsBlock([
+      { groupId: "wiki", description: "Wiki tools", toolCount: 3 },
+      { groupId: "cron", description: "Cron tools", toolCount: 1 },
+      { groupId: "datasource", description: "DB tools", toolCount: 5 },
+    ]);
+    const cronPos = out.indexOf("- cron (1 tool)");
+    const dsPos = out.indexOf("- datasource (5 tools)");
+    const wikiPos = out.indexOf("- wiki (3 tools)");
+    expect(cronPos).toBeGreaterThan(-1);
+    expect(dsPos).toBeGreaterThan(cronPos);
+    expect(wikiPos).toBeGreaterThan(dsPos);
   });
 
   it("runtime-context block carries host platform + Node version", () => {
@@ -442,5 +502,130 @@ describe("extractToolCallNames", () => {
       ],
     });
     expect(extractToolCallNames(json)).toEqual([]);
+  });
+});
+
+
+describe("stripDecisionComments & transformUserMessagesForProvider", () => {
+  it("strips all persisted decision-* comments even when no decision-hint is present", () => {
+    const raw =
+      '<!--decision-tools:{"groups":["wiki"],"phase1Ms":120}--><!--decision-route:{"route":"direct"}-->你好';
+    expect(stripDecisionComments(raw)).toBe("你好");
+  });
+
+  it("prepends turnTimeContext and wikiHint onto the latest user message without adding a second user message", () => {
+    const original: Message[] = [
+      {
+        role: "user",
+        content: '<!--decision-tools:{"groups":[]}-->第一轮问题',
+        timestamp: 1,
+      } as Message,
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "第一轮回答" }],
+        timestamp: 2,
+      } as unknown as Message,
+      {
+        role: "user",
+        content: '<!--decision-tools:{"groups":["wiki"]}-->第二轮问题',
+        timestamp: 3,
+      } as Message,
+    ];
+
+    const out = transformUserMessagesForProvider(original, {
+      turnTimeContext: "[Current time: 2026-12-14T12:30:00+08:00 (Monday, timezone Asia/Shanghai)]",
+      wikiHint: "[Decision Model: Wiki Context]\nCheck wiki first.",
+    });
+
+    // Strictly preserves message count & user/assistant alternation (no spliced extra user message)
+    expect(out).toHaveLength(3);
+    expect(out.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+
+    // Historical user turn has decision comments stripped and NO per-turn time injected
+    expect(out[0].content).toBe("第一轮问题");
+
+    // Latest user turn has time + wikiHint prepended and comments stripped
+    expect(out[2].content).toBe(
+      "[Current time: 2026-12-14T12:30:00+08:00 (Monday, timezone Asia/Shanghai)]\n\n" +
+        "[Decision Model: Wiki Context]\nCheck wiki first.\n\n" +
+        "第二轮问题",
+    );
+
+    // Input messages were NOT mutated in place
+    expect(original[0].content).toContain("<!--decision-tools:");
+    expect(original[2].content).toContain("<!--decision-tools:");
+  });
+
+  it("extracts decision-hint only on the latest user turn and handles multimodal array content non-destructively", () => {
+    const original: Message[] = [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: '<!--decision-hint:OLD HINT--><!--decision-tools:{"groups":[]}-->older text',
+          },
+        ],
+        timestamp: 1,
+      } as unknown as Message,
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        timestamp: 2,
+      } as unknown as Message,
+      {
+        role: "user",
+        content: [
+          { type: "image", data: "abc", mimeType: "image/png" },
+          {
+            type: "text",
+            text: '<!--decision-hint:[Route: use board]--><!--decision-route:{"a":1}-->画个图',
+          },
+        ],
+        timestamp: 3,
+      } as unknown as Message,
+    ];
+
+    const out = transformUserMessagesForProvider(original, {
+      turnTimeContext: "[Current time: 2026-12-14T12:31:00+08:00 (Monday, timezone Asia/Shanghai)]",
+    });
+
+    const olderParts = out[0].content as Array<{ type: string; text?: string }>;
+    expect(olderParts[0].text).toBe("older text");
+
+    const latestParts = out[2].content as Array<{ type: string; text?: string }>;
+    expect(latestParts[0].type).toBe("image");
+    expect(latestParts[1].text).toBe(
+      "[Current time: 2026-12-14T12:31:00+08:00 (Monday, timezone Asia/Shanghai)]\n\n" +
+        "[Route: use board]\n\n" +
+        "画个图",
+    );
+
+    // Original array content remains unmutated
+    const origLatestParts = original[2].content as Array<{ type: string; text?: string }>;
+    expect(origLatestParts[1].text).toContain("<!--decision-hint:");
+  });
+
+  it("prepends a text block when the latest user message is image-only", () => {
+    const original: Message[] = [
+      {
+        role: "user",
+        content: [{ type: "image", data: "abc", mimeType: "image/png" }],
+        timestamp: 1,
+      } as unknown as Message,
+    ];
+
+    const out = transformUserMessagesForProvider(original, {
+      turnTimeContext: "[Current time: 2026-12-14T12:32:00+08:00 (Monday, timezone Asia/Shanghai)]",
+    });
+
+    expect(out).toHaveLength(1);
+    const parts = out[0].content as Array<{ type: string; text?: string }>;
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toEqual({
+      type: "text",
+      text: "[Current time: 2026-12-14T12:32:00+08:00 (Monday, timezone Asia/Shanghai)]",
+    });
+    expect(parts[1].type).toBe("image");
   });
 });
