@@ -208,6 +208,7 @@ function Inner({ classes, properties, addedClasses, addedProperties, onSelect, s
   const { fitView } = useReactFlow();
   const isTree = mode === "tree";
   const colors = palette(theme ?? "dark");
+  const isDark = (theme ?? "dark") === "dark";
   const [ready, setReady] = useState(false);
 
   const { nodes, edges } = useMemo(() => {
@@ -369,11 +370,14 @@ function Inner({ classes, properties, addedClasses, addedProperties, onSelect, s
         <Background color={colors.inherit} gap={18} />
         {ready && (
           <>
-            <Controls showInteractive={false} className="!bg-slate-800/80 !border-slate-700" />
+            <Controls
+              showInteractive={false}
+              className={isDark ? "!bg-slate-800/80 !border-slate-700" : "!bg-white/85 !border-slate-300"}
+            />
             <MiniMap
               pannable
               zoomable
-              className="!bg-slate-900/80"
+              className={isDark ? "!bg-slate-900/80" : "!bg-white/85"}
               nodeColor={(n) => ((n.data as CardData)?.isNew ? colors.newEdge : colors.cardBorder)}
             />
           </>

@@ -1244,7 +1244,7 @@ function OntologyTab() {
   return (
     <div className="space-y-3 p-3">
       {err && (
-        <div className="rounded-md border border-rose-700/50 bg-rose-950/40 px-2 py-1.5 text-[11px] text-danger">
+        <div className="rounded-md border border-danger/40 bg-danger/10 px-2 py-1.5 text-[11px] text-danger">
           {err}
         </div>
       )}
@@ -1532,8 +1532,8 @@ function OntologyTab() {
 
       {/* proposals */}
       {(status?.proposals.length ?? 0) > 0 && (
-        <div className="rounded-lg border border-amber-700/40 bg-amber-950/20 p-2">
-          <div className="mb-1.5 text-[11px] font-medium text-amber-300">
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-2">
+          <div className="mb-1.5 text-[11px] font-medium text-warning">
             {t("ontology.proposals")}
           </div>
           <div className="space-y-1">
@@ -1552,7 +1552,7 @@ function OntologyTab() {
                         setErr(e instanceof Error ? e.message : String(e)),
                       );
                   }}
-                  className="min-w-0 flex-1 truncate text-left font-mono text-amber-200/90 hover:text-amber-100 hover:underline"
+                  className="min-w-0 flex-1 truncate text-left font-mono text-warning hover:underline"
                   title={t("ontology.viewProposal")}
                 >
                   {p.name}
@@ -1561,7 +1561,7 @@ function OntologyTab() {
                     text with the live file: restoring an older ttl by hand
                     flips these badges without any bookkeeping. */}
                 {p.applied ? (
-                  <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                  <span className="shrink-0 rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success">
                     {t("ontology.applied")}
                   </span>
                 ) : (
@@ -1569,7 +1569,7 @@ function OntologyTab() {
                     type="button"
                     onClick={() => applyProposal(p.name)}
                     disabled={busy}
-                    className="shrink-0 rounded border border-amber-600/40 px-1.5 py-0.5 text-amber-200 hover:bg-amber-900/40 disabled:opacity-50"
+                    className="shrink-0 rounded border border-warning/50 px-1.5 py-0.5 text-warning hover:bg-warning/15 disabled:opacity-50"
                   >
                     {t("ontology.apply")}
                   </button>
@@ -1608,15 +1608,15 @@ function OntologyTab() {
 
       {/* proposal preview */}
       {preview && (
-        <div className="rounded-lg border border-amber-700/40 bg-amber-950/20 p-2">
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-2">
           <div className="mb-1.5 flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate font-mono text-[11px] text-amber-200">
+            <span className="min-w-0 truncate font-mono text-[11px] text-warning">
               {preview.name}
             </span>
             <button
               type="button"
               onClick={() => setPreview(null)}
-              className="shrink-0 rounded px-1 text-[11px] text-amber-300/70 hover:text-amber-100"
+              className="shrink-0 rounded px-1 text-[11px] text-warning/70 hover:text-warning"
             >
               ✕
             </button>
@@ -1776,6 +1776,54 @@ function typeColor(
   if (!type) return UNTYPED_COLOR;
   if (known && !known.has(type)) return UNTYPED_COLOR;
   return classColor(type);
+}
+
+// ─── theme-aware graph palette ───────────────────────────────────
+//
+// The canvas-drawn graphs (schema force graph, instance graph) paint raw
+// colours, so they cannot rely on the CSS variables the DOM uses. Each
+// entry below mirrors what the DOM palette looks like on that theme, so
+// a graph on a light panel stays as legible as one on a dark panel.
+
+interface GraphPalette {
+  /** Card fill: [normal, isNew]. */
+  cardFill: [string, string];
+  /** Card border: [normal, isNew, picked]. */
+  cardBorder: [string, string, string];
+  /** Label text: [normal, isNew]. */
+  label: [string, string];
+  /** Secondary (id) text under the label. */
+  subLabel: string;
+  /** Edge stroke: [normal, isNew, pickedHighlight]. */
+  edge: [string, string, string];
+  /** Edge stroke when nothing is picked (instance graph). */
+  edgeIdle: string;
+  /** Edge stroke for unknown/broken relations (instance graph). */
+  edgeBroken: string;
+}
+
+const GRAPHS_DARK: GraphPalette = {
+  cardFill: ["rgba(59,130,246,0.14)", "rgba(16,185,129,0.16)"],
+  cardBorder: ["rgba(100,116,139,0.7)", "rgba(52,211,153,0.85)", "rgba(96,165,250,0.95)"],
+  label: ["#e2e8f0", "#a7f3d0"],
+  subLabel: "rgba(148,163,184,0.8)",
+  edge: ["rgba(148,163,184,0.45)", "rgba(52,211,153,0.7)", "rgba(96,165,250,0.95)"],
+  edgeIdle: "rgba(148,163,184,0.35)",
+  edgeBroken: "rgba(251,113,133,0.5)",
+};
+
+const GRAPHS_LIGHT: GraphPalette = {
+  cardFill: ["rgba(59,130,246,0.10)", "rgba(16,185,129,0.12)"],
+  cardBorder: ["rgba(100,116,139,0.55)", "rgba(5,150,105,0.75)", "rgba(37,99,235,0.9)"],
+  label: ["#1e293b", "#047857"],
+  subLabel: "rgba(71,85,105,0.85)",
+  edge: ["rgba(71,85,105,0.5)", "rgba(5,150,105,0.7)", "rgba(37,99,235,0.9)"],
+  edgeIdle: "rgba(71,85,105,0.4)",
+  edgeBroken: "rgba(225,29,72,0.55)",
+};
+
+function graphPalette(themeResolved: string | undefined): GraphPalette {
+  return themeResolved === "dark" ? GRAPHS_DARK : GRAPHS_LIGHT;
 }
 
 // ─── schema views (tree = subClassOf, graph = domain→range) ─────
@@ -1939,7 +1987,7 @@ function OntologySchemaTree({ classes, properties, addedClasses, addedProperties
                 <div key={pr.id} className="flex items-baseline gap-1 text-[10px]">
                   <span
                     className={
-                      addedProperties.includes(pr.id) ? "text-emerald-300" : "text-fg-muted"
+                      addedProperties.includes(pr.id) ? "text-success" : "text-fg-muted"
                     }
                   >
                     {pr.label || pr.id}
@@ -1971,6 +2019,8 @@ function OntologySchemaTree({ classes, properties, addedClasses, addedProperties
  */
 function OntologySchemaGraph({ classes, properties, addedClasses, addedProperties }: SchemaViewProps) {
   const t = usePluginT("wiki");
+  const { resolved: themeResolved } = useTheme();
+  const pal = graphPalette(themeResolved);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const fgRef = useRef<any>(null);
@@ -2134,34 +2184,34 @@ function OntologySchemaGraph({ classes, properties, addedClasses, addedPropertie
                 ctx.closePath();
 
                 ctx.globalAlpha = dim ? 0.35 : 1;
-                ctx.fillStyle = n.isNew ? "rgba(16,185,129,0.16)" : "rgba(59,130,246,0.14)";
+                ctx.fillStyle = n.isNew ? pal.cardFill[1] : pal.cardFill[0];
                 ctx.fill();
                 ctx.lineWidth = (isPicked ? 1.6 : 1) / scale;
                 ctx.strokeStyle = n.isNew
-                  ? "rgba(52,211,153,0.85)"
+                  ? pal.cardBorder[1]
                   : isPicked
-                    ? "rgba(96,165,250,0.95)"
-                    : "rgba(100,116,139,0.7)";
+                    ? pal.cardBorder[2]
+                    : pal.cardBorder[0];
                 ctx.stroke();
 
                 // Label: Chinese name on top, id underneath in smaller mono.
                 ctx.textAlign = "center";
                 ctx.font = `600 ${10 / scale}px ui-sans-serif, system-ui, sans-serif`;
-                ctx.fillStyle = n.isNew ? "#a7f3d0" : "#e2e8f0";
+                ctx.fillStyle = n.isNew ? pal.label[1] : pal.label[0];
                 ctx.fillText(n.label.slice(0, 9), x, y - 1 / scale);
                 ctx.font = `${7.5 / scale}px ui-monospace, monospace`;
-                ctx.fillStyle = "rgba(148,163,184,0.8)";
+                ctx.fillStyle = pal.subLabel;
                 ctx.fillText(n.rawId.slice(0, 13), x, y + 9 / scale);
                 ctx.globalAlpha = 1;
               }}
               linkColor={(l: FGNodeAny) =>
                 picked
                   ? l.source?.id === picked || l.target?.id === picked
-                    ? "rgba(96,165,250,0.95)"
+                    ? pal.edge[2]
                     : "rgba(148,163,184,0.12)"
                   : l.isNew
-                    ? "rgba(52,211,153,0.7)"
-                    : "rgba(148,163,184,0.45)"
+                    ? pal.edge[1]
+                    : pal.edge[0]
               }
               linkWidth={(l: FGNodeAny) =>
                 picked && (l.source?.id === picked || l.target?.id === picked) ? 2 : 1.2
@@ -2225,7 +2275,7 @@ function OntologySchemaGraph({ classes, properties, addedClasses, addedPropertie
               {focus.out.map((o, i) => (
                 <div key={`out-${i}`} className="flex items-baseline gap-1 text-[10px]">
                   <span className="w-3 text-fg-fainter">→</span>
-                  <span className={o.isNew ? "text-emerald-300" : "text-fg-muted"}>{o.label}</span>
+                  <span className={o.isNew ? "text-success" : "text-fg-muted"}>{o.label}</span>
                   <button
                     type="button"
                     onClick={() => setPicked(o.to)}
@@ -2250,7 +2300,7 @@ function OntologySchemaGraph({ classes, properties, addedClasses, addedPropertie
                   >
                     {byId.get(o.from)?.label || o.from}
                   </button>
-                  <span className={o.isNew ? "text-emerald-300" : "text-fg-muted"}>{o.label}</span>
+                  <span className={o.isNew ? "text-success" : "text-fg-muted"}>{o.label}</span>
                 </div>
               ))}
             </div>
@@ -2265,6 +2315,8 @@ function OntologySchemaGraph({ classes, properties, addedClasses, addedPropertie
 
 function OntologyGraphView({ graph }: { graph: OntologyGraphPayload }) {
   const t = usePluginT("wiki");
+  const { resolved: themeResolved } = useTheme();
+  const pal = graphPalette(themeResolved);
   // Only classes the schema actually declares get a hue; anything else is
   // genuinely untyped (or was typed against an older schema) and stays grey.
   const knownClasses = useMemo(
@@ -2374,7 +2426,7 @@ function OntologyGraphView({ graph }: { graph: OntologyGraphPayload }) {
             nodeVal={() => 1}
             nodeColor={(n: FGNodeAny) => typeColor(n.type, knownClasses)}
             nodeLabel={(n: FGNodeAny) => `${n.title}${n.type ? ` · ${n.type}` : ""}`}
-            linkColor={(l: FGNodeAny) => (l.known ? "rgba(148,163,184,0.35)" : "rgba(251,113,133,0.5)")}
+            linkColor={(l: FGNodeAny) => (l.known ? pal.edgeIdle : pal.edgeBroken)}
             linkWidth={1}
             linkLabel={(l: FGNodeAny) => l.relation}
             linkDirectionalArrowLength={3}
