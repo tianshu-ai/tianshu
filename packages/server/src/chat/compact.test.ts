@@ -12,7 +12,7 @@ import type {
   ToolResultMessage,
   UserMessage,
 } from "@earendil-works/pi-ai";
-import { buildTranscript, planCompact } from "./compact.js";
+import { buildTranscript, chunkMessages, planCompact } from "./compact.js";
 import type { ChatMessage } from "./messages.js";
 
 function user(text: string): UserMessage {
@@ -168,5 +168,75 @@ describe("buildTranscript", () => {
     // Critically, the base64 doesn't sneak into the summariser's
     // input or this defeats the whole compaction value.
     expect(t).not.toContain("BASE64");
+  });
+});
+
+describe("chunkMessages", () => {
+  it("returns empty array for empty input", () => {
+    expect(chunkMessages([], 1000)).toEqual([]);
+  });
+
+  it("puts everything in one chunk when it fits the budget", () => {
+    const msgs: Message[] = [user("hello"), assistant("hi")];
+    const chunks = chunkMessages(msgs, 10_000);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toHaveLength(2);
+  });
+
+  it("never splits a message across chunks", () => {
+    // 6 messages, budget so small that only ~2 fit per chunk.
+    const msgs: Message[] = [
+      user("u1"), assistant("a1"),
+      user("u2"), assistant("a2"),
+      user("u3"), assistant("a3"),
+    ];
+    const chunks = chunkMessages(msgs, 60);
+    expect(chunks.length).toBeGreaterThan(1);
+    // Every original message appears exactly once across chunks.
+    const flat = chunks.flat();
+    expect(flat).toHaveLength(msgs.length);
+    for (let i = 0; i < msgs.length; i++) {
+      expect(flat[i]).toBe(msgs[i]);
+    }
+  });
+
+  it("prefers breaking at user-message boundaries", () => {
+    // Build alternating user/assistant messages with meaty bodies so
+    // the budget forces a split. The chunk boundary should land on a
+    // user message, not mid-assistant.
+    const big = "x".repeat(200);
+    const msgs: Message[] = [
+      user(big), assistant(big),
+      user(big), assistant(big),
+      user(big), assistant(big),
+    ];
+    const chunks = chunkMessages(msgs, 500);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      // Each chunk should start with a user message (the chunker
+      // breaks before user messages when the chunk is substantial).
+      expect(chunk[0]!.role).toBe("user");
+    }
+  });
+
+  it("gives an oversized single message its own chunk", () => {
+    const huge = user("y".repeat(10_000));
+    const small = user("short");
+    const chunks = chunkMessages([huge, small], 1000);
+    // The huge message can't be split, so it becomes its own chunk;
+    // the small one either joins it or gets its own chunk — either
+    // way no message is dropped.
+    const flat = chunks.flat();
+    expect(flat).toHaveLength(2);
+    expect(flat[0]).toBe(huge);
+  });
+
+  it("preserves order across chunks", () => {
+    const msgs: Message[] = Array.from({ length: 20 }, (_, i) =>
+      i % 2 === 0 ? user(`u${i}`) : assistant(`a${i}`),
+    );
+    const chunks = chunkMessages(msgs, 100);
+    const flat = chunks.flat();
+    expect(flat).toEqual(msgs);
   });
 });

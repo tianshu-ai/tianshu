@@ -101,6 +101,50 @@ Rules:
 - The assistant has \`recall_range(startTurn, endTurn)\` to fetch original messages for any topic.
 - Do NOT continue the conversation or address the user. Only produce the summary.`;
 
+// ── Map-reduce chunking for oversized histories ─────────────────
+//
+// When `toSummarise` is too large for a single summarisation call,
+// split it into chunks at message boundaries, summarise each chunk
+// independently (map), then fold the partial summaries into one
+// final summary (reduce). Chunks never split a message; chunk
+// boundaries prefer user-message starts so each chunk is a coherent
+// conversational unit.
+
+/** Per-chunk budget as a fraction of the model context window.
+ *  Leaves room for the chunk prompt + partial-summary output. */
+const CHUNK_BUDGET_FRACTION = 0.6;
+
+/** Prompt for summarising ONE chunk of a map-reduce pass. Lighter
+ *  than SUMMARY_PROMPT: no recall anchors (those are added in the
+ *  reduce pass over the merged summaries). */
+const CHUNK_SUMMARY_PROMPT = `You are summarising ONE excerpt of a longer conversation. Other excerpts will be summarised separately and merged afterwards.
+
+Output ONE markdown document with these sections. No preface, no commentary. Match the conversation's language. Never invent facts.
+
+## Excerpt summary
+<What happened in this excerpt, 2-6 sentences.>
+
+## Decisions
+- <Decision made and the reasoning, one per line. Use exact identifiers: file paths, commit hashes, model names, URLs, version numbers.>
+
+## Open TODOs
+- [ ] <Incomplete task with enough context to resume>
+- [x] <Recently completed task worth noting>
+
+## Constraints/Rules
+- <Established rule, convention, or constraint mentioned in this excerpt.>
+
+## Key identifiers
+- <Exact identifiers worth preserving: session IDs, commit hashes, file paths, version numbers.>
+
+Rules:
+- Every section is REQUIRED. Use "(none)" if empty.
+- Do NOT continue the conversation. Only summarise this excerpt.
+- If this excerpt references something decided EARLIER that is not shown here, note it as "references earlier context: <topic>".
+
+## Excerpt position
+This is excerpt <N> of <TOTAL>. Do not assume knowledge of other excerpts.`;
+
 export interface CompactPlan {
   toSummarise: Message[];
   keep: Message[];
@@ -192,10 +236,30 @@ export async function summarise(
   const maxTranscriptTokens = contextWindow - systemTokens - outputReserve;
   const maxTranscriptChars = maxTranscriptTokens * CHARS_PER_TOKEN;
 
+  // Oversized history → map-reduce instead of blind truncation.
+  // The single-pass path below hard-slices the transcript, which
+  // loses everything past the cut. Chunking at message boundaries
+  // keeps every message visible to the summariser.
   if (transcript.length > maxTranscriptChars) {
-    transcript = transcript.slice(0, maxTranscriptChars) +
-      `\n\n### [transcript truncated to fit ${contextWindow}-token context window]`;
+    return summariseMapReduce(
+      toSummarise,
+      modelInfo,
+      signal,
+      resilienceCfg,
+    );
   }
+
+  return summariseSingleShot(transcript, modelInfo, signal, resilienceCfg);
+}
+
+/** Single-pass summarisation: one LLM call over the full transcript.
+ *  Caller must have verified the transcript fits the context window. */
+async function summariseSingleShot(
+  transcript: string,
+  modelInfo: ResolvedModelInfo,
+  signal?: AbortSignal,
+  resilienceCfg?: ModelResilienceConfig,
+): Promise<{ summary: string; durationMs: number }> {
   const model = buildModel(modelInfo);
   const apiKey = resolveApiKey(modelInfo);
   const resilience = resolveResilience(resilienceCfg);
@@ -240,6 +304,270 @@ export async function summarise(
     .trim();
   if (!text) throw new Error("compaction summariser returned empty content");
   return { summary: text, durationMs };
+}
+
+// ── Map-reduce implementation ────────────────────────────────────
+
+/** Split messages into chunks whose transcript stays under
+ *  `maxChars`. Boundaries fall on message edges; we prefer breaking
+ *  at user-message starts so each chunk is a coherent unit. A single
+ *  message larger than `maxChars` gets its own chunk (and will be
+ *  truncated inside buildTranscript's own clamps). */
+export function chunkMessages(
+  messages: Message[],
+  maxChars: number,
+): Message[][] {
+  if (messages.length === 0) return [];
+  const chunks: Message[][] = [];
+  let current: Message[] = [];
+  let currentChars = 0;
+
+  const flush = () => {
+    if (current.length > 0) {
+      chunks.push(current);
+      current = [];
+      currentChars = 0;
+    }
+  };
+
+  for (const m of messages) {
+    // Approximate per-message transcript cost: one line per message
+    // plus rough body size. We use the same clamps buildTranscript
+    // applies (3000-char tool results, 400-char tool args) so the
+    // estimate matches reality closely enough.
+    let msgChars = 12; // "### ROLE\n\n" overhead
+    if (m.role === "user") {
+      const text =
+        typeof m.content === "string"
+          ? m.content
+          : Array.isArray(m.content)
+            ? m.content
+                .map((c) =>
+                  c.type === "text" ? (c as { text?: string }).text ?? "" : "",
+                )
+                .join("\n")
+            : "";
+      msgChars += text.length;
+    } else if (m.role === "assistant") {
+      const a = m as AssistantMessage;
+      for (const c of a.content) {
+        if (c.type === "text") msgChars += c.text.length;
+        else if (c.type === "toolCall") {
+          msgChars +=
+            20 + JSON.stringify((c as ToolCall).arguments ?? {}).length;
+        }
+      }
+    } else if (m.role === "toolResult") {
+      const tr = m as ToolResultMessage;
+      const text = tr.content
+        .filter((c): c is TextContent => c.type === "text")
+        .map((c) => c.text)
+        .join("\n");
+      msgChars += Math.min(text.length, 3000) + 40;
+    }
+
+    // Prefer breaking BEFORE a user message when the current chunk
+    // is already substantial — keeps conversational turns intact.
+    const isUserBreak = m.role === "user" && current.length > 0;
+    if (currentChars + msgChars > maxChars && current.length > 0) {
+      flush();
+    }
+    // If a single message alone exceeds the budget, still emit it as
+    // its own chunk rather than dropping it.
+    if (isUserBreak && currentChars > maxChars * 0.5) {
+      flush();
+    }
+    current.push(m);
+    currentChars += msgChars;
+  }
+  flush();
+  return chunks;
+}
+
+/** Summarise one chunk with the lighter chunk prompt. */
+async function summariseChunk(
+  chunk: Message[],
+  index: number,
+  total: number,
+  modelInfo: ResolvedModelInfo,
+  signal?: AbortSignal,
+  resilienceCfg?: ModelResilienceConfig,
+): Promise<string> {
+  const transcript = buildTranscript(chunk);
+  if (!transcript.trim()) return "";
+
+  const contextWindow = modelInfo.contextWindow ?? 128_000;
+  const CHARS_PER_TOKEN = 4;
+  const outputReserve = 2000;
+  const systemTokens = Math.ceil(CHUNK_SUMMARY_PROMPT.length / CHARS_PER_TOKEN);
+  const maxTranscriptChars =
+    (contextWindow - systemTokens - outputReserve) * CHARS_PER_TOKEN;
+
+  let body = transcript;
+  if (body.length > maxTranscriptChars) {
+    body =
+      body.slice(0, maxTranscriptChars) +
+      `\n\n### [chunk truncated to fit ${contextWindow}-token window]`;
+  }
+
+  const model = buildModel(modelInfo);
+  const apiKey = resolveApiKey(modelInfo);
+  const resilience = resolveResilience(resilienceCfg);
+  const ctx: Context = {
+    systemPrompt: CHUNK_SUMMARY_PROMPT,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `Excerpt ${index + 1} of ${total}. Summarise it:\n\n${body}`,
+          } as TextContent,
+        ],
+        timestamp: Date.now(),
+      } as UserMessage,
+    ],
+  };
+  const result = (await retryCompletion(
+    (key) =>
+      completeSimple(model, ctx, {
+        signal,
+        apiKey: key,
+        maxRetries: 0,
+      }) as Promise<AssistantMessage>,
+    apiKey,
+    {
+      resilience,
+      reResolveApiKey: () => resolveApiKey(modelInfo),
+      label: `${modelInfo.providerId}/${modelInfo.modelId} (compact-chunk ${index + 1}/${total})`,
+    },
+  )) as AssistantMessage;
+  const text = result.content
+    .filter((c): c is TextContent => c.type === "text")
+    .map((c) => c.text)
+    .join("\n")
+    .trim();
+  return text || "(empty chunk)";
+}
+
+/** Map-reduce summarisation: chunk → per-chunk summary → merge.
+ *  Falls back to a single-pass truncation if there is only one
+ *  chunk (no point in the overhead). */
+export async function summariseMapReduce(
+  toSummarise: Message[],
+  modelInfo: ResolvedModelInfo,
+  signal?: AbortSignal,
+  resilienceCfg?: ModelResilienceConfig,
+): Promise<{ summary: string; durationMs: number }> {
+  const t0 = Date.now();
+  const contextWindow = modelInfo.contextWindow ?? 128_000;
+  const CHARS_PER_TOKEN = 4;
+  const chunkBudget = Math.floor(
+    contextWindow * CHUNK_BUDGET_FRACTION * CHARS_PER_TOKEN,
+  );
+
+  const fullTranscript = buildTranscript(toSummarise);
+  if (fullTranscript.length <= chunkBudget) {
+    // Fits in one pass — delegate to the single-shot path. Safe from
+    // re-entry: summarise() only calls back into map-reduce when the
+    // transcript exceeds ITS (larger) budget, and chunkBudget is
+    // strictly smaller, so a transcript ≤ chunkBudget never re-routes.
+    const r = await summariseSingleShot(
+      fullTranscript,
+      modelInfo,
+      signal,
+      resilienceCfg,
+    );
+    return r;
+  }
+
+  const chunks = chunkMessages(toSummarise, chunkBudget);
+  if (chunks.length <= 1) {
+    const r = await summariseSingleShot(
+      fullTranscript,
+      modelInfo,
+      signal,
+      resilienceCfg,
+    );
+    return r;
+  }
+
+  // MAP: summarise each chunk. Sequential to avoid hammering the
+  // provider with parallel summarisation calls; chunks are usually
+  // few (2-6) so latency is acceptable.
+  const partials: string[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const s = await summariseChunk(
+      chunks[i]!,
+      i,
+      chunks.length,
+      modelInfo,
+      signal,
+      resilienceCfg,
+    );
+    if (s.trim()) partials.push(s);
+  }
+  if (partials.length === 0) {
+    return { summary: "(empty conversation)", durationMs: Date.now() - t0 };
+  }
+
+  // REDUCE: merge partial summaries with the full SUMMARY_PROMPT so
+  // the final output has the standard section structure + recall
+  // anchors. If the merged partials still overflow, truncate the
+  // merge input (partials are already summaries, so overflow is
+  // rare and the loss is bounded).
+  const merged = partials.join("\n\n---\n\n");
+  const CHARS_PER_TOKEN_RED = 4;
+  const systemTokens = Math.ceil(SUMMARY_PROMPT.length / CHARS_PER_TOKEN_RED);
+  const outputReserve = 4000;
+  const maxMergeChars =
+    (contextWindow - systemTokens - outputReserve) * CHARS_PER_TOKEN_RED;
+  let mergeInput = merged;
+  if (mergeInput.length > maxMergeChars) {
+    mergeInput =
+      mergeInput.slice(0, maxMergeChars) +
+      `\n\n### [partial summaries truncated to fit context window]`;
+  }
+
+  const model = buildModel(modelInfo);
+  const apiKey = resolveApiKey(modelInfo);
+  const resilience = resolveResilience(resilienceCfg);
+  const ctx: Context = {
+    systemPrompt: SUMMARY_PROMPT,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `Please merge these partial summaries of one long conversation into a single structured summary:\n\n${mergeInput}`,
+          } as TextContent,
+        ],
+        timestamp: Date.now(),
+      } as UserMessage,
+    ],
+  };
+  const result = (await retryCompletion(
+    (key) =>
+      completeSimple(model, ctx, {
+        signal,
+        apiKey: key,
+        maxRetries: 0,
+      }) as Promise<AssistantMessage>,
+    apiKey,
+    {
+      resilience,
+      reResolveApiKey: () => resolveApiKey(modelInfo),
+      label: `${modelInfo.providerId}/${modelInfo.modelId} (compact-reduce)`,
+    },
+  )) as AssistantMessage;
+  const text = result.content
+    .filter((c): c is TextContent => c.type === "text")
+    .map((c) => c.text)
+    .join("\n")
+    .trim();
+  if (!text) throw new Error("compaction reduce returned empty content");
+  return { summary: text, durationMs: Date.now() - t0 };
 }
 
 /**
