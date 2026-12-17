@@ -12,7 +12,13 @@ import type {
   ToolResultMessage,
   UserMessage,
 } from "@earendil-works/pi-ai";
-import { buildTranscript, chunkMessages, planCompact } from "./compact.js";
+import {
+  buildTranscript,
+  chunkMessages,
+  estimateTranscriptChars,
+  planCompact,
+  transcriptBudgetChars,
+} from "./compact.js";
 import type { ChatMessage } from "./messages.js";
 
 function user(text: string): UserMessage {
@@ -238,5 +244,97 @@ describe("chunkMessages", () => {
     const chunks = chunkMessages(msgs, 100);
     const flat = chunks.flat();
     expect(flat).toEqual(msgs);
+  });
+});
+
+describe("transcriptBudgetChars", () => {
+  it("subtracts system prompt and output reserve from the window", () => {
+    // 128K window, 4000-token prompt (~1000 tokens), 4000 reserve.
+    // (128000 - 1000 - 4000) * 4 = 492000
+    const chars = transcriptBudgetChars(128_000, 4000, 4000);
+    expect(chars).toBe((128_000 - 1000 - 4000) * 4);
+  });
+
+  it("never returns a non-positive budget even for tiny windows", () => {
+    // A pathologically small window would go negative; clamp to a
+    // floor so callers never get a zero/negative slice length.
+    const chars = transcriptBudgetChars(100, 100_000, 100_000);
+    expect(chars).toBeGreaterThan(0);
+  });
+
+  it("larger window ⇒ larger budget", () => {
+    const small = transcriptBudgetChars(32_000, 2000, 2000);
+    const large = transcriptBudgetChars(1_000_000, 2000, 2000);
+    expect(large).toBeGreaterThan(small);
+  });
+});
+
+describe("estimateTranscriptChars", () => {
+  it("returns 0 for an empty message list", () => {
+    expect(estimateTranscriptChars([])).toBe(0);
+  });
+
+  it("is a close upper-bound proxy for the built transcript length", () => {
+    // The estimate uses the same per-message clamps as buildTranscript,
+    // so for messages under the clamp thresholds it should track the
+    // real transcript size closely (within the framing overhead).
+    const msgs: Message[] = [
+      user("hello there"),
+      assistant("hi again"),
+      user("another message"),
+    ];
+    const est = estimateTranscriptChars(msgs);
+    const real = buildTranscript(msgs).length;
+    // Allow generous slack for the \n\n separators and ### headers,
+    // but the estimate must not wildly over- or under-count.
+    expect(est).toBeGreaterThan(real * 0.5);
+    expect(est).toBeLessThan(real * 2);
+  });
+
+  it("clamps tool-result bodies like buildTranscript does", () => {
+    // A 10K-char tool result should be counted as ~3000 (the clamp),
+    // not 10K — otherwise the estimate would over-state and trigger
+    // map-reduce prematurely.
+    const tr: ToolResultMessage = {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "read",
+      content: [{ type: "text", text: "x".repeat(10_000) } as TextContent],
+      isError: false,
+      timestamp: 1,
+    };
+    const est = estimateTranscriptChars([tr]);
+    expect(est).toBeLessThan(4000);
+  });
+
+  it("grows monotonically with content", () => {
+    const small = estimateTranscriptChars([user("a")]);
+    const big = estimateTranscriptChars([user("a".repeat(1000))]);
+    expect(big).toBeGreaterThan(small);
+  });
+});
+
+describe("routing: uncapped size decides single-pass vs map-reduce", () => {
+  it("a small history fits under a large window's budget", () => {
+    const msgs: Message[] = [user("hi"), assistant("hello")];
+    const uncapped = estimateTranscriptChars(msgs);
+    const budget = transcriptBudgetChars(1_000_000, 2400, 4000);
+    expect(uncapped).toBeLessThanOrEqual(budget);
+  });
+
+  it("the OLD capped-transcript routing would miss oversized histories", () => {
+    // This is the bug we fixed: buildTranscript() caps at 80K, so a
+    // huge history looks tiny and never triggers map-reduce. Verify
+    // that the capped length is drastically smaller than the uncapped
+    // estimate for a large input — i.e. routing on the capped value
+    // is unsafe.
+    const bigText = "word ".repeat(50_000); // ~250K chars
+    const msgs: Message[] = [user(bigText)];
+    const uncapped = estimateTranscriptChars(msgs);
+    const capped = buildTranscript(msgs).length; // default 80K cap
+    expect(uncapped).toBeGreaterThan(200_000);
+    expect(capped).toBeLessThanOrEqual(80_000);
+    // The cap loses the vast majority of content.
+    expect(capped).toBeLessThan(uncapped / 2);
   });
 });
