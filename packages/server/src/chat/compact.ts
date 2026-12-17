@@ -110,10 +110,6 @@ Rules:
 // boundaries prefer user-message starts so each chunk is a coherent
 // conversational unit.
 
-/** Per-chunk budget as a fraction of the model context window.
- *  Leaves room for the chunk prompt + partial-summary output. */
-const CHUNK_BUDGET_FRACTION = 0.6;
-
 /** Prompt for summarising ONE chunk of a map-reduce pass. Lighter
  *  than SUMMARY_PROMPT: no recall anchors (those are added in the
  *  reduce pass over the merged summaries). */
@@ -222,25 +218,25 @@ export async function summarise(
   signal?: AbortSignal,
   resilienceCfg?: ModelResilienceConfig,
 ): Promise<{ summary: string; durationMs: number }> {
-  let transcript = buildTranscript(toSummarise);
-  if (!transcript.trim()) {
+  const contextWindow = modelInfo.contextWindow ?? 128_000;
+  const outputReserve = 4000; // tokens reserved for the summary output
+  const maxTranscriptChars = transcriptBudgetChars(
+    contextWindow,
+    SUMMARY_PROMPT.length,
+    outputReserve,
+  );
+
+  // Decide single-pass vs map-reduce on the UNCAPPED transcript size.
+  // Using buildTranscript()'s defaulted (80K-capped) output here would
+  // mask oversized histories and silently drop content, so estimate
+  // first and only build the (budget-bounded) transcript when small.
+  const uncappedChars = estimateTranscriptChars(toSummarise);
+  if (uncappedChars === 0) {
     return { summary: "(empty conversation)", durationMs: 0 };
   }
 
-  // Token budget guard: ensure system prompt + transcript fits within
-  // the model's context window, leaving room for the output.
-  const contextWindow = modelInfo.contextWindow ?? 128_000;
-  const CHARS_PER_TOKEN = 4;
-  const outputReserve = 4000; // tokens reserved for the summary output
-  const systemTokens = Math.ceil(SUMMARY_PROMPT.length / CHARS_PER_TOKEN);
-  const maxTranscriptTokens = contextWindow - systemTokens - outputReserve;
-  const maxTranscriptChars = maxTranscriptTokens * CHARS_PER_TOKEN;
-
-  // Oversized history → map-reduce instead of blind truncation.
-  // The single-pass path below hard-slices the transcript, which
-  // loses everything past the cut. Chunking at message boundaries
-  // keeps every message visible to the summariser.
-  if (transcript.length > maxTranscriptChars) {
+  if (uncappedChars > maxTranscriptChars) {
+    // Oversized history → map-reduce instead of blind truncation.
     return summariseMapReduce(
       toSummarise,
       modelInfo,
@@ -249,6 +245,13 @@ export async function summarise(
     );
   }
 
+  // Fits in one call. Build the transcript bounded by THIS model's
+  // budget (not the global 80K default) so large-context models don't
+  // lose content to an artificial cap.
+  const transcript = buildTranscript(toSummarise, maxTranscriptChars);
+  if (!transcript.trim()) {
+    return { summary: "(empty conversation)", durationMs: 0 };
+  }
   return summariseSingleShot(transcript, modelInfo, signal, resilienceCfg);
 }
 
@@ -393,22 +396,16 @@ async function summariseChunk(
   signal?: AbortSignal,
   resilienceCfg?: ModelResilienceConfig,
 ): Promise<string> {
-  const transcript = buildTranscript(chunk);
-  if (!transcript.trim()) return "";
-
   const contextWindow = modelInfo.contextWindow ?? 128_000;
-  const CHARS_PER_TOKEN = 4;
-  const outputReserve = 2000;
-  const systemTokens = Math.ceil(CHUNK_SUMMARY_PROMPT.length / CHARS_PER_TOKEN);
-  const maxTranscriptChars =
-    (contextWindow - systemTokens - outputReserve) * CHARS_PER_TOKEN;
-
-  let body = transcript;
-  if (body.length > maxTranscriptChars) {
-    body =
-      body.slice(0, maxTranscriptChars) +
-      `\n\n### [chunk truncated to fit ${contextWindow}-token window]`;
-  }
+  const chunkBudget = transcriptBudgetChars(
+    contextWindow,
+    CHUNK_SUMMARY_PROMPT.length,
+    2000,
+  );
+  // Bound the chunk transcript by this chunk's budget so a large-context
+  // model isn't artificially capped at the global 80K default.
+  const transcript = buildTranscript(chunk, chunkBudget);
+  if (!transcript.trim()) return "";
 
   const model = buildModel(modelInfo);
   const apiKey = resolveApiKey(modelInfo);
@@ -421,7 +418,7 @@ async function summariseChunk(
         content: [
           {
             type: "text",
-            text: `Excerpt ${index + 1} of ${total}. Summarise it:\n\n${body}`,
+            text: `Excerpt ${index + 1} of ${total}. Summarise it:\n\n${transcript}`,
           } as TextContent,
         ],
         timestamp: Date.now(),
@@ -460,20 +457,33 @@ export async function summariseMapReduce(
   resilienceCfg?: ModelResilienceConfig,
 ): Promise<{ summary: string; durationMs: number }> {
   const t0 = Date.now();
-  const contextWindow = modelInfo.contextWindow ?? 128_000;
-  const CHARS_PER_TOKEN = 4;
-  const chunkBudget = Math.floor(
-    contextWindow * CHUNK_BUDGET_FRACTION * CHARS_PER_TOKEN,
+  // Per-chunk budget = what a single summarisation call can ingest
+  // (system prompt + output reserve subtracted). Each chunk is sized
+  // to fit under this so no chunk needs further truncation.
+  const chunkBudget = transcriptBudgetChars(
+    modelInfo.contextWindow ?? 128_000,
+    CHUNK_SUMMARY_PROMPT.length,
+    2000,
   );
 
-  const fullTranscript = buildTranscript(toSummarise);
-  if (fullTranscript.length <= chunkBudget) {
+  // Decide single-pass vs multi-chunk on the UNCAPPED size (consistent
+  // with summarise()'s routing decision).
+  const uncappedChars = estimateTranscriptChars(toSummarise);
+  if (uncappedChars <= chunkBudget) {
     // Fits in one pass — delegate to the single-shot path. Safe from
-    // re-entry: summarise() only calls back into map-reduce when the
-    // transcript exceeds ITS (larger) budget, and chunkBudget is
-    // strictly smaller, so a transcript ≤ chunkBudget never re-routes.
+    // re-entry: summarise() only routes here when uncapped > its
+    // (larger) budget, and chunkBudget ≤ that budget, so a transcript
+    // ≤ chunkBudget never re-enters map-reduce.
+    const transcript = buildTranscript(
+      toSummarise,
+      transcriptBudgetChars(
+        modelInfo.contextWindow ?? 128_000,
+        SUMMARY_PROMPT.length,
+        4000,
+      ),
+    );
     const r = await summariseSingleShot(
-      fullTranscript,
+      transcript,
       modelInfo,
       signal,
       resilienceCfg,
@@ -483,8 +493,9 @@ export async function summariseMapReduce(
 
   const chunks = chunkMessages(toSummarise, chunkBudget);
   if (chunks.length <= 1) {
+    const transcript = buildTranscript(toSummarise, chunkBudget);
     const r = await summariseSingleShot(
-      fullTranscript,
+      transcript,
       modelInfo,
       signal,
       resilienceCfg,
@@ -884,23 +895,79 @@ export function forkWithSummary(args: {
 
 const MAX_TOOL_RESULT_CHARS = 3000;
 
-/** Maximum chars for the full transcript sent to the summariser.
+/** Default maximum chars for the full transcript sent to the summariser.
  *  ~80K chars ≈ ~20K tokens, well within most models' context.
- *  If exceeded, middle sections (tool-call-heavy) are collapsed. */
+ *  If exceeded, middle sections (tool-call-heavy) are collapsed.
+ *
+ *  Callers that know the model's real context window should pass an
+ *  explicit `maxChars` (see `transcriptBudgetChars`) so large-context
+ *  models aren't artificially capped at 80K — that cap silently drops
+ *  content on huge sessions. */
 const MAX_TRANSCRIPT_CHARS = 80_000;
+
+/** Compute how many transcript chars a single summarisation call can
+ *  ingest for `contextWindow`, leaving room for the system prompt and
+ *  output reserve. Used both to decide single-pass vs map-reduce and
+ *  as the per-chunk cap. Mirrors the budget maths in summarise(). */
+export function transcriptBudgetChars(
+  contextWindow: number,
+  promptChars: number,
+  outputReserveTokens: number,
+): number {
+  const CHARS_PER_TOKEN = 4;
+  const systemTokens = Math.ceil(promptChars / CHARS_PER_TOKEN);
+  const maxTokens = contextWindow - systemTokens - outputReserveTokens;
+  return Math.max(1000, maxTokens * CHARS_PER_TOKEN);
+}
+
+/** Estimate the uncapped transcript char count for `messages` WITHOUT
+ *  building/collapsing it. Cheap enough for a pre-flight size check.
+ *  Uses the same per-message clamps as buildRawTranscriptLines so the
+ *  estimate matches what buildTranscript would produce. */
+export function estimateTranscriptChars(messages: Message[]): number {
+  let total = 0;
+  for (const m of messages) {
+    if (m.role === "user") {
+      total += 12 + userMessageToText(m as UserMessage).length;
+    } else if (m.role === "assistant") {
+      const a = m as AssistantMessage;
+      total += 12;
+      for (const c of a.content) {
+        if (c.type === "text") total += c.text.length;
+        else if (c.type === "toolCall") {
+          const tc = c as ToolCall;
+          total += 20 + JSON.stringify(tc.arguments ?? {}).slice(0, 400).length;
+        }
+      }
+    } else if (m.role === "toolResult") {
+      const tr = m as ToolResultMessage;
+      const text = tr.content
+        .filter((c): c is TextContent => c.type === "text")
+        .map((c) => c.text)
+        .join("\n");
+      total += 20 + Math.min(text.length, MAX_TOOL_RESULT_CHARS);
+    }
+    total += 2; // separator
+  }
+  return total;
+}
 
 /** Build a plain-text transcript from pi-ai messages. Drops base64
  *  image bytes (replaced with a marker) and clamps long tool-result
  *  bodies so the summariser doesn't burn its own context on them.
  *
- *  When the raw transcript exceeds MAX_TRANSCRIPT_CHARS, the middle
- *  is collapsed: user/assistant text is always kept, consecutive
- *  tool-call/tool-result blocks in the middle are replaced with a
- *  count placeholder. Head and tail thirds are preserved verbatim. */
-export function buildTranscript(messages: Message[]): string {
+ *  `maxChars` bounds the output: when the raw transcript exceeds it,
+ *  the middle is collapsed (user/assistant text preserved, tool-call
+ *  blocks replaced with counts). Defaults to MAX_TRANSCRIPT_CHARS; pass
+ *  an explicit budget (see transcriptBudgetChars) for large-context
+ *  models so content isn't dropped prematurely. */
+export function buildTranscript(
+  messages: Message[],
+  maxChars: number = MAX_TRANSCRIPT_CHARS,
+): string {
   const lines = buildRawTranscriptLines(messages);
   const raw = lines.join("\n\n");
-  if (raw.length <= MAX_TRANSCRIPT_CHARS) return raw;
+  if (raw.length <= maxChars) return raw;
 
   // Transcript too long — collapse middle tool-call blocks.
   // Strategy: keep first 1/3 and last 1/3 of lines verbatim,
@@ -910,7 +977,7 @@ export function buildTranscript(messages: Message[]): string {
   const midStart = headCount;
   const midEnd = lines.length - tailCount;
 
-  if (midStart >= midEnd) return raw.slice(0, MAX_TRANSCRIPT_CHARS);
+  if (midStart >= midEnd) return raw.slice(0, maxChars);
 
   const middleLines = lines.slice(midStart, midEnd);
   const toolCallCount = middleLines.filter(l => l.startsWith("### TOOL_RESULT") || l.includes("[tool:")).length;
@@ -932,9 +999,9 @@ export function buildTranscript(messages: Message[]): string {
   ].join("\n\n");
 
   // If still over limit, hard-truncate with a marker
-  if (collapsed.length > MAX_TRANSCRIPT_CHARS) {
-    return collapsed.slice(0, MAX_TRANSCRIPT_CHARS) +
-      `\n\n### [transcript truncated at ${MAX_TRANSCRIPT_CHARS} chars]`;
+  if (collapsed.length > maxChars) {
+    return collapsed.slice(0, maxChars) +
+      `\n\n### [transcript truncated at ${maxChars} chars]`;
   }
   return collapsed;
 }
