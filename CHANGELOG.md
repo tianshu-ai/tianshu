@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.160.0](https://github.com/tianshu-ai/tianshu/compare/v0.159.1...v0.160.0) (2026-12-17)
+
+
+### Features
+
+* **compact:** map-reduce summarisation for oversized conversation histories ([#810](https://github.com/tianshu-ai/tianshu/issues/810)) ([f00ed39](https://github.com/tianshu-ai/tianshu/commit/f00ed391ab93a042bdfc3be4f1c008a26aaff2db))
+
 ## [0.159.1](https://github.com/tianshu-ai/tianshu/compare/v0.159.0...v0.159.1) (2026-12-15)
 
 
