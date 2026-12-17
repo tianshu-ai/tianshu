@@ -47,7 +47,10 @@ import {
 } from "../core/index.js";
 import type { ModelResilienceConfig } from "../core/config.js";
 import { resolveResilience, retryCompletion } from "../core/model-retry.js";
+import { createLogger } from "../setup/logger.js";
 import { appendMessage } from "./messages.js";
+
+const log = createLogger("compact");
 import type { ChatMessage, ChatSession } from "./messages.js";
 
 /** Trigger threshold: compact when estimated input ≥ this fraction
@@ -236,6 +239,9 @@ export async function summarise(
   }
 
   if (uncappedChars > maxTranscriptChars) {
+    log.info(
+      `routing: map-reduce (uncapped=${uncappedChars} > budget=${maxTranscriptChars})`,
+    );
     // Oversized history → map-reduce instead of blind truncation.
     return summariseMapReduce(
       toSummarise,
@@ -245,6 +251,9 @@ export async function summarise(
     );
   }
 
+  log.info(
+    `routing: single-pass (uncapped=${uncappedChars} <= budget=${maxTranscriptChars})`,
+  );
   // Fits in one call. Build the transcript bounded by THIS model's
   // budget (not the global 80K default) so large-context models don't
   // lose content to an artificial cap.
@@ -492,6 +501,9 @@ export async function summariseMapReduce(
   }
 
   const chunks = chunkMessages(toSummarise, chunkBudget);
+  log.info(
+    `map-reduce: ${chunks.length} chunk(s), budget=${chunkBudget}, uncapped=${uncappedChars}`,
+  );
   if (chunks.length <= 1) {
     const transcript = buildTranscript(toSummarise, chunkBudget);
     const r = await summariseSingleShot(
@@ -508,6 +520,7 @@ export async function summariseMapReduce(
   // few (2-6) so latency is acceptable.
   const partials: string[] = [];
   for (let i = 0; i < chunks.length; i++) {
+    log.info(`map-reduce: chunk ${i + 1}/${chunks.length} starting`);
     const s = await summariseChunk(
       chunks[i]!,
       i,
@@ -516,7 +529,12 @@ export async function summariseMapReduce(
       signal,
       resilienceCfg,
     );
-    if (s.trim()) partials.push(s);
+    if (s.trim()) {
+      partials.push(s);
+      log.info(`map-reduce: chunk ${i + 1}/${chunks.length} done (${s.length} chars)`);
+    } else {
+      log.info(`map-reduce: chunk ${i + 1}/${chunks.length} empty, skipped`);
+    }
   }
   if (partials.length === 0) {
     return { summary: "(empty conversation)", durationMs: Date.now() - t0 };
@@ -528,7 +546,9 @@ export async function summariseMapReduce(
   // recursively, and reduce the results again — repeat until the
   // top level fits. This guarantees no partial is dropped just
   // because there were too many of them.
+  log.info(`map-reduce: reducing ${partials.length} partial summaries`);
   const summary = await reduceTree(partials, modelInfo, signal, resilienceCfg);
+  log.info(`map-reduce: complete, summary=${summary.length} chars`);
   return { summary, durationMs: Date.now() - t0 };
 }
 
