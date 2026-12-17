@@ -12,7 +12,13 @@ import type {
   ToolResultMessage,
   UserMessage,
 } from "@earendil-works/pi-ai";
-import { buildTranscript, planCompact } from "./compact.js";
+import {
+  buildTranscript,
+  chunkMessages,
+  estimateTranscriptChars,
+  planCompact,
+  transcriptBudgetChars,
+} from "./compact.js";
 import type { ChatMessage } from "./messages.js";
 
 function user(text: string): UserMessage {
@@ -168,5 +174,167 @@ describe("buildTranscript", () => {
     // Critically, the base64 doesn't sneak into the summariser's
     // input or this defeats the whole compaction value.
     expect(t).not.toContain("BASE64");
+  });
+});
+
+describe("chunkMessages", () => {
+  it("returns empty array for empty input", () => {
+    expect(chunkMessages([], 1000)).toEqual([]);
+  });
+
+  it("puts everything in one chunk when it fits the budget", () => {
+    const msgs: Message[] = [user("hello"), assistant("hi")];
+    const chunks = chunkMessages(msgs, 10_000);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toHaveLength(2);
+  });
+
+  it("never splits a message across chunks", () => {
+    // 6 messages, budget so small that only ~2 fit per chunk.
+    const msgs: Message[] = [
+      user("u1"), assistant("a1"),
+      user("u2"), assistant("a2"),
+      user("u3"), assistant("a3"),
+    ];
+    const chunks = chunkMessages(msgs, 60);
+    expect(chunks.length).toBeGreaterThan(1);
+    // Every original message appears exactly once across chunks.
+    const flat = chunks.flat();
+    expect(flat).toHaveLength(msgs.length);
+    for (let i = 0; i < msgs.length; i++) {
+      expect(flat[i]).toBe(msgs[i]);
+    }
+  });
+
+  it("prefers breaking at user-message boundaries", () => {
+    // Build alternating user/assistant messages with meaty bodies so
+    // the budget forces a split. The chunk boundary should land on a
+    // user message, not mid-assistant.
+    const big = "x".repeat(200);
+    const msgs: Message[] = [
+      user(big), assistant(big),
+      user(big), assistant(big),
+      user(big), assistant(big),
+    ];
+    const chunks = chunkMessages(msgs, 500);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      // Each chunk should start with a user message (the chunker
+      // breaks before user messages when the chunk is substantial).
+      expect(chunk[0]!.role).toBe("user");
+    }
+  });
+
+  it("gives an oversized single message its own chunk", () => {
+    const huge = user("y".repeat(10_000));
+    const small = user("short");
+    const chunks = chunkMessages([huge, small], 1000);
+    // The huge message can't be split, so it becomes its own chunk;
+    // the small one either joins it or gets its own chunk — either
+    // way no message is dropped.
+    const flat = chunks.flat();
+    expect(flat).toHaveLength(2);
+    expect(flat[0]).toBe(huge);
+  });
+
+  it("preserves order across chunks", () => {
+    const msgs: Message[] = Array.from({ length: 20 }, (_, i) =>
+      i % 2 === 0 ? user(`u${i}`) : assistant(`a${i}`),
+    );
+    const chunks = chunkMessages(msgs, 100);
+    const flat = chunks.flat();
+    expect(flat).toEqual(msgs);
+  });
+});
+
+describe("transcriptBudgetChars", () => {
+  it("subtracts system prompt and output reserve from the window", () => {
+    // 128K window, 4000-token prompt (~1000 tokens), 4000 reserve.
+    // (128000 - 1000 - 4000) * 4 = 492000
+    const chars = transcriptBudgetChars(128_000, 4000, 4000);
+    expect(chars).toBe((128_000 - 1000 - 4000) * 4);
+  });
+
+  it("never returns a non-positive budget even for tiny windows", () => {
+    // A pathologically small window would go negative; clamp to a
+    // floor so callers never get a zero/negative slice length.
+    const chars = transcriptBudgetChars(100, 100_000, 100_000);
+    expect(chars).toBeGreaterThan(0);
+  });
+
+  it("larger window ⇒ larger budget", () => {
+    const small = transcriptBudgetChars(32_000, 2000, 2000);
+    const large = transcriptBudgetChars(1_000_000, 2000, 2000);
+    expect(large).toBeGreaterThan(small);
+  });
+});
+
+describe("estimateTranscriptChars", () => {
+  it("returns 0 for an empty message list", () => {
+    expect(estimateTranscriptChars([])).toBe(0);
+  });
+
+  it("is a close upper-bound proxy for the built transcript length", () => {
+    // The estimate uses the same per-message clamps as buildTranscript,
+    // so for messages under the clamp thresholds it should track the
+    // real transcript size closely (within the framing overhead).
+    const msgs: Message[] = [
+      user("hello there"),
+      assistant("hi again"),
+      user("another message"),
+    ];
+    const est = estimateTranscriptChars(msgs);
+    const real = buildTranscript(msgs).length;
+    // Allow generous slack for the \n\n separators and ### headers,
+    // but the estimate must not wildly over- or under-count.
+    expect(est).toBeGreaterThan(real * 0.5);
+    expect(est).toBeLessThan(real * 2);
+  });
+
+  it("clamps tool-result bodies like buildTranscript does", () => {
+    // A 10K-char tool result should be counted as ~3000 (the clamp),
+    // not 10K — otherwise the estimate would over-state and trigger
+    // map-reduce prematurely.
+    const tr: ToolResultMessage = {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "read",
+      content: [{ type: "text", text: "x".repeat(10_000) } as TextContent],
+      isError: false,
+      timestamp: 1,
+    };
+    const est = estimateTranscriptChars([tr]);
+    expect(est).toBeLessThan(4000);
+  });
+
+  it("grows monotonically with content", () => {
+    const small = estimateTranscriptChars([user("a")]);
+    const big = estimateTranscriptChars([user("a".repeat(1000))]);
+    expect(big).toBeGreaterThan(small);
+  });
+});
+
+describe("routing: uncapped size decides single-pass vs map-reduce", () => {
+  it("a small history fits under a large window's budget", () => {
+    const msgs: Message[] = [user("hi"), assistant("hello")];
+    const uncapped = estimateTranscriptChars(msgs);
+    const budget = transcriptBudgetChars(1_000_000, 2400, 4000);
+    expect(uncapped).toBeLessThanOrEqual(budget);
+  });
+
+  it("the OLD capped-transcript routing would miss oversized histories", () => {
+    // This is the bug we fixed: buildTranscript() caps at 80K, so a
+    // huge history looks tiny and never triggers map-reduce. Verify
+    // that the capped length is drastically smaller than the uncapped
+    // estimate for a large input — i.e. routing on the capped value
+    // is unsafe.
+    const bigText = "word ".repeat(50_000); // ~250K chars
+    const msgs: Message[] = [user(bigText)];
+    const uncapped = estimateTranscriptChars(msgs);
+    const capped = buildTranscript(msgs).length; // default 80K cap
+    expect(uncapped).toBeGreaterThan(200_000);
+    expect(capped).toBeLessThanOrEqual(80_000);
+    // The cap loses the vast majority of content.
+    expect(capped).toBeLessThan(uncapped / 2);
   });
 });
