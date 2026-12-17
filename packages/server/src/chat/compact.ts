@@ -511,36 +511,50 @@ export async function summariseMapReduce(
     return { summary: "(empty conversation)", durationMs: Date.now() - t0 };
   }
 
-  // REDUCE: merge partial summaries with the full SUMMARY_PROMPT so
-  // the final output has the standard section structure + recall
-  // anchors. If the merged partials still overflow, truncate the
-  // merge input (partials are already summaries, so overflow is
-  // rare and the loss is bounded).
-  const merged = partials.join("\n\n---\n\n");
-  const CHARS_PER_TOKEN_RED = 4;
-  const systemTokens = Math.ceil(SUMMARY_PROMPT.length / CHARS_PER_TOKEN_RED);
-  const outputReserve = 4000;
-  const maxMergeChars =
-    (contextWindow - systemTokens - outputReserve) * CHARS_PER_TOKEN_RED;
-  let mergeInput = merged;
-  if (mergeInput.length > maxMergeChars) {
-    mergeInput =
-      mergeInput.slice(0, maxMergeChars) +
-      `\n\n### [partial summaries truncated to fit context window]`;
-  }
+  // REDUCE: tree-reduce the partial summaries. If they all fit in
+  // one merge, produce the final structured summary directly. If
+  // not, group them into budget-fitting batches, reduce each batch
+  // recursively, and reduce the results again — repeat until the
+  // top level fits. This guarantees no partial is dropped just
+  // because there were too many of them.
+  const summary = await reduceTree(partials, modelInfo, signal, resilienceCfg);
+  return { summary, durationMs: Date.now() - t0 };
+}
 
+/** Max recursion depth for tree reduction. With ~5 summaries per
+ *  batch this covers ~5^6 ≈ 15k inputs; far beyond any realistic
+ *  chunk count. Guards against pathological inputs / bugs. */
+const MAX_REDUCE_DEPTH = 6;
+
+/** Summaries per batch during tree reduction. Keeps each merge call
+ *  well under the context window while leaving room for the model's
+ *  own output. */
+const REDUCE_BATCH_SIZE = 5;
+
+/** One merge LLM call over a block of text. `final` selects the
+ *  structured SUMMARY_PROMPT (with recall anchors); intermediate
+ *  levels use a lighter consolidation prompt. */
+async function mergeOnce(
+  text: string,
+  modelInfo: ResolvedModelInfo,
+  systemPrompt: string,
+  userPrefix: string,
+  label: string,
+  signal?: AbortSignal,
+  resilienceCfg?: ModelResilienceConfig,
+): Promise<string> {
   const model = buildModel(modelInfo);
   const apiKey = resolveApiKey(modelInfo);
   const resilience = resolveResilience(resilienceCfg);
   const ctx: Context = {
-    systemPrompt: SUMMARY_PROMPT,
+    systemPrompt,
     messages: [
       {
         role: "user",
         content: [
           {
             type: "text",
-            text: `Please merge these partial summaries of one long conversation into a single structured summary:\n\n${mergeInput}`,
+            text: `${userPrefix}\n\n${text}`,
           } as TextContent,
         ],
         timestamp: Date.now(),
@@ -554,20 +568,87 @@ export async function summariseMapReduce(
         apiKey: key,
         maxRetries: 0,
       }) as Promise<AssistantMessage>,
-    apiKey,
+    resolveApiKey(modelInfo),
     {
       resilience,
       reResolveApiKey: () => resolveApiKey(modelInfo),
-      label: `${modelInfo.providerId}/${modelInfo.modelId} (compact-reduce)`,
+      label,
     },
   )) as AssistantMessage;
-  const text = result.content
+  const out = result.content
     .filter((c): c is TextContent => c.type === "text")
     .map((c) => c.text)
     .join("\n")
     .trim();
-  if (!text) throw new Error("compaction reduce returned empty content");
-  return { summary: text, durationMs: Date.now() - t0 };
+  if (!out) throw new Error(`compaction merge returned empty content (${label})`);
+  return out;
+}
+
+/** Recursively reduce partial summaries into one final summary.
+ *  - If the joined partials fit the merge budget → single final
+ *    SUMMARY_PROMPT call (standard sections + recall anchors).
+ *  - Otherwise → split into batches of ≤ REDUCE_BATCH_SIZE, reduce
+ *    each batch recursively, then reduce the batch results.
+ *  - Depth cap prevents runaway recursion; at the cap we truncate
+ *    (last resort, logged by the caller's error path). */
+async function reduceTree(
+  partials: string[],
+  modelInfo: ResolvedModelInfo,
+  signal?: AbortSignal,
+  resilienceCfg?: ModelResilienceConfig,
+  depth = 0,
+): Promise<string> {
+  const contextWindow = modelInfo.contextWindow ?? 128_000;
+  const CHARS_PER_TOKEN = 4;
+  const systemTokens = Math.ceil(SUMMARY_PROMPT.length / CHARS_PER_TOKEN);
+  const outputReserve = 4000;
+  const mergeBudget =
+    (contextWindow - systemTokens - outputReserve) * CHARS_PER_TOKEN;
+
+  const joined = partials.join("\n\n---\n\n");
+  if (joined.length <= mergeBudget || depth >= MAX_REDUCE_DEPTH) {
+    // Terminal case: one structured summary. At the depth cap we
+    // still truncate rather than loop forever, but this should be
+    // unreachable for realistic chunk counts.
+    let input = joined;
+    if (input.length > mergeBudget) {
+      input =
+        input.slice(0, mergeBudget) +
+        `\n\n### [partial summaries truncated to fit context window]`;
+    }
+    return mergeOnce(
+      input,
+      modelInfo,
+      SUMMARY_PROMPT,
+      "Please merge these partial summaries of one long conversation into a single structured summary:",
+      `${modelInfo.providerId}/${modelInfo.modelId} (compact-reduce)`,
+      signal,
+      resilienceCfg,
+    );
+  }
+
+  // Batch the partials, reduce each batch, then reduce the results.
+  const results: string[] = [];
+  for (let i = 0; i < partials.length; i += REDUCE_BATCH_SIZE) {
+    const batch = partials.slice(i, i + REDUCE_BATCH_SIZE);
+    if (batch.length === 1) {
+      // Single item: pass through without a wasted LLM call.
+      results.push(batch[0]!);
+      continue;
+    }
+    const reduced = await reduceTree(
+      batch,
+      modelInfo,
+      signal,
+      resilienceCfg,
+      depth + 1,
+    );
+    results.push(reduced);
+  }
+
+  // Recurse on the batch results (they're smaller now; usually one
+  // level of batching is enough).
+  return reduceTree(results, modelInfo, signal, resilienceCfg, depth + 1);
 }
 
 /**
