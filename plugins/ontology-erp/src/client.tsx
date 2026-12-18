@@ -350,6 +350,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       await fetch(`${API}/sources/reload`, { method: "POST" });
       await fetchSchema();
       await fetchStatus();
+      await fetchEntities();
     } catch { /* ignore */ }
   };
 
