@@ -10,7 +10,7 @@ import type {
   PluginServerExports,
   PluginServerModule,
 } from "@tianshu-ai/plugin-sdk";
-import { configureTenant, configureUser, getUserConnections, pingAll, listSources as poolListSources, setUserConnectionLoader } from "./connection-pool.js";
+import { configureTenant, configureUser, getUserConnections, pingAll, listSources as poolListSources, setUserConnectionLoader, getDriver } from "./connection-pool.js";
 import type { ConnectionConfig } from "./drivers/index.js";
 import { DsListTool } from "./tools/list.js";
 import { DsQueryTool } from "./tools/query.js";
@@ -127,6 +127,35 @@ const plugin: PluginServerModule = {
         DsExecuteTool,
         DsSchemaTool,
         DsPanelTool: buildDsPanelTool((type, payload) => ctx.broadcast(type, payload)),
+      },
+      capabilityProviders: {
+        "datasource.query": {
+          /**
+           * Execute a read-only query against a named data source.
+           * Used by other plugins (e.g. ontology-erp) to fetch live data.
+           * Rows are returned as keyed objects (column name -> value).
+           */
+          async query(
+            source: string,
+            query: string,
+            params?: Record<string, unknown>,
+            userId?: string,
+          ): Promise<{ columns: string[]; rows: Array<Record<string, unknown>>; rowCount: number; error?: string }> {
+            try {
+              ensureConfigured();
+              if (userId) ensureUserConfigured(userId);
+              const driver = await getDriver(tenantId, source, userId);
+              const result = await driver.query(query, params ?? {});
+              return {
+                columns: result.columns,
+                rows: result.rows.slice(0, 200),
+                rowCount: result.rowCount,
+              };
+            } catch (err) {
+              return { columns: [], rows: [], rowCount: 0, error: err instanceof Error ? err.message : String(err) };
+            }
+          },
+        },
       },
       routes: {
         getStatus: async (req: Request, res: Response) => {

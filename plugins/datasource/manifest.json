@@ -193,5 +193,6 @@
   "configSchema": {
     "fields": [],
     "customUI": "datasource-connections"
-  }
+  },
+  "provides": []
 }
