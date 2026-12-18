@@ -289,18 +289,43 @@ const plugin: PluginServerModule = {
     let state: GraphState | null = null;
 
     // Per-user draft graph cache (keyed by userId)
-    const draftStates = new Map<string, GraphState>();
+    const draftStates = new Map<string, { store: Store; sources: Map<string, SourceEntry>; loadedAt: number; mtimes: Map<string, number> }>();
+
+    /** Check if any draft file has changed since last load. */
+    function draftFilesChanged(draftDir: string, mtimes: Map<string, number>): boolean {
+      if (!fs.existsSync(draftDir)) return mtimes.size > 0; // dir deleted = changed
+      const current = new Set<string>();
+      for (const file of fs.readdirSync(draftDir)) {
+        if (!file.endsWith(".ttl")) continue;
+        current.add(file);
+        const stat = fs.statSync(path.join(draftDir, file));
+        if (mtimes.get(file) !== stat.mtimeMs) return true;
+      }
+      // Check for deleted files
+      for (const f of mtimes.keys()) {
+        if (!current.has(f)) return true;
+      }
+      return false;
+    }
 
     /** Resolve which graph state to use based on version param + userId. */
     function resolveGraph(version: string | undefined, userId: string | undefined): GraphState {
       if (version === "draft" && userId) {
+        const draftDir = path.join(ctx.workspaceDir, "users", userId, "ontology-erp");
         let ds = draftStates.get(userId);
+
+        // Reload if not cached OR if files changed since last load
+        if (ds && draftFilesChanged(draftDir, ds.mtimes)) {
+          ctx.log.info(`resolveGraph: draft files changed, reloading`);
+          ds = undefined;
+        }
+
         if (!ds) {
           // Load draft from user's ontology-erp dir
-          const draftDir = path.join(ctx.workspaceDir, "users", userId, "ontology-erp");
           ctx.log.info(`resolveGraph: loading draft from ${draftDir}`);
           const store = new Store();
           const sources = new Map<string, SourceEntry>();
+          const mtimes = new Map<string, number>();
           if (fs.existsSync(draftDir)) {
             for (const file of fs.readdirSync(draftDir)) {
               if (!file.endsWith(".ttl")) continue;
@@ -316,6 +341,7 @@ const plugin: PluginServerModule = {
                   lastMtime: stat.mtimeMs,
                   tripleCount: store.size - before,
                 });
+                mtimes.set(file, stat.mtimeMs);
                 ctx.log.info(`resolveGraph: loaded ${file} (+${store.size - before} triples)`);
               } catch (e) {
                 ctx.log.warn(`resolveGraph: failed to load ${file}: ${e instanceof Error ? e.message : e}`);
@@ -324,7 +350,7 @@ const plugin: PluginServerModule = {
           } else {
             ctx.log.warn(`resolveGraph: draft dir not found: ${draftDir}`);
           }
-          ds = { store, sources, loadedAt: Date.now() };
+          ds = { store, sources, loadedAt: Date.now(), mtimes };
           draftStates.set(userId, ds);
           ctx.log.info(`resolveGraph: draft store ready, ${store.size} triples, ${sources.size} files`);
         } else {
@@ -563,7 +589,19 @@ const plugin: PluginServerModule = {
           res.status(405).json({ error: "method not allowed" });
           return;
         }
+        // Reload published graph
         state = loadGraph();
+        // Also clear all draft caches so the next draft request re-reads files
+        const reqCtx = (req as any).ctx;
+        const userId = reqCtx?.userId;
+        if (userId) {
+          draftStates.delete(userId);
+          ctx.log.info(`reloadSource: cleared draft cache for ${userId}`);
+        } else {
+          // Clear all user drafts if no userId available
+          draftStates.clear();
+          ctx.log.info(`reloadSource: cleared all draft caches`);
+        }
         res.json({
           ok: true,
           triples: state.store.size,
