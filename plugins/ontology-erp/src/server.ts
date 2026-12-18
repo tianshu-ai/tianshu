@@ -1,0 +1,1023 @@
+/**
+ * Ontology Graph — tenant-level RDF store backed by Oxigraph.
+ *
+ * Lifecycle:
+ *   1. Read ttlSources from plugin config (comma-separated paths)
+ *   2. Load each file into an in-memory Oxigraph Store
+ *   3. Expose SPARQL query / schema / entity APIs
+ *   4. Support hot-reload when config changes
+ *
+ * Multi-tenant: each tenant gets its own Store instance.
+ */
+
+import { Store } from "oxigraph";
+import fs from "node:fs";
+import path from "node:path";
+import type {
+  PluginContext,
+  PluginServerExports,
+  PluginServerModule,
+  PluginRouteHandler,
+} from "@tianshu-ai/plugin-sdk";
+import { createOntologyQueryTool } from "./tools/query.js";
+import { createOntologySyncTools } from "./tools/sync.js";
+import { createOntologyCheckBindingsTool } from "./tools/bindings.js";
+import { createOntologyFetchInstancesTool } from "./tools/fetch-instances.js";
+import { checkLiveBindings, matchReported } from "./live.js";
+import { validate, type ValidationResult } from "./validators.js";
+
+// ── Types ────────────────────────────────────────────────────────
+
+interface SourceEntry {
+  id: string;
+  filePath: string;
+  lastMtime: number;
+  tripleCount: number;
+}
+
+/** A tool-invocation function provided by the host.toolInvoke capability. */
+export type ToolInvokeFn = (
+  pluginId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+
+/**
+ * Fetch instances for a class by looking up its bound API method and calling it.
+ * Resolution order:
+ *   1. erp:hasMethod on the class -> step:ApiStep (method-on-class model)
+ *   2. legacy step:DataBinding / step:bindsClass (backward compat)
+ * Shared logic used by both REST endpoint and agent tool.
+ *
+ * When a step declares step:dsSource, the query is routed through the
+ * datasource plugin's ds_query tool via host.toolInvoke (toolInvokeFn)
+ * instead of a direct HTTP fetch.
+ */
+async function fetchInstancesForClass(
+  selectAll: (sparql: string) => Array<Record<string, string>>,
+  classIri: string,
+  toolInvokeFn?: ToolInvokeFn,
+): Promise<{
+  class?: string;
+  apiStep?: string;
+  endpoint?: string;
+  count?: number;
+  instances?: unknown[];
+  message?: string;
+}> {
+  // 1. Method-on-class model: erp:hasMethod step:fetchOrders
+  let apiStepIri: string | undefined;
+  const methodRows = selectAll(`
+    PREFIX erp: <http://tianshu.local/erp#>
+    SELECT ?method WHERE {
+      <${classIri}> erp:hasMethod ?method .
+    }
+  `);
+  if (methodRows.length > 0) {
+    apiStepIri = methodRows[0].method;
+  }
+
+  // 2. Fallback: legacy DataBinding
+  if (!apiStepIri) {
+    const bindingRows = selectAll(`
+      PREFIX step: <http://tianshu.local/step#>
+      SELECT ?binding ?apiStep WHERE {
+        ?binding a step:DataBinding ;
+                 step:bindsClass <${classIri}> ;
+                 step:providedBy ?apiStep .
+      }
+    `);
+    if (bindingRows.length === 0) {
+      return { instances: [], message: "No bound method found for this class (erp:hasMethod or step:DataBinding)" };
+    }
+    apiStepIri = bindingRows[0].apiStep;
+  }
+  // Query the step's invocation config: new invokeTool/invokeArgs model
+  // takes priority; legacy apiEndpoint + dsSource/dsQuery as fallback.
+  const stepRows = selectAll(`
+    PREFIX step: <http://tianshu.local/step#>
+    SELECT ?invokeTool ?invokeArgs ?endpoint ?method ?template ?dsSource ?dsQuery WHERE {
+      <${apiStepIri}> step:invokeTool ?invokeTool .
+      OPTIONAL { <${apiStepIri}> step:invokeArgs ?invokeArgs }
+      OPTIONAL { <${apiStepIri}> step:apiEndpoint ?endpoint }
+      OPTIONAL { <${apiStepIri}> step:httpMethod ?method }
+      OPTIONAL { <${apiStepIri}> step:queryParamTemplate ?template }
+      OPTIONAL { <${apiStepIri}> step:dsSource ?dsSource }
+      OPTIONAL { <${apiStepIri}> step:dsQuery ?dsQuery }
+    }
+  `);
+
+  // Fallback: no invokeTool, try legacy apiEndpoint
+  let fallbackRows: Array<Record<string, string>> = [];
+  if (stepRows.length === 0) {
+    fallbackRows = selectAll(`
+      PREFIX step: <http://tianshu.local/step#>
+      SELECT ?endpoint ?method ?template ?dsSource ?dsQuery WHERE {
+        <${apiStepIri}> step:apiEndpoint ?endpoint .
+        OPTIONAL { <${apiStepIri}> step:httpMethod ?method }
+        OPTIONAL { <${apiStepIri}> step:queryParamTemplate ?template }
+        OPTIONAL { <${apiStepIri}> step:dsSource ?dsSource }
+        OPTIONAL { <${apiStepIri}> step:dsQuery ?dsQuery }
+      }
+    `);
+  }
+
+  const row = stepRows[0] ?? fallbackRows[0];
+  if (!row) {
+    return { instances: [], message: "ApiStep has no invocation config (invokeTool or apiEndpoint required)" };
+  }
+
+  const { invokeTool, invokeArgs, endpoint, method = "GET", template = "", dsSource, dsQuery } = row;
+
+  // 3i. New model: step:invokeTool "pluginId:toolName" + step:invokeArgs JSON
+  if (invokeTool) {
+    if (!toolInvokeFn) {
+      return { instances: [], message: "Step declares step:invokeTool but host.toolInvoke is not available" };
+    }
+    const [plugId, toolName] = invokeTool.includes(":")
+      ? invokeTool.split(":", 2)
+      : [invokeTool, invokeTool];
+    let args: Record<string, unknown> = {};
+    if (invokeArgs) {
+      try { args = JSON.parse(invokeArgs); } catch { /* ignore bad JSON */ }
+    }
+    try {
+      const inv = await toolInvokeFn(plugId, toolName, args);
+      if (!inv.ok) {
+        return { instances: [], message: `Tool ${invokeTool} failed: ` + (inv.error ?? "unknown") };
+      }
+      // Parse result: ds_query returns { content: [{type,text}] } with JSON text
+      const content = inv.result as { content?: Array<{ type: string; text?: string }> } | undefined;
+      const textBlock = content?.content?.find((c) => c.type === "text");
+      if (!textBlock?.text) {
+        return { instances: [], message: `Tool ${invokeTool} returned no content` };
+      }
+      let parsed: { columns?: string[]; rows?: Array<Record<string, unknown>>; rowCount?: number; error?: string };
+      try { parsed = JSON.parse(textBlock.text); } catch {
+        return { instances: [], message: `Tool ${invokeTool} returned non-JSON: ` + textBlock.text.slice(0, 200) };
+      }
+      if (parsed.error) {
+        return { instances: [], message: "Tool query failed: " + parsed.error };
+      }
+      let instances: unknown[] = parsed.rows ?? [];
+      if (instances.length === 1 && instances[0] && typeof instances[0] === "object") {
+        const vals = Object.values(instances[0] as Record<string, unknown>);
+        if (vals.length === 1 && Array.isArray(vals[0])) {
+          instances = vals[0];
+        }
+      }
+      return {
+        class: classIri,
+        apiStep: apiStepIri,
+        endpoint: "invoke://" + invokeTool,
+        count: instances.length,
+        instances,
+      };
+    } catch (err) {
+      return { instances: [], message: "Tool invoke error: " + (err instanceof Error ? err.message : String(err)) };
+    }
+  }
+
+  // 3ii. Legacy dsSource mode
+  if (!endpoint) {
+    return { instances: [], message: "ApiStep has no apiEndpoint and no invokeTool" };
+  }
+
+  // 3a. DataSource mode: route through host.toolInvoke -> datasource ds_query.
+  //     dsQuery overrides the endpoint path; dsSource names the connection.
+  if (dsSource) {
+    if (!toolInvokeFn) {
+      return { instances: [], message: "Step declares step:dsSource but host.toolInvoke is not available" };
+    }
+    const queryPath = dsQuery || endpoint;
+    try {
+      const inv = await toolInvokeFn("datasource", "ds_query", {
+        source: dsSource,
+        query: queryPath,
+        raw: true,
+      });
+      if (!inv.ok) {
+        return { instances: [], message: "DataSource query failed: " + (inv.error ?? "unknown error") };
+      }
+      // ds_query returns MCP-style content: [{ type: "text", text: "..." }].
+      // The text is JSON with { columns, rows, rowCount } or an error.
+      const content = inv.result as { content?: Array<{ type: string; text?: string }> } | undefined;
+      const textBlock = content?.content?.find((c) => c.type === "text");
+      if (!textBlock?.text) {
+        return { instances: [], message: "DataSource returned no content" };
+      }
+      let parsed: { columns?: string[]; rows?: Array<Record<string, unknown>>; rowCount?: number; error?: string };
+      try {
+        parsed = JSON.parse(textBlock.text);
+      } catch {
+        return { instances: [], message: "DataSource returned non-JSON: " + textBlock.text.slice(0, 200) };
+      }
+      if (parsed.error) {
+        return { instances: [], message: "DataSource query failed: " + parsed.error };
+      }
+      // Rows are keyed objects. The REST driver flattens the JSON response
+      // into rows; when the payload is {someKey: [...]}, the driver returns
+      // a single row whose only field is that nested array. Unwrap it so
+      // callers get the actual list of instances.
+      let instances: unknown[] = parsed.rows ?? [];
+      if (instances.length === 1 && instances[0] && typeof instances[0] === "object") {
+        const vals = Object.values(instances[0] as Record<string, unknown>);
+        if (vals.length === 1 && Array.isArray(vals[0])) {
+          instances = vals[0];
+        }
+      }
+      return {
+        class: classIri,
+        apiStep: apiStepIri,
+        endpoint: "ds://" + dsSource + queryPath,
+        count: instances.length,
+        instances,
+      };
+    } catch (err) {
+      return { instances: [], message: "DataSource call error: " + (err instanceof Error ? err.message : String(err)) };
+    }
+  }
+
+  // 3b. Legacy mode: direct HTTP fetch to the API endpoint
+  const urlStr = `${endpoint}${template}`;
+  const response = await fetch(urlStr, { method });
+  const data = await response.json();
+
+  // 4. Extract instances (assume {className: [...]} or array)
+  let instances: unknown[] = [];
+  if (Array.isArray(data)) {
+    instances = data;
+  } else {
+    for (const val of Object.values(data)) {
+      if (Array.isArray(val)) { instances = val; break; }
+    }
+  }
+
+  return {
+    class: classIri,
+    apiStep: apiStepIri,
+    endpoint: urlStr,
+    count: instances.length,
+    instances,
+  };
+}
+
+interface GraphState {
+  store: Store;
+  sources: Map<string, SourceEntry>;
+  loadedAt: number;
+  validation?: ValidationResult;
+}
+
+// ── Plugin ───────────────────────────────────────────────────────
+
+const plugin: PluginServerModule = {
+  activate(ctx: PluginContext): PluginServerExports {
+    const tenantId = ctx.tenantId;
+
+    // host.toolInvoke capability — generic plugin-to-plugin tool invocation.
+    // Resolved lazily at query time so activation order doesn't matter.
+    const getToolInvoke = (): ToolInvokeFn | undefined => {
+      const cap = ctx.capabilities.get<{
+        invoke: (pluginId: string, toolName: string, args: Record<string, unknown>) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+      }>("host.toolInvoke");
+      return cap?.invoke;
+    };
+
+    // Per-tenant graph state (module-level cache across activations
+    // within the same process; re-created on tenant switch).
+    let state: GraphState | null = null;
+
+    // Per-user draft graph cache (keyed by userId)
+    const draftStates = new Map<string, GraphState>();
+
+    /** Resolve which graph state to use based on version param + userId. */
+    function resolveGraph(version: string | undefined, userId: string | undefined): GraphState {
+      if (version === "draft" && userId) {
+        let ds = draftStates.get(userId);
+        if (!ds) {
+          // Load draft from user's ontology-erp dir
+          const draftDir = path.join(ctx.workspaceDir, "users", userId, "ontology-erp");
+          ctx.log.info(`resolveGraph: loading draft from ${draftDir}`);
+          const store = new Store();
+          const sources = new Map<string, SourceEntry>();
+          if (fs.existsSync(draftDir)) {
+            for (const file of fs.readdirSync(draftDir)) {
+              if (!file.endsWith(".ttl")) continue;
+              const filePath = path.join(draftDir, file);
+              try {
+                const content = fs.readFileSync(filePath, "utf-8");
+                const stat = fs.statSync(filePath);
+                const before = store.size;
+                store.load(content, { format: "text/turtle" });
+                sources.set(filePath, {
+                  id: Buffer.from(filePath).toString("base64url").slice(0, 16),
+                  filePath,
+                  lastMtime: stat.mtimeMs,
+                  tripleCount: store.size - before,
+                });
+                ctx.log.info(`resolveGraph: loaded ${file} (+${store.size - before} triples)`);
+              } catch (e) {
+                ctx.log.warn(`resolveGraph: failed to load ${file}: ${e instanceof Error ? e.message : e}`);
+              }
+            }
+          } else {
+            ctx.log.warn(`resolveGraph: draft dir not found: ${draftDir}`);
+          }
+          ds = { store, sources, loadedAt: Date.now() };
+          draftStates.set(userId, ds);
+          ctx.log.info(`resolveGraph: draft store ready, ${store.size} triples, ${sources.size} files`);
+        } else {
+          ctx.log.info(`resolveGraph: using cached draft store (${ds.store.size} triples)`);
+        }
+        return ds;
+      }
+      return ensureGraph();
+    }
+
+    // ── TTL source loading ──────────────────────────────────────
+    //
+    // Two-tier layout:
+    //   Published (plugin-owned, read by the graph):
+    //     <tenant>/workspace/_tenant/plugins/ontology-erp/*.ttl
+    //   Drafts (agent-editable workspace area):
+    //     <tenant>/workspace/ontology-drafts/**/*.ttl
+    //
+    // The agent edits drafts and runs ontology_publish to promote
+    // them into the published dir. The graph only ever reads the
+    // published dir, so in-progress edits never affect the live graph.
+
+    const PUBLISH_DIR_REL = path.join("_tenant", "plugins", "ontology-erp");
+    const DRAFT_DIR_REL = "ontology-drafts";
+
+    function publishedDir(): string {
+      return path.join(ctx.workspaceDir, PUBLISH_DIR_REL);
+    }
+
+    /** Recursively collect .ttl file paths under `dir`. */
+    function collectTtlFiles(dir: string): string[] {
+      if (!fs.existsSync(dir)) return [];
+      const files: string[] = [];
+      const walk = (d: string) => {
+        const entries = fs.readdirSync(d, { withFileTypes: true });
+        for (const entry of entries) {
+          const full = path.join(d, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (entry.name.endsWith(".ttl")) files.push(full);
+        }
+      };
+      walk(dir);
+      return files.sort();
+    }
+
+    /** The graph reads from the published dir only. */
+    function scanTtlFiles(): string[] {
+      return collectTtlFiles(publishedDir());
+    }
+
+    function resolveFilePath(p: string): string {
+      if (!path.isAbsolute(p)) {
+        return path.join(publishedDir(), p);
+      }
+      return p;
+    }
+
+    function loadGraph(): GraphState {
+      const paths = scanTtlFiles();
+
+      // ── Phase 1: validate all files before touching the store ──
+      // A single parse failure rejects the ENTIRE update so the graph
+      // never enters a partially-loaded inconsistent state.
+      const entries: Array<{ filePath: string; content: string; mtimeMs: number }> = [];
+      for (const rawPath of paths) {
+        const filePath = rawPath; // already absolute from scanTtlFiles
+        try {
+          if (!fs.existsSync(filePath)) {
+            throw new Error(`file not found: ${filePath}`);
+          }
+          const content = fs.readFileSync(filePath, "utf-8");
+          const stat = fs.statSync(filePath);
+
+          // Validate by parsing into a throwaway store
+          const tmp = new Store();
+          tmp.load(content, { format: "text/turtle" });
+
+          entries.push({ filePath, content, mtimeMs: stat.mtimeMs });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          ctx.log.error(`ontology-erp: validation failed for ${filePath}: ${msg}`);
+          throw newValidationError(filePath, msg);
+        }
+      }
+
+      // ── Phase 2: all valid — build the real store ──
+      const store = new Store();
+      const sources = new Map<string, SourceEntry>();
+
+      for (const { filePath, content, mtimeMs } of entries) {
+        const before = store.size;
+        store.load(content, { format: "text/turtle" });
+        const added = store.size - before;
+        sources.set(filePath, {
+          id: Buffer.from(filePath).toString("base64url").slice(0, 16),
+          filePath,
+          lastMtime: mtimeMs,
+          tripleCount: added,
+        });
+        ctx.log.info(
+          `ontology-erp: loaded ${added} triples from ${path.basename(filePath)}`,
+        );
+      }
+
+      // ── Phase 3: validate bindings ──
+      const validation = validate(store);
+      if (validation.errors.length > 0) {
+        const msg = validation.errors.map((e) => e.message).join("; ");
+        ctx.log.error(`ontology-erp: validation failed: ${msg}`);
+        throw new Error(`Binding validation failed: ${msg}`);
+      }
+      if (validation.warnings.length > 0) {
+        ctx.log.warn(`ontology-erp: ${validation.warnings.length} validation warning(s)`);
+      }
+
+      return { store, sources, loadedAt: Date.now(), validation };
+    }
+
+    class ValidationError extends Error {
+      readonly filePath: string;
+      constructor(filePath: string, detail: string) {
+        super(`TTL validation failed for ${filePath}: ${detail}`);
+        this.name = "ValidationError";
+        this.filePath = filePath;
+      }
+    }
+
+    function newValidationError(filePath: string, detail: string): ValidationError {
+      return new ValidationError(filePath, detail);
+    }
+
+    function ensureGraph(): GraphState {
+      if (!state) {
+        state = loadGraph();
+      }
+      return state;
+    }
+
+    /** Check if any source file changed and reload if so. */
+    function checkAndReload(): GraphState {
+      if (!state) return loadGraph();
+
+      const paths = scanTtlFiles().map(resolveFilePath);
+      let needsReload = false;
+
+      // Check for removed sources
+      for (const [key, entry] of state.sources) {
+        if (!paths.includes(key)) { needsReload = true; break; }
+      }
+      // Check for added sources
+      if (!needsReload) {
+        for (const p of paths) {
+          if (!state.sources.has(p)) { needsReload = true; break; }
+        }
+      }
+      // Check for modified sources
+      if (!needsReload) {
+        for (const [key, entry] of state.sources) {
+          try {
+            const stat = fs.statSync(key);
+            if (stat.mtimeMs > entry.lastMtime) { needsReload = true; break; }
+          } catch { needsReload = true; break; }
+        }
+      }
+
+      if (needsReload) {
+        ctx.log.info("ontology-erp: sources changed, reloading");
+        try {
+          state = loadGraph();
+        } catch (err) {
+          // Validation failed — keep previous good state, surface error
+          ctx.log.error(
+            `ontology-erp: reload rejected, keeping previous graph`,
+            { error: err instanceof Error ? err.message : String(err) },
+          );
+        }
+      }
+      return state;
+    }
+
+    // ── SPARQL helpers ────────────────────────────────────────
+
+    function selectAll(sparql: string, version?: string, userId?: string): Array<Record<string, string>> {
+      const g = version === "draft" && userId ? resolveGraph("draft", userId) : checkAndReload();
+      const rows: Array<Record<string, string>> = [];
+      const results = g.store.query(sparql) as Iterable<unknown>;
+      for (const item of results) {
+        if (item && typeof item === "object" && Symbol.iterator in item) {
+          const row: Record<string, string> = {};
+          for (const [key, val] of item as Iterable<[ { value?: string }, { value: string } ]>) {
+            row[key.value || String(key)] = val.value;
+          }
+          rows.push(row);
+        }
+      }
+      return rows;
+    }
+
+    // ── API handlers ──────────────────────────────────────────
+
+    const routes: Record<string, PluginRouteHandler> = {
+      checkBindings: async (_req, res) => {
+        try {
+          const g = checkAndReload();
+          const outcome = await checkLiveBindings(g.store);
+          res.json({ ok: true, evaluatedAt: new Date().toISOString(), matched: outcome.evaluated, pendingToolCalls: outcome.pending });
+        } catch (err) {
+          res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      },
+      getStatus: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const version = url.searchParams.get("version") || undefined;
+        const userId = (req as any).ctx?.userId;
+        const g = resolveGraph(version, userId);
+        res.json({
+          tenantId,
+          version: version || "published",
+          triples: g.store.size,
+          sources: [...g.sources.values()],
+          loadedAt: g.loadedAt,
+        });
+      },
+
+      listSources: async (req, res) => {
+        if (req.method === "GET") {
+          const g = ensureGraph();
+          res.json({ sources: [...g.sources.values()] });
+          return;
+        }
+        res.status(405).json({ error: "method not allowed" });
+      },
+
+      reloadSource: async (req, res) => {
+        if (req.method !== "POST") {
+          res.status(405).json({ error: "method not allowed" });
+          return;
+        }
+        state = loadGraph();
+        res.json({
+          ok: true,
+          triples: state.store.size,
+          sources: [...state.sources.values()],
+        });
+      },
+
+      listDrafts: async (req, res) => {
+        // Per-user drafts: each user gets their own draft space
+        const reqCtx = (req as any).ctx;
+        const userId = reqCtx?.userId;
+        ctx.log.info(`listDrafts: userId=${userId}, workspaceDir=${ctx.workspaceDir}`);
+        const userDraftDir = userId
+          ? path.join(ctx.workspaceDir, "users", userId, "ontology-erp")
+          : path.join(ctx.workspaceDir, "ontology-drafts"); // fallback if no userId
+        ctx.log.info(`listDrafts: userDraftDir=${userDraftDir}, exists=${fs.existsSync(userDraftDir)}`);
+        const pubDir = publishedDir();
+
+        const listTtl = (dir: string): Array<{ name: string; size: number; mtime: number }> => {
+          if (!fs.existsSync(dir)) return [];
+          const out: Array<{ name: string; size: number; mtime: number }> = [];
+          const walk = (d: string, prefix: string) => {
+            for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+              const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+              if (entry.isDirectory()) walk(path.join(d, entry.name), rel);
+              else if (entry.name.endsWith(".ttl")) {
+                const stat = fs.statSync(path.join(d, entry.name));
+                out.push({ name: rel, size: stat.size, mtime: stat.mtimeMs });
+              }
+            }
+          };
+          walk(dir, "");
+          return out.sort((a, b) => a.name.localeCompare(b.name));
+        };
+
+        const drafts = listTtl(userDraftDir);
+        const published = listTtl(pubDir);
+
+        // Compute diff status
+        const draftNames = new Set(drafts.map((d) => d.name));
+        const pubNames = new Set(published.map((p) => p.name));
+        const status: Record<string, { draft: boolean; published: boolean; state: "synced" | "draft-only" | "pub-only" | "modified" }> = {};
+
+        for (const d of drafts) {
+          if (pubNames.has(d.name)) {
+            const pubEntry = published.find((p) => p.name === d.name);
+            status[d.name] = {
+              draft: true,
+              published: true,
+              state: pubEntry && pubEntry.mtime >= d.mtime ? "synced" : "modified",
+            };
+          } else {
+            status[d.name] = { draft: true, published: false, state: "draft-only" };
+          }
+        }
+        for (const p of published) {
+          if (!draftNames.has(p.name)) {
+            status[p.name] = { draft: false, published: true, state: "pub-only" };
+          }
+        }
+
+        res.json({ drafts, published, status });
+      },
+
+      getVersionPref: async (req, res) => {
+        const userId = (req as any).ctx?.userId;
+        if (!userId) { res.json({ version: "published" }); return; }
+        const configPath = path.join(ctx.workspaceDir, "users", userId, "ontology-erp", ".version");
+        try {
+          const content = fs.readFileSync(configPath, "utf-8").trim();
+          const version = content === "draft" ? "draft" : "published";
+          res.json({ version });
+        } catch {
+          res.json({ version: "published" }); // default
+        }
+      },
+
+      setVersionPref: async (req, res) => {
+        if (req.method !== "POST") { res.status(405).json({ error: "method not allowed" }); return; }
+        const userId = (req as any).ctx?.userId;
+        if (!userId) { res.status(400).json({ error: "no user context" }); return; }
+        const body = (req.body ?? {}) as { version?: string };
+        const version = body.version === "draft" ? "draft" : "published";
+        const configPath = path.join(ctx.workspaceDir, "users", userId, "ontology-erp", ".version");
+        fs.mkdirSync(path.dirname(configPath), { recursive: true });
+        fs.writeFileSync(configPath, version, "utf-8");
+        res.json({ ok: true, version });
+      },
+
+      publishDrafts: async (req, res) => {
+        if (req.method !== "POST") {
+          res.status(405).json({ error: "method not allowed" });
+          return;
+        }
+        try {
+          // Per-user drafts for publish too
+          const userId = (req as any).ctx?.userId;
+          const draftDir = userId
+            ? path.join(ctx.workspaceDir, "users", userId, "ontology-erp")
+            : path.join(ctx.workspaceDir, "ontology-drafts");
+          const pubDir = publishedDir();
+          if (!fs.existsSync(draftDir)) {
+            res.status(400).json({ error: "drafts directory does not exist" });
+            return;
+          }
+          fs.mkdirSync(pubDir, { recursive: true });
+
+          // Inline TTL sync: copy drafts → published, remove stale
+          const listTtl = (dir: string): string[] => {
+            if (!fs.existsSync(dir)) return [];
+            const out: string[] = [];
+            const walk = (d: string, prefix: string) => {
+              for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+                const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+                if (entry.isDirectory()) walk(path.join(d, entry.name), rel);
+                else if (entry.name.endsWith(".ttl")) out.push(rel);
+              }
+            };
+            walk(dir, "");
+            return out.sort();
+          };
+
+          const srcFiles = new Set(listTtl(draftDir));
+          const destFiles = new Set(listTtl(pubDir));
+          const copied: string[] = [];
+          const removed: string[] = [];
+
+          for (const rel of srcFiles) {
+            const sp = path.join(draftDir, rel);
+            const dp = path.join(pubDir, rel);
+            fs.mkdirSync(path.dirname(dp), { recursive: true });
+            fs.copyFileSync(sp, dp);
+            copied.push(rel);
+          }
+          for (const rel of destFiles) {
+            if (!srcFiles.has(rel)) {
+              try { fs.unlinkSync(path.join(pubDir, rel)); removed.push(rel); } catch {}
+            }
+          }
+
+          state = loadGraph();
+          res.json({
+            ok: true,
+            triples: state.store.size,
+            published: copied,
+            removed,
+            sources: [...state.sources.values()],
+          });
+        } catch (err) {
+          res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+        }
+      },
+
+      pullDrafts: async (req, res) => {
+        if (req.method !== "POST") { res.status(405).json({ error: "method not allowed" }); return; }
+        try {
+          const userId = (req as any).ctx?.userId;
+          const draftDir = userId
+            ? path.join(ctx.workspaceDir, "users", userId, "ontology-erp")
+            : path.join(ctx.workspaceDir, "ontology-drafts");
+          const pubDir = publishedDir();
+
+          const listTtl = (dir: string): string[] => {
+            if (!fs.existsSync(dir)) return [];
+            const out: string[] = [];
+            const walk = (d: string, prefix: string) => {
+              for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+                const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+                if (entry.isDirectory()) walk(path.join(d, entry.name), rel);
+                else if (entry.name.endsWith(".ttl")) out.push(rel);
+              }
+            };
+            walk(dir, "");
+            return out.sort();
+          };
+
+          // Published → Drafts (reverse of publish)
+          const srcFiles = new Set(listTtl(pubDir));
+          const destFiles = new Set(listTtl(draftDir));
+          const copied: string[] = [];
+          const removed: string[] = [];
+
+          // Ensure draft dir exists
+          fs.mkdirSync(draftDir, { recursive: true });
+
+          for (const rel of srcFiles) {
+            const sp = path.join(pubDir, rel);
+            const dp = path.join(draftDir, rel);
+            fs.mkdirSync(path.dirname(dp), { recursive: true });
+            fs.copyFileSync(sp, dp);
+            copied.push(rel);
+          }
+          // Remove draft files not in published
+          for (const rel of destFiles) {
+            if (!srcFiles.has(rel)) {
+              try { fs.unlinkSync(path.join(draftDir, rel)); removed.push(rel); } catch {}
+            }
+          }
+
+          // Clear cached draft store so next read picks up new files
+          if (userId) draftStates.delete(userId);
+
+          res.json({
+            ok: true,
+            pulled: copied,
+            removed,
+            message: `Pulled ${copied.length} file(s) from published to drafts`,
+          });
+        } catch (err) {
+          res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+        }
+      },
+
+      sparqlQuery: async (req, res) => {
+        if (req.method !== "POST") {
+          res.status(405).json({ error: "method not allowed" });
+          return;
+        }
+        const body = (req.body ?? {}) as { query?: string };
+        if (!body.query) {
+          res.status(400).json({ error: "missing 'query' field" });
+          return;
+        }
+        try {
+          const rows = selectAll(body.query);
+          res.json({ bindings: rows, count: rows.length });
+        } catch (err) {
+          res.status(400).json({
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
+
+      getSchema: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const version = url.searchParams.get("version") || undefined;
+        const userId = (req as any).ctx?.userId;
+        // Extract classes and properties from the graph
+        const classes = selectAll(`
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          SELECT ?class ?label ?comment ?subClassOf WHERE {
+            ?class a owl:Class .
+            OPTIONAL { ?class rdfs:label ?label }
+            OPTIONAL { ?class rdfs:comment ?comment }
+            OPTIONAL { ?class rdfs:subClassOf ?subClassOf }
+          }
+        `, version, userId);
+
+        const properties = selectAll(`
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          SELECT ?prop ?label ?comment ?domain ?range WHERE {
+            ?prop a owl:ObjectProperty .
+            OPTIONAL { ?prop rdfs:label ?label }
+            OPTIONAL { ?prop rdfs:comment ?comment }
+            OPTIONAL { ?prop rdfs:domain ?domain }
+            OPTIONAL { ?prop rdfs:range ?range }
+          }
+        `, version, userId);
+
+        res.json({ classes, properties, version: version || "published" });
+      },
+
+      listEntities: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const version = url.searchParams.get("version") || undefined;
+        const userId = (req as any).ctx?.userId;
+
+        // Return domain classes from schema as "entities" — these are the
+        // business objects the user cares about (Company, Customer, Product, etc.)
+        const sparql = `
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          PREFIX erp: <http://tianshu.local/erp#>
+          SELECT ?class ?label ?comment ?subClassOf WHERE {
+            ?class a owl:Class .
+            FILTER(STRSTARTS(STR(?class), "http://tianshu.local/erp#"))
+            OPTIONAL { ?class rdfs:label ?label }
+            OPTIONAL { ?class rdfs:comment ?comment }
+            OPTIONAL { ?class rdfs:subClassOf ?subClassOf }
+          }
+          ORDER BY ?label
+        `;
+
+        try {
+          const rows = selectAll(sparql, version, userId);
+          res.json({ entities: rows, count: rows.length });
+        } catch (err) {
+          res.status(400).json({
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
+
+      getEntity: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const iri = url.searchParams.get("iri");
+        if (!iri) {
+          res.status(400).json({ error: "missing 'iri' query parameter" });
+          return;
+        }
+
+        // Raw triples about this entity
+        const triples = selectAll(`
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          SELECT ?p ?o WHERE { <${iri}> ?p ?o }
+        `);
+
+        // Incoming relationships: properties where this class is the RANGE
+        // (i.e., "X relatesTo ThisClass")
+        const incoming = selectAll(`
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          SELECT ?prop ?label ?domain WHERE {
+            ?prop rdfs:range <${iri}> .
+            OPTIONAL { ?prop rdfs:label ?label }
+            OPTIONAL { ?prop rdfs:domain ?domain }
+          }
+        `);
+
+        // Outgoing relationships: properties where this class is the DOMAIN
+        // (i.e., "ThisClass relatesTo X")
+        const outgoing = selectAll(`
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          SELECT ?prop ?label ?range WHERE {
+            ?prop rdfs:domain <${iri}> .
+            OPTIONAL { ?prop rdfs:label ?label }
+            OPTIONAL { ?prop rdfs:range ?range }
+          }
+        `);
+
+        // Subclasses
+        const subclasses = selectAll(`
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          SELECT ?sub ?label WHERE {
+            ?sub rdfs:subClassOf <${iri}> .
+            OPTIONAL { ?sub rdfs:label ?label }
+          }
+        `);
+
+        // Methods bound to this class (erp:hasMethod -> step:ApiStep)
+        const methods = selectAll(`
+          PREFIX erp: <http://tianshu.local/erp#>
+          PREFIX step: <http://tianshu.local/step#>
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          SELECT ?method ?label ?endpoint WHERE {
+            <${iri}> erp:hasMethod ?method .
+            OPTIONAL { ?method rdfs:label ?label }
+            OPTIONAL { ?method step:apiEndpoint ?endpoint }
+          }
+        `);
+
+        res.json({ iri, triples, incoming, outgoing, subclasses, methods });
+      },
+
+      listInstances: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const classIri = url.searchParams.get("class");
+        if (!classIri) {
+          res.status(400).json({ error: "missing 'class' query parameter" });
+          return;
+        }
+
+        try {
+          const result = await fetchInstancesForClass(selectAll, classIri, getToolInvoke());
+          res.json(result);
+        } catch (err) {
+          res.status(500).json({
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
+    };
+
+    // ── Agent tools ───────────────────────────────────────────
+
+    const queryTool = createOntologyQueryTool({ selectAll });
+
+    const checkBindingsTool = createOntologyCheckBindingsTool({
+      check: async () => checkLiveBindings(checkAndReload().store),
+      report: async (bindingIri: string, rows: unknown) =>
+        matchReported(checkAndReload().store, bindingIri, rows),
+    });
+
+    const fetchInstancesTool = createOntologyFetchInstancesTool({
+      fetch: async (classIri: string) => {
+        const result = await fetchInstancesForClass(selectAll, classIri, getToolInvoke());
+        return {
+          instances: result.instances ?? [],
+          endpoint: result.endpoint,
+          message: result.message,
+        };
+      },
+    });
+
+    const syncTools = createOntologySyncTools({
+      publishedDir: publishedDir(),
+      resolveDraftDir: (userId?: string) =>
+        userId
+          ? path.join(ctx.workspaceDir, "users", userId, "ontology-erp")
+          : path.join(ctx.workspaceDir, "ontology-drafts"),
+      reload: () => {
+        try {
+          state = loadGraph();
+        } catch (err) {
+          // Re-throw with clear message — the sync tool catches it
+          if (err instanceof ValidationError) {
+            throw err;
+          }
+          throw new Error(`Failed to load ontology sources: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return {
+          triples: state.store.size,
+          sources: [...state.sources.values()].map((s) => ({
+            filePath: s.filePath,
+            tripleCount: s.tripleCount,
+          })),
+          validation: state.validation ? {
+            errors: state.validation.errors.length,
+            warnings: state.validation.warnings.map((w) => w.message),
+            infos: state.validation.infos.map((i) => i.message),
+          } : undefined,
+        };
+      },
+      dumpGraph: () => {
+        const g = checkAndReload();
+        // Turtle only works for graphs without named graphs; our model
+        // uses a single default graph, so turtle is safe. Fall back to
+        // n-quads if Oxigraph rejects it.
+        try {
+          return { content: g.store.dump({ format: "text/turtle" }), format: "turtle" as const };
+        } catch {
+          return { content: g.store.dump({ format: "application/n-quads" }), format: "nquads" as const };
+        }
+      },
+    });
+
+    ctx.log.info(
+      `ontology-erp activated (tenant=${tenantId})`,
+    );
+
+    return {
+      routes,
+      tools: {
+        OntologyQueryTool: queryTool,
+        OntologyCheckBindingsTool: checkBindingsTool,
+        OntologyFetchInstancesTool: fetchInstancesTool,
+        OntologyUpdateFromWorkspaceTool: syncTools.ontology_update_from_workspace,
+        OntologyResetWorkspaceTool: syncTools.ontology_reset_workspace,
+        OntologyPublishTool: syncTools.ontology_publish,
+      },
+    };
+  },
+};
+
+export default plugin;

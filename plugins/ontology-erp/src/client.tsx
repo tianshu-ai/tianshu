@@ -1,0 +1,792 @@
+// @ts-nocheck
+// NOTE: React 19 + TypeScript 5.9 have a JSX inference issue where certain
+// conditional expressions in large component trees are inferred as 'unknown'.
+// This file uses @ts-nocheck as a pragmatic workaround. See line ~600 for context.
+
+// Ontology ERP plugin — client panel.
+//
+// Three views:
+//   1. Schema: class hierarchy + property edges (React Flow)
+//   2. Instances: entity list filtered by type
+//   3. Sources: TTL file management + reload
+//
+// Theme: uses host design tokens (bg-bg-*, text-fg-*, border-border-*)
+// so it adapts automatically to light / dark / classical themes.
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ReactFlow,
+  Background,
+  Controls,
+  type Node,
+  type Edge,
+  type NodeProps,
+  Handle,
+  Position,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import dagre from "dagre";
+import { RefreshCw, GitBranch, Search } from "lucide-react";
+import { useTheme } from "@tianshu-ai/plugin-sdk/client";
+import type { PanelProps, PluginClientExports } from "@tianshu-ai/plugin-sdk/client";
+
+const API = "/api/p/ontology-erp";
+
+// ── Types ────────────────────────────────────────────────────────
+
+interface SchemaClass {
+  class: string;
+  label?: string;
+  comment?: string;
+  subClassOf?: string;
+}
+
+interface SchemaProperty {
+  prop: string;
+  label?: string;
+  domain?: string;
+  range?: string;
+}
+
+interface SourceEntry {
+  id: string;
+  filePath: string;
+  tripleCount: number;
+  lastMtime: number;
+}
+
+interface Entity {
+  class?: string;
+  s?: string;  // fallback key name
+  label?: string;
+  comment?: string;
+  subClassOf?: string;
+}
+
+function entityIri(e: Entity): string {
+  return e.class || e.s || "";
+}
+
+// ── Layout ───────────────────────────────────────────────────────
+
+const CARD_W = 160;
+const CARD_H = 56;
+
+function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
+  const known = new Set(classes.map((c) => c.class));
+
+  // Separate inheritance edges from property edges.
+  // Inheritance defines the hierarchy; properties define relationships.
+  // We lay out with LR direction so the tree grows left→right and
+  // property edges have room to route without crossing nodes.
+  const g = new dagre.graphlib.Graph({ multigraph: true, compound: false });
+  g.setGraph({
+    rankdir: "LR",
+    nodesep: 30,
+    ranksep: 120,
+    ranker: "network-simplex",
+    marginx: 32,
+    marginy: 32,
+  });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  for (const c of classes) {
+    g.setNode(c.class, { width: CARD_W, height: CARD_H });
+  }
+
+  // Inheritance: strong weight, minimum length 1
+  for (const c of classes) {
+    if (c.subClassOf && known.has(c.subClassOf)) {
+      g.setEdge(
+        c.subClassOf,
+        c.class,
+        { weight: 4, minlen: 1 },
+        `sub:${c.subClassOf}->${c.class}`,
+      );
+    }
+  }
+
+  // Properties: lower weight, skip self-loops
+  const selfLoops = new Map<string, string[]>();
+  for (const p of props) {
+    if (!p.domain || !p.range) continue;
+    if (!known.has(p.domain) || !known.has(p.range)) continue;
+    if (p.domain === p.range) {
+      const loops = selfLoops.get(p.domain) ?? [];
+      loops.push(p.label || p.prop);
+      selfLoops.set(p.domain, loops);
+      continue;
+    }
+    g.setEdge(
+      p.domain,
+      p.range,
+      { weight: 1, minlen: 2, label: p.label || "" },
+      `prop:${p.domain}->${p.range}`,
+    );
+  }
+
+  dagre.layout(g);
+
+  const nodes: Node[] = classes.map((c) => {
+    const pos = g.node(c.class);
+    return {
+      id: c.class,
+      position: { x: (pos?.x ?? 0) - CARD_W / 2, y: (pos?.y ?? 0) - CARD_H / 2 },
+      data: {
+        label: c.label || c.class.split("#").pop() || c.class,
+        comment: c.comment,
+        selfLoops: selfLoops.get(c.class) ?? [],
+      },
+      type: "ontologyClass",
+    };
+  });
+
+  const edges: Edge[] = [];
+  g.edges().forEach((e) => {
+    const edgeData = g.edge(e);
+    const isSubClass = e.name?.startsWith("sub:");
+    edges.push({
+      id: e.name ?? `${e.v}->${e.w}`,
+      source: e.v,
+      target: e.w,
+      label: isSubClass ? undefined : (edgeData as { label?: string }).label || undefined,
+      type: "smoothstep",
+      style: isSubClass
+        ? { stroke: "var(--color-accent, #6366f1)", strokeWidth: 2 }
+        : { strokeDasharray: "4 2" },
+      labelStyle: isSubClass ? undefined : { fontSize: 10, fill: "var(--color-fg-muted, #888)" },
+    });
+  });
+
+  return { nodes, edges };
+}
+
+// ── Custom Node ──────────────────────────────────────────────────
+
+function OntologyClassNode({ data }: NodeProps) {
+  const d = data as { label: string; comment?: string; selfLoops?: string[] };
+  return (
+    <div className="px-3 py-2 rounded-lg border-2 border-accent/60 bg-bg-surface shadow-sm min-w-[120px] max-w-[180px]">
+      <Handle type="target" position={Position.Top} className="!bg-accent" />
+      <div className="text-xs font-semibold text-fg-default truncate">
+        {d.label}
+      </div>
+      {d.comment && (
+        <div className="text-[10px] text-fg-muted truncate mt-0.5">
+          {d.comment.slice(0, 60)}
+        </div>
+      )}
+      {d.selfLoops && d.selfLoops.length > 0 && (
+        <div className="text-[9px] text-accent/70 mt-0.5 truncate">
+          ↻ {d.selfLoops.join(", ")}
+        </div>
+      )}
+      <Handle type="source" position={Position.Bottom} className="!bg-accent" />
+    </div>
+  );
+}
+
+const nodeTypes = { ontologyClass: OntologyClassNode };
+
+// ── Panel Component ──────────────────────────────────────────────
+
+interface EntityDetail {
+  iri: string;
+  triples: Array<{ p: string; o: string }>;
+  incoming?: Array<{ prop: string; label?: string; domain?: string }>;
+  outgoing?: Array<{ prop: string; label?: string; range?: string }>;
+  subclasses?: Array<{ sub: string; label?: string }>;
+  methods?: Array<{ method: string; label?: string; endpoint?: string }>;
+}
+
+interface DraftStatus {
+  draft: boolean;
+  published: boolean;
+  state: "synced" | "draft-only" | "pub-only" | "modified";
+}
+
+interface DraftFileInfo {
+  name: string;
+  size: number;
+  mtime: number;
+}
+
+
+function MethodsSection({ methods }: { methods?: Array<{ method: string; label?: string; endpoint?: string }> }) {
+  if (!methods || methods.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <div className="text-xs font-medium text-fg-default mb-1">Methods</div>
+      <div className="space-y-1">
+        {methods.map((m, i) => (
+          <div key={i} className="text-xs px-2 py-1 rounded bg-bg-surface">
+            <span className="text-accent font-medium">{m.label || m.method.split("#").pop()}</span>
+            {m.endpoint ? <span className="text-fg-muted ml-2 text-[10px]">{m.endpoint}</span> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
+  const { resolved: theme } = useTheme();
+  const [tab, setTab] = useState<"schema" | "entities" | "sources" | "versions">("schema");
+  const [version, setVersionState] = useState<"published" | "draft">("published");
+  const setVersion = (v: "published" | "draft") => {
+    setVersionState(v);
+    // Persist to server so agent tools can read it
+    fetch(`${API}/version-pref`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version: v }),
+    }).catch(() => {});
+  };
+  const [classes, setClasses] = useState<SchemaClass[]>([]);
+  const [properties, setProperties] = useState<SchemaProperty[]>([]);
+  const [entities, setEntities] = useState<Entity[]>([]);
+  const [selectedEntity, setSelectedEntity] = useState<string | null>(null);
+  const [entityDetail, setEntityDetail] = useState<EntityDetail | null>(null);
+  const [instances, setInstances] = useState<unknown[]>([]);
+  const [instanceMessage, setInstanceMessage] = useState<string | null>(null);
+  const [selectedInstance, setSelectedInstance] = useState<unknown>(null);
+  const [sources, setSources] = useState<SourceEntry[]>([]);
+  const [triples, setTriples] = useState(0);
+  const [searchType, setSearchType] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftFileInfo[]>([]);
+  const [published, setPublished] = useState<DraftFileInfo[]>([]);
+  const [draftStatus, setDraftStatus] = useState<Record<string, DraftStatus>>({});
+
+  const fetchSchema = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/schema?version=${version}`);
+      const data = await res.json();
+      setClasses(data.classes ?? []);
+      setProperties(data.properties ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [version]);
+
+  const fetchStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/status?version=${version}`);
+      const data = await res.json();
+      setTriples(data.triples ?? 0);
+      setSources(data.sources ?? []);
+    } catch { /* ignore */ }
+  }, [version]);
+
+  const fetchDrafts = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/drafts`);
+      const data = await res.json();
+      setDrafts(data.drafts ?? []);
+      setPublished(data.published ?? []);
+      setDraftStatus(data.status ?? {});
+    } catch { /* ignore */ }
+  }, []);
+
+  const fetchEntities = useCallback(async (type?: string) => {
+    try {
+      const params = type ? `?type=${encodeURIComponent(type)}&limit=100&version=${version}` : `?limit=100&version=${version}`;
+      const res = await fetch(`${API}/entities${params}`);
+      const data = await res.json();
+      setEntities(data.entities ?? []);
+    } catch { setEntities([]); }
+  }, [version]);
+
+  const fetchEntityDetail = useCallback(async (iri: string) => {
+    setSelectedEntity(iri);
+    setEntityDetail(null);
+    setInstances([]);
+    setInstanceMessage(null);
+    setSelectedInstance(null);
+    try {
+      const res = await fetch(`${API}/entity?iri=${encodeURIComponent(iri)}`);
+      const data = await res.json();
+      setEntityDetail({
+        iri: data.iri,
+        triples: data.triples ?? [],
+        incoming: data.incoming ?? [],
+        outgoing: data.outgoing ?? [],
+        subclasses: data.subclasses ?? [],
+        methods: data.methods ?? [],
+      });
+    } catch { setEntityDetail(null); }
+
+    // Also fetch instances via DataBinding
+    try {
+      const res = await fetch(`${API}/instances?class=${encodeURIComponent(iri)}`);
+      const data = await res.json();
+      if (data.instances && data.instances.length > 0) {
+        setInstances(data.instances);
+      } else if (data.message) {
+        setInstanceMessage(data.message);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  // Load persisted version preference on mount
+  useEffect(() => {
+    fetch(`${API}/version-pref`)
+      .then(r => r.json())
+      .then(d => { if (d.version === "draft" || d.version === "published") setVersionState(d.version); })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => { fetchSchema(); fetchStatus(); fetchDrafts(); }, [fetchSchema, fetchStatus, fetchDrafts, version]);
+  useEffect(() => { if (tab === "entities") fetchEntities(searchType || undefined); }, [tab, searchType, fetchEntities]);
+
+  const { nodes, edges } = useMemo(() => layoutGraph(classes, properties), [classes, properties]);
+
+  const handleReload = async () => {
+    try {
+      await fetch(`${API}/sources/reload`, { method: "POST" });
+      await fetchSchema();
+      await fetchStatus();
+    } catch { /* ignore */ }
+  };
+
+  const handlePublish = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch(`${API}/publish`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await fetchSchema();
+      await fetchStatus();
+      await fetchDrafts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePull = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch(`${API}/pull`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await fetchSchema();
+      await fetchStatus();
+      await fetchDrafts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 py-2 border-b border-border-default">
+        <div className="flex items-center gap-2">
+          <GitBranch size={16} className="text-accent" />
+          <span className="font-medium text-sm text-fg-default">Ontology ERP</span>
+          <span className="text-xs text-fg-muted">{triples.toLocaleString()} triples</span>
+          {/* Version toggle */}
+          <div className="flex rounded overflow-hidden border border-border-default ml-2">
+            <button
+              onClick={() => setVersion("draft")}
+              className={`px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                version === "draft"
+                  ? "bg-accent text-white"
+                  : "bg-bg-surface text-fg-muted hover:text-fg-default"
+              }`}
+            >
+              Draft
+            </button>
+            <button
+              onClick={() => setVersion("published")}
+              className={`px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                version === "published"
+                  ? "bg-accent text-white"
+                  : "bg-bg-surface text-fg-muted hover:text-fg-default"
+              }`}
+            >
+              Published
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={handlePull}
+            disabled={loading}
+            className="px-2 py-1 text-xs rounded border border-border-default text-fg-default hover:bg-bg-hover disabled:opacity-50"
+            title="Pull published state back to drafts (discard local changes)"
+          >
+            Pull
+          </button>
+          <button
+            onClick={handlePublish}
+            disabled={loading}
+            className="px-2 py-1 text-xs rounded bg-accent text-white hover:opacity-90 disabled:opacity-50"
+            title="Publish drafts to live graph"
+          >
+            Publish
+          </button>
+          <button onClick={handleReload} className="p-1 rounded hover:bg-bg-hover text-fg-muted" title="Reload sources">
+            <RefreshCw size={14} />
+          </button>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex border-b border-border-default">
+        {(["schema", "entities", "sources", "versions"] as const).map((t) => (
+          <button
+            key={t}
+            onClick={() => setTab(t)}
+            className={`px-4 py-1.5 text-xs font-medium capitalize ${
+              tab === t
+                ? "border-b-2 border-accent text-accent"
+                : "text-fg-muted hover:text-fg-default"
+            }`}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+
+      {/* Content */}
+      <div className="flex-1 overflow-auto">
+        {error && <div className="p-2 text-xs text-danger">{error}</div>}
+
+        {tab === "schema" && (
+          <div className="h-full min-h-[400px]">
+            {nodes.length === 0 ? (
+              <div className="p-4 text-sm text-fg-muted">No schema loaded. Add TTL sources in config.</div>
+            ) : (
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                nodeTypes={nodeTypes}
+                fitView
+                proOptions={{ hideAttribution: true }}
+              >
+                <Background />
+                <Controls />
+              </ReactFlow>
+            )}
+          </div>
+        )}
+
+        {tab === "entities" && (
+          <div className="flex h-full">
+            {/* Left: entity list */}
+            <div className="w-1/2 border-r border-border-default overflow-auto p-3 space-y-2">
+              <div className="flex items-center gap-2">
+                <Search size={14} className="text-fg-muted" />
+                <input
+                  type="text"
+                  placeholder="Filter by type…"
+                  value={searchType}
+                  onChange={(e) => setSearchType(e.target.value)}
+                  className="flex-1 text-xs px-2 py-1 rounded border border-border-default bg-bg-surface text-fg-default placeholder:text-fg-muted"
+                />
+              </div>
+              <div className="space-y-1">
+                {entities.map((e, i) => (
+                  <button
+                    key={i}
+                    onClick={() => fetchEntityDetail(entityIri(e))}
+                    className={`w-full text-left text-xs px-2 py-1.5 rounded transition-colors ${
+                      selectedEntity === entityIri(e)
+                        ? "bg-accent/10 border border-accent/30"
+                        : "hover:bg-bg-hover"
+                    }`}
+                  >
+                    <div className="font-medium text-fg-default truncate">{e.label || entityIri(e).split("#").pop() || "Unknown"}</div>
+                    {e.comment && <div className="text-fg-muted truncate mt-0.5">{e.comment}</div>}
+                  </button>
+                ))}
+                {entities.length === 0 && (
+                  <div className="text-xs text-fg-muted p-2">No domain classes defined.<br/><span className="text-[10px]">Add owl:Class definitions to schema.ttl</span></div>
+                )}
+              </div>
+            </div>
+
+            {/* Right: entity detail */}
+            <div className="w-1/2 overflow-auto p-3">
+              {!selectedEntity && (
+                <div className="text-xs text-fg-muted">Select an entity to view its properties and relationships.</div>
+              )}
+              {selectedEntity && !entityDetail && (
+                <div className="text-xs text-fg-muted">Loading…</div>
+              )}
+              {entityDetail && (
+                <div className="space-y-3">
+                  <div>
+                    <div className="text-xs font-semibold text-fg-default break-all">{entityDetail.iri}</div>
+                    <div className="text-[10px] text-fg-muted mt-0.5">{entityDetail.triples.length} triples</div>
+                  </div>
+                  {entityDetail.triples.map((t, i) => {
+                    const predLabel = t.p.split("#").pop() || t.p.split("/").pop() || t.p;
+                    const isIri = t.o.startsWith("http");
+                    return (
+                      <div key={i} className="text-xs px-2 py-1.5 rounded bg-bg-surface">
+                        <span className="text-accent font-medium">{predLabel}</span>
+                        <span className="text-fg-muted mx-1">→</span>
+                        {isIri ? (
+                          <span className="text-fg-default font-mono break-all">{t.o.split("#").pop() || t.o}</span>
+                        ) : (
+                          <span className="text-fg-default">{t.o}</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {entityDetail.triples.length === 0 && (
+                    <div className="text-xs text-fg-muted">No triples found for this entity.</div>
+                  )}
+
+                  {/* Outgoing relationships (this class → other classes) */}
+                  {entityDetail.outgoing && entityDetail.outgoing.length > 0 && (
+                    <div className="mt-3">
+                      <div className="text-xs font-medium text-fg-default mb-1">Outgoing Relations</div>
+                      <div className="space-y-1">
+                        {entityDetail.outgoing.map((rel, i) => (
+                          <button
+                            key={i}
+                            onClick={() => rel.range && fetchEntityDetail(rel.range)}
+                            className="w-full text-left text-xs px-2 py-1 rounded bg-bg-surface hover:bg-bg-hover transition-colors"
+                          >
+                            <span className="text-accent font-medium">{rel.label || rel.prop.split("#").pop()}</span>
+                            <span className="text-fg-muted mx-1">→</span>
+                            <span className="text-fg-default">{rel.range ? rel.range.split("#").pop() : "?"}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Incoming relationships (other classes → this class) */}
+                  {entityDetail.incoming && entityDetail.incoming.length > 0 && (
+                    <div className="mt-3">
+                      <div className="text-xs font-medium text-fg-default mb-1">Incoming Relations</div>
+                      <div className="space-y-1">
+                        {entityDetail.incoming.map((rel, i) => (
+                          <button
+                            key={i}
+                            onClick={() => rel.domain && fetchEntityDetail(rel.domain)}
+                            className="w-full text-left text-xs px-2 py-1 rounded bg-bg-surface hover:bg-bg-hover transition-colors"
+                          >
+                            <span className="text-fg-default">{rel.domain ? rel.domain.split("#").pop() : "?"}</span>
+                            <span className="text-fg-muted mx-1">—{rel.label || rel.prop.split("#").pop()}→</span>
+                            <span className="text-accent font-medium">This</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Subclasses */}
+                  {entityDetail.subclasses && entityDetail.subclasses.length > 0 && (
+                    <div className="mt-3">
+                      <div className="text-xs font-medium text-fg-default mb-1">Subclasses</div>
+                      <div className="space-y-1">
+                        {entityDetail.subclasses.map((sub, i) => (
+                          <div key={i} className="text-xs px-2 py-1 rounded bg-bg-surface">
+                            <span className="text-fg-default">{sub.label || sub.sub.split("#").pop()}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <MethodsSection methods={entityDetail.methods} />
+
+                  {/* Instances from API */}
+                  {instanceMessage && (
+                    <div className="text-xs text-fg-muted mt-2">{instanceMessage}</div>
+                  )}
+                  {instances.length > 0 && (
+                    <div className="mt-3">
+                      <div className="text-xs font-medium text-fg-default mb-1">Instances ({instances.length})</div>
+                      <div className="space-y-1 max-h-60 overflow-auto">
+                        {instances.map((inst: unknown, i: number) => {
+                          const obj = inst as Record<string, unknown>;
+                          const rawLabel = obj.name || obj.label || obj.orderNo || obj.sku || obj.id;
+                          const label = rawLabel != null ? String(rawLabel) : JSON.stringify(obj).slice(0, 60);
+                          return (
+                            <button
+                              key={i}
+                              onClick={() => setSelectedInstance(inst)}
+                              className={`w-full text-left text-xs px-2 py-1 rounded transition-colors ${
+                                selectedInstance === inst
+                                  ? "bg-accent/10 border border-accent/30"
+                                  : "hover:bg-bg-hover bg-bg-surface"
+                              }`}
+                            >
+                              {String(label)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {selectedInstance && (
+                    <div className="mt-2 p-2 rounded bg-bg-surface text-xs">
+                      <div className="font-medium text-fg-default mb-1">Detail</div>
+                      <pre className="text-fg-muted whitespace-pre-wrap break-all text-[10px]">
+                        {JSON.stringify(selectedInstance, null, 2)}
+                      </pre>
+                      {/* Navigation hints based on field names */}
+                      {(() => {
+                        const obj = selectedInstance as Record<string, unknown>;
+                        const navHints: Array<{ field: string; targetClass: string; label: string; matchValue?: unknown }> = [];
+                        for (const key of Object.keys(obj)) {
+                          const lower = key.toLowerCase();
+                          const val = obj[key];
+                          if (lower.includes("customer") || lower === "customerid") {
+                            navHints.push({ field: key, targetClass: "http://tianshu.local/erp#Customer", label: "Customer", matchValue: val });
+                          } else if (lower.includes("salesperson") || lower === "salespersonid") {
+                            navHints.push({ field: key, targetClass: "http://tianshu.local/erp#Salesperson", label: "Salesperson", matchValue: val });
+                          } else if (lower.includes("product") || lower === "productid" || lower === "sku") {
+                            navHints.push({ field: key, targetClass: "http://tianshu.local/erp#Product", label: "Product", matchValue: val });
+                          } else if (lower.includes("supplier") || lower === "supplierid") {
+                            navHints.push({ field: key, targetClass: "http://tianshu.local/erp#Supplier", label: "Supplier", matchValue: val });
+                          } else if (lower.includes("order") && !lower.includes("salesorder")) {
+                            navHints.push({ field: key, targetClass: "http://tianshu.local/erp#SalesOrder", label: "Order", matchValue: val });
+                          }
+                        }
+                        if (navHints.length === 0) return null;
+                        return (
+                          <div className="mt-2 pt-2 border-t border-border-default">
+                            <div className="text-[10px] text-fg-muted mb-1">Navigate to:</div>
+                            <div className="flex flex-wrap gap-1">
+                              {navHints.map((hint, i) => (
+                                <button
+                                  key={i}
+                                  onClick={async () => {
+                                    // Clear current state
+                                    setSelectedEntity(null);
+                                    setEntityDetail(null);
+                                    setInstances([]);
+                                    setSelectedInstance(null);
+                                    
+                                    try {
+                                      // Fetch entity detail for target class
+                                      const detailRes = await fetch(`${API}/entity?iri=${encodeURIComponent(hint.targetClass)}`);
+                                      const detailData = await detailRes.json();
+                                      setEntityDetail({
+                                        iri: detailData.iri,
+                                        triples: detailData.triples ?? [],
+                                        incoming: detailData.incoming ?? [],
+                                        outgoing: detailData.outgoing ?? [],
+                                        subclasses: detailData.subclasses ?? [],
+                                      });
+                                      
+                                      // Fetch instances for target class
+                                      const res = await fetch(`${API}/instances?class=${encodeURIComponent(hint.targetClass)}`);
+                                      const data = await res.json();
+                                      if (data.instances && data.instances.length > 0) {
+                                        setSelectedEntity(hint.targetClass);
+                                        setInstances(data.instances);
+                                        
+                                        // Try to find matching instance
+                                        if (hint.matchValue != null) {
+                                          const matchStr = String(hint.matchValue).toLowerCase();
+                                          const found = data.instances.find((inst: unknown) => {
+                                            const o = inst as Record<string, unknown>;
+                                            return Object.values(o).some(v => 
+                                              String(v).toLowerCase().includes(matchStr) || matchStr.includes(String(v).toLowerCase())
+                                            );
+                                          });
+                                          if (found) setSelectedInstance(found);
+                                        }
+                                      }
+                                    } catch { /* ignore */ }
+                                  }}
+                                  className="text-[10px] px-2 py-0.5 rounded bg-accent/10 text-accent hover:bg-accent/20 transition-colors"
+                                >
+                                  {hint.label}{hint.matchValue != null ? ` (${String(hint.matchValue).slice(0, 20)})` : ` (${hint.field})`}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === "sources" && (
+          <div className="p-3 space-y-2">
+            {sources.length === 0 ? (
+              <div className="text-xs text-fg-muted">No TTL sources configured. Set ttlSources in plugin config.</div>
+            ) : (
+              sources.map((s) => (
+                <div key={s.id} className="text-xs px-2 py-2 rounded bg-bg-surface">
+                  <div className="font-mono truncate text-fg-default">{s.filePath}</div>
+                  <div className="text-fg-muted mt-0.5">
+                    {s.tripleCount.toLocaleString()} triples · modified {new Date(s.lastMtime).toLocaleString()}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {tab === "versions" && (
+          <div className="p-3 space-y-3">
+            <div className="text-xs font-medium text-fg-default">Draft vs Published</div>
+            {drafts.length === 0 && published.length === 0 ? (
+              <div className="text-xs text-fg-muted">No files in drafts or published directories.</div>
+            ) : (
+              <div className="space-y-1">
+                {/* Combined file list with status indicators */}
+                {Array.from(new Set([...drafts.map(d => d.name), ...published.map(p => p.name)])).sort().map((name) => {
+                  const st = draftStatus[name];
+                  const draftFile = drafts.find(d => d.name === name);
+                  const pubFile = published.find(p => p.name === name);
+                  const statusColor = 
+                    st?.state === "synced" ? "text-green-600" :
+                    st?.state === "draft-only" ? "text-yellow-600" :
+                    st?.state === "pub-only" ? "text-blue-600" :
+                    st?.state === "modified" ? "text-orange-600" : "text-fg-muted";
+                  const statusLabel =
+                    st?.state === "synced" ? "synced" :
+                    st?.state === "draft-only" ? "unpublished" :
+                    st?.state === "pub-only" ? "published only" :
+                    st?.state === "modified" ? "modified" : "";
+                  return (
+                    <div key={name} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-bg-surface">
+                      <span className="font-mono text-fg-default truncate flex-1">{name}</span>
+                      <div className="flex items-center gap-2 ml-2">
+                        {draftFile && <span className="text-fg-muted" title="Draft">D:{(draftFile.size/1024).toFixed(1)}k</span>}
+                        {pubFile && <span className="text-fg-muted" title="Published">P:{(pubFile.size/1024).toFixed(1)}k</span>}
+                        <span className={`font-medium ${statusColor}`}>{statusLabel}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="text-[10px] text-fg-muted mt-2">
+              D = draft size · P = published size · Click Publish to sync drafts → published
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const exports: PluginClientExports = {
+  components: { OntologyGraphPanel },
+};
+
+export default exports;

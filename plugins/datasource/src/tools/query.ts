@@ -79,6 +79,20 @@ export const DsQueryTool: AgentTool = {
       }
 
       // Return in context
+      // raw:true → structured JSON for plugin-to-plugin callers (via
+      // host.toolInvoke). Default → formatted text for LLM consumption.
+      if (args.raw === true) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              columns: result.columns,
+              rows,
+              rowCount: result.rowCount,
+            }),
+          }],
+        };
+      }
       const text = formatResult(result.columns, rows, result.rowCount);
       return { content: [{ type: "text", text }] };
     } catch (err) {

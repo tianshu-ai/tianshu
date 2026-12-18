@@ -110,6 +110,7 @@ import type {
   AgentLoopRunnerResult,
   SessionInboxCapability,
   ToolCatalogCapability,
+  ToolInvokeCapability,
   SkillCatalogCapability,
   ModelCatalogCapability,
   LspCapability,
@@ -335,6 +336,91 @@ pluginRegistry = new PluginRegistry({
         return [...byName.values()].sort((a, b) =>
           a.name.localeCompare(b.name),
         );
+      },
+    }),
+    // Generic plugin-to-plugin tool invocation. Lets any plugin call
+    // any registered tool (host or another plugin's) by name, without
+    // a bespoke per-pair capability. All tools are invokable by default;
+    // a tool opts out via schema.pluginInvokable === false. Scoped to
+    // the calling tenant. Closure resolves the registry at call time so
+    // enable/disable cycles are reflected immediately.
+    "host.toolInvoke": (ctx): ToolInvokeCapability => ({
+      async invoke(pluginId, toolName, args) {
+        const entries = pluginRegistry.toolsForTenant(ctx.tenantId);
+        const entry = entries.find(
+          (e) =>
+            e.pluginId === pluginId && e.tool.schema.name === toolName,
+        );
+        if (!entry) {
+          return {
+            ok: false,
+            error: `tool not found: ${pluginId}.${toolName}`,
+          };
+        }
+        // Opt-out gate: a tool can declare pluginInvokable=false to
+        // refuse cross-plugin invocation. Default (undefined) = allowed.
+        const schema = entry.tool.schema as { pluginInvokable?: boolean };
+        if (schema.pluginInvokable === false) {
+          return {
+            ok: false,
+            error: `tool ${pluginId}.${toolName} is not plugin-invokable`,
+          };
+        }
+        // Build a minimal AgentToolContext for the callee. tenantId and
+        // user paths come from the calling tenant; userId is empty since
+        // plugin-to-plugin calls have no end-user identity bound.
+        const toolCtx = {
+          pluginId: `toolInvoke:${ctx.tenantId}`,
+          tenantId: ctx.tenantId,
+          userId: "",
+          capabilities: {
+            get: <T,>(name: string) =>
+              pluginRegistry.capabilityFor<T>(ctx.tenantId, name as never),
+            has: (name: string) =>
+              pluginRegistry.capabilityFor(ctx.tenantId, name as never) !==
+              undefined,
+          },
+          userHomeDir: ctx.userHomeDir(""),
+          tenantHomeDir: ctx.sharedDir,
+          agentScope: { kind: "main" as const },
+          log: {
+            info: () => {},
+            warn: () => {},
+            error: () => {},
+            debug: () => {},
+          },
+        };
+        try {
+          const result = await entry.tool.execute(args, toolCtx as never);
+          return { ok: true, result };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      },
+      list() {
+        const entries = pluginRegistry.toolsForTenant(ctx.tenantId);
+        const out: Array<{
+          pluginId: string;
+          name: string;
+          description: string;
+        }> = [];
+        const seen = new Set<string>();
+        for (const { pluginId, tool } of entries) {
+          const schema = tool.schema as { pluginInvokable?: boolean };
+          if (schema.pluginInvokable === false) continue;
+          const key = `${pluginId}.${tool.schema.name}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({
+            pluginId,
+            name: tool.schema.name,
+            description: tool.schema.description ?? "",
+          });
+        }
+        return out;
       },
     }),
     "host.skillCatalog": (ctx): SkillCatalogCapability => ({
