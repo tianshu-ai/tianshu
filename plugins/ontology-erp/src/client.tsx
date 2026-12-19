@@ -206,12 +206,13 @@ function layoutSubgraph(subNodes: Node[], subEdges: Edge[]): { nodes: Node[]; ed
 // ── Custom Node ──────────────────────────────────────────────────
 
 function OntologyClassNode({ data, selected }: NodeProps) {
-  const d = data as { label: string; comment?: string; selfLoops?: string[]; highlighted?: boolean; dimmed?: boolean };
+  const d = data as { label: string; comment?: string; selfLoops?: string[]; highlighted?: boolean; dimmed?: boolean; depth?: number };
   const isSelected = selected || d.highlighted;
   const isDimmed = d.dimmed && !isSelected;
+  const showDepth = typeof d.depth === "number";
   return (
     <div
-      className={`px-3 py-2 rounded-lg border-2 shadow-sm min-w-[120px] max-w-[180px] transition-all duration-200 ${
+      className={`relative px-3 py-2 rounded-lg border-2 shadow-sm min-w-[120px] max-w-[180px] transition-all duration-200 ${
         isSelected
           ? "border-amber-400 bg-amber-50/10 dark:bg-amber-900/20 ring-2 ring-amber-400/30"
           : isDimmed
@@ -219,6 +220,11 @@ function OntologyClassNode({ data, selected }: NodeProps) {
             : "border-accent/60 bg-bg-surface"
       }`}
     >
+      {showDepth && (
+        <div className="absolute -top-2 -left-2 flex items-center justify-center w-5 h-5 rounded-full bg-amber-500 text-white text-[10px] font-bold shadow-sm">
+          {d.depth}
+        </div>
+      )}
       <Handle type="target" position={Position.Top} className={isSelected ? "!bg-amber-400" : "!bg-accent"} />
       <div className={`text-xs font-semibold truncate ${isSelected ? "text-amber-600 dark:text-amber-400" : isDimmed ? "text-fg-muted/50" : "text-fg-default"}`}>
         {d.label}
@@ -454,7 +460,14 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
     }
 
     const nodes = focusMode && focusLayoutResult
-      ? focusLayoutResult.nodes
+      ? focusLayoutResult.nodes.map((n) => ({
+          ...n,
+          data: {
+            ...n.data,
+            depth: nodeDepths.get(n.id),
+            highlighted: (nodeDepths.get(n.id) ?? 99) === 0,
+          },
+        }))
       : baseNodes.map((n) => ({
           ...n,
           data: {
