@@ -77,16 +77,15 @@ function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
 
   // Separate inheritance edges from property edges.
   // Inheritance defines the hierarchy; properties define relationships.
-  // We lay out with LR direction so the tree grows left→right and
-  // property edges have room to route without crossing nodes.
+  // LR direction with generous spacing to avoid edge overlap.
   const g = new dagre.graphlib.Graph({ multigraph: true, compound: false });
   g.setGraph({
     rankdir: "LR",
-    nodesep: 30,
-    ranksep: 120,
-    ranker: "network-simplex",
-    marginx: 32,
-    marginy: 32,
+    nodesep: 60,
+    ranksep: 180,
+    ranker: "longest-path",
+    marginx: 48,
+    marginy: 48,
   });
   g.setDefaultEdgeLabel(() => ({}));
 
@@ -150,11 +149,13 @@ function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
       source: e.v,
       target: e.w,
       label: isSubClass ? undefined : (edgeData as { label?: string }).label || undefined,
-      type: "smoothstep",
+      type: isSubClass ? "default" : "smoothstep",
       style: isSubClass
         ? { stroke: "var(--color-accent, #6366f1)", strokeWidth: 2 }
-        : { strokeDasharray: "4 2" },
-      labelStyle: isSubClass ? undefined : { fontSize: 10, fill: "var(--color-fg-muted, #888)" },
+        : { strokeDasharray: "6 3", stroke: "var(--color-fg-muted, #888)", strokeWidth: 1.5 },
+      labelStyle: isSubClass ? undefined : { fontSize: 10, fill: "var(--color-fg-default, #333)", fontWeight: 500 },
+      labelBgStyle: isSubClass ? undefined : { fill: "var(--color-bg-surface, #fff)", fillOpacity: 0.85, rx: 3, ry: 3 },
+      labelBgPadding: isSubClass ? undefined : [4, 6],
     });
   });
 
@@ -163,16 +164,26 @@ function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
 
 // ── Custom Node ──────────────────────────────────────────────────
 
-function OntologyClassNode({ data }: NodeProps) {
-  const d = data as { label: string; comment?: string; selfLoops?: string[] };
+function OntologyClassNode({ data, selected }: NodeProps) {
+  const d = data as { label: string; comment?: string; selfLoops?: string[]; highlighted?: boolean; dimmed?: boolean };
+  const isSelected = selected || d.highlighted;
+  const isDimmed = d.dimmed && !isSelected;
   return (
-    <div className="px-3 py-2 rounded-lg border-2 border-accent/60 bg-bg-surface shadow-sm min-w-[120px] max-w-[180px]">
-      <Handle type="target" position={Position.Top} className="!bg-accent" />
-      <div className="text-xs font-semibold text-fg-default truncate">
+    <div
+      className={`px-3 py-2 rounded-lg border-2 shadow-sm min-w-[120px] max-w-[180px] transition-all duration-200 ${
+        isSelected
+          ? "border-amber-400 bg-amber-50/10 dark:bg-amber-900/20 ring-2 ring-amber-400/30"
+          : isDimmed
+            ? "border-border-default/30 bg-bg-surface/40 opacity-40"
+            : "border-accent/60 bg-bg-surface"
+      }`}
+    >
+      <Handle type="target" position={Position.Top} className={isSelected ? "!bg-amber-400" : "!bg-accent"} />
+      <div className={`text-xs font-semibold truncate ${isSelected ? "text-amber-600 dark:text-amber-400" : isDimmed ? "text-fg-muted/50" : "text-fg-default"}`}>
         {d.label}
       </div>
       {d.comment && (
-        <div className="text-[10px] text-fg-muted truncate mt-0.5">
+        <div className={`text-[10px] truncate mt-0.5 ${isDimmed ? "text-fg-muted/30" : "text-fg-muted"}`}>
           {d.comment.slice(0, 60)}
         </div>
       )}
@@ -181,7 +192,7 @@ function OntologyClassNode({ data }: NodeProps) {
           ↻ {d.selfLoops.join(", ")}
         </div>
       )}
-      <Handle type="source" position={Position.Bottom} className="!bg-accent" />
+      <Handle type="source" position={Position.Bottom} className={isSelected ? "!bg-amber-400" : "!bg-accent"} />
     </div>
   );
 }
@@ -245,6 +256,8 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   const [classes, setClasses] = useState<SchemaClass[]>([]);
   const [properties, setProperties] = useState<SchemaProperty[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
+  const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set());
+  const [highlightDepth, setHighlightDepth] = useState<1 | 2 | 3>(1);
   const [selectedEntity, setSelectedEntity] = useState<string | null>(null);
   const [entityDetail, setEntityDetail] = useState<EntityDetail | null>(null);
   const [instances, setInstances] = useState<unknown[]>([]);
@@ -343,7 +356,76 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   useEffect(() => { fetchSchema(); fetchStatus(); fetchDrafts(); }, [fetchSchema, fetchStatus, fetchDrafts, version]);
   useEffect(() => { if (tab === "entities") fetchEntities(searchType || undefined); }, [tab, searchType, fetchEntities]);
 
-  const { nodes, edges } = useMemo(() => layoutGraph(classes, properties), [classes, properties]);
+  const { nodes: baseNodes, edges: baseEdges } = useMemo(() => layoutGraph(classes, properties), [classes, properties]);
+
+  // Compute highlighted/dimmed states based on selection + BFS depth
+  const { nodes, edges } = useMemo(() => {
+    if (selectedNodes.size === 0) {
+      return { nodes: baseNodes, edges: baseEdges };
+    }
+
+    // Build adjacency map for BFS
+    const adj = new Map<string, Set<string>>();
+    for (const e of baseEdges) {
+      if (!adj.has(e.source)) adj.set(e.source, new Set());
+      if (!adj.has(e.target)) adj.set(e.target, new Set());
+      adj.get(e.source)!.add(e.target);
+      adj.get(e.target)!.add(e.source);
+    }
+
+    // BFS from selected nodes up to highlightDepth hops
+    const nodeDepths = new Map<string, number>();
+    const queue: Array<{ id: string; depth: number }> = [];
+    for (const id of selectedNodes) {
+      nodeDepths.set(id, 0);
+      queue.push({ id, depth: 0 });
+    }
+    const highlightedEdgeIds = new Set<string>();
+    while (queue.length > 0) {
+      const { id, depth } = queue.shift()!;
+      if (depth >= highlightDepth) continue;
+      const neighbors = adj.get(id);
+      if (!neighbors) continue;
+      // Mark edges from this node to its neighbors
+      for (const e of baseEdges) {
+        if ((e.source === id && neighbors.has(e.target)) || (e.target === id && neighbors.has(e.source))) {
+          highlightedEdgeIds.add(e.id);
+        }
+      }
+      for (const neighbor of neighbors) {
+        if (!nodeDepths.has(neighbor)) {
+          nodeDepths.set(neighbor, depth + 1);
+          queue.push({ id: neighbor, depth: depth + 1 });
+        }
+      }
+    }
+
+    const nodes = baseNodes.map((n) => ({
+      ...n,
+      data: {
+        ...n.data,
+        highlighted: nodeDepths.has(n.id) && (nodeDepths.get(n.id) ?? 99) === 0,
+        dimmed: !nodeDepths.has(n.id),
+      },
+      selected: nodeDepths.has(n.id) && (nodeDepths.get(n.id) ?? 99) === 0,
+    }));
+
+    const edges = baseEdges.map((e) => {
+      const isHighlighted = highlightedEdgeIds.has(e.id);
+      return {
+        ...e,
+        style: {
+          ...e.style,
+          ...(isHighlighted ? { opacity: 1 } : { opacity: 0.15 }),
+          ...(isHighlighted
+            ? { stroke: "var(--color-amber-400, #fbbf24)", strokeWidth: 2.5 }
+            : {}),
+        },
+      };
+    });
+
+    return { nodes, edges };
+  }, [baseNodes, baseEdges, selectedNodes, highlightDepth]);
 
   const handleReload = async () => {
     try {
@@ -463,7 +545,23 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
         {error && <div className="p-2 text-xs text-danger">{error}</div>}
 
         {tab === "schema" && (
-          <div className="h-full min-h-[400px]">
+          <div className="h-full min-h-[400px] relative">
+            {/* Depth slider overlay */}
+            {selectedNodes.size > 0 && (
+              <div className="absolute top-2 right-2 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-bg-surface/90 border border-border-default shadow-sm">
+                <span className="text-[10px] text-fg-muted whitespace-nowrap">Depth</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={3}
+                  step={1}
+                  value={highlightDepth}
+                  onChange={(e) => setHighlightDepth(Number(e.target.value) as 1 | 2 | 3)}
+                  className="w-16 h-1 accent-amber-500 cursor-pointer"
+                />
+                <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 w-3 text-center">{highlightDepth}</span>
+              </div>
+            )}
             {nodes.length === 0 ? (
               <div className="p-4 text-sm text-fg-muted">No schema loaded. Add TTL sources in config.</div>
             ) : (
@@ -473,6 +571,18 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                 nodeTypes={nodeTypes}
                 fitView
                 proOptions={{ hideAttribution: true }}
+                onNodeClick={(_, node) => {
+                  setSelectedNodes((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(node.id)) {
+                      next.delete(node.id);
+                    } else {
+                      next.add(node.id);
+                    }
+                    return next;
+                  });
+                }}
+                onPaneClick={() => setSelectedNodes(new Set())}
               >
                 <Background />
                 <Controls />
