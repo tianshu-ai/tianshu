@@ -162,6 +162,47 @@ function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
   return { nodes, edges };
 }
 
+/**
+ * Re-layout a subgraph (nodes + edges) from scratch using dagre.
+ * Used by focus mode to give the highlighted region a clean, dedicated layout.
+ */
+function layoutSubgraph(subNodes: Node[], subEdges: Edge[]): { nodes: Node[]; edges: Edge[] } {
+  const g = new dagre.graphlib.Graph({ multigraph: true, compound: false });
+  g.setGraph({
+    rankdir: "LR",
+    nodesep: 60,
+    ranksep: 180,
+    ranker: "longest-path",
+    marginx: 48,
+    marginy: 48,
+  });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  for (const n of subNodes) {
+    g.setNode(n.id, { width: CARD_W, height: CARD_H });
+  }
+  for (const e of subEdges) {
+    // Preserve edge identity/type for styling downstream
+    g.setEdge(e.source, e.target, {}, e.id);
+  }
+
+  dagre.layout(g);
+
+  const nodes = subNodes.map((n) => {
+    const pos = g.node(n.id);
+    return {
+      ...n,
+      position: { x: (pos?.x ?? 0) - CARD_W / 2, y: (pos?.y ?? 0) - CARD_H / 2 },
+    };
+  });
+
+  // Re-map edges to the freshly laid-out node positions (React Flow edges
+  // only reference source/target ids, so positions come from nodes).
+  const edges = subEdges.map((e) => ({ ...e }));
+
+  return { nodes, edges };
+}
+
 // ── Custom Node ──────────────────────────────────────────────────
 
 function OntologyClassNode({ data, selected }: NodeProps) {
@@ -258,6 +299,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set());
   const [highlightDepth, setHighlightDepth] = useState<1 | 2 | 3>(1);
+  const [focusMode, setFocusMode] = useState(false);
   const [selectedEntity, setSelectedEntity] = useState<string | null>(null);
   const [entityDetail, setEntityDetail] = useState<EntityDetail | null>(null);
   const [instances, setInstances] = useState<unknown[]>([]);
@@ -358,13 +400,14 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
 
   const { nodes: baseNodes, edges: baseEdges } = useMemo(() => layoutGraph(classes, properties), [classes, properties]);
 
-  // Compute highlighted/dimmed states based on selection + BFS depth
-  const { nodes, edges } = useMemo(() => {
+  // Compute the highlighted subgraph (BFS from selection up to depth) and
+  // optionally re-layout just that subgraph when focus mode is on.
+  const { nodes, edges, focusLayout } = useMemo(() => {
     if (selectedNodes.size === 0) {
-      return { nodes: baseNodes, edges: baseEdges };
+      return { nodes: baseNodes, edges: baseEdges, focusLayout: null as null | { nodes: Node[]; edges: Edge[] } };
     }
 
-    // Build adjacency map for BFS
+    // Build adjacency map
     const adj = new Map<string, Set<string>>();
     for (const e of baseEdges) {
       if (!adj.has(e.source)) adj.set(e.source, new Set());
@@ -386,7 +429,6 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       if (depth >= highlightDepth) continue;
       const neighbors = adj.get(id);
       if (!neighbors) continue;
-      // Mark edges from this node to its neighbors
       for (const e of baseEdges) {
         if ((e.source === id && neighbors.has(e.target)) || (e.target === id && neighbors.has(e.source))) {
           highlightedEdgeIds.add(e.id);
@@ -400,32 +442,47 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       }
     }
 
-    const nodes = baseNodes.map((n) => ({
-      ...n,
-      data: {
-        ...n.data,
-        highlighted: nodeDepths.has(n.id) && (nodeDepths.get(n.id) ?? 99) === 0,
-        dimmed: !nodeDepths.has(n.id),
-      },
-      selected: nodeDepths.has(n.id) && (nodeDepths.get(n.id) ?? 99) === 0,
-    }));
+    // Subgraph nodes/edges (for focus re-layout)
+    const subNodeIds = new Set(nodeDepths.keys());
+    const subNodes = baseNodes.filter((n) => subNodeIds.has(n.id));
+    const subEdges = baseEdges.filter((e) => subNodeIds.has(e.source) && subNodeIds.has(e.target));
 
-    const edges = baseEdges.map((e) => {
-      const isHighlighted = highlightedEdgeIds.has(e.id);
-      return {
-        ...e,
-        style: {
-          ...e.style,
-          ...(isHighlighted ? { opacity: 1 } : { opacity: 0.15 }),
-          ...(isHighlighted
-            ? { stroke: "var(--color-amber-400, #fbbf24)", strokeWidth: 2.5 }
-            : {}),
-        },
-      };
-    });
+    // Focus mode: re-layout the subgraph from scratch via dagre
+    let focusLayoutResult: { nodes: Node[]; edges: Edge[] } | null = null;
+    if (focusMode) {
+      focusLayoutResult = layoutSubgraph(subNodes, subEdges);
+    }
 
-    return { nodes, edges };
-  }, [baseNodes, baseEdges, selectedNodes, highlightDepth]);
+    const nodes = focusMode && focusLayoutResult
+      ? focusLayoutResult.nodes
+      : baseNodes.map((n) => ({
+          ...n,
+          data: {
+            ...n.data,
+            highlighted: nodeDepths.has(n.id) && (nodeDepths.get(n.id) ?? 99) === 0,
+            dimmed: !nodeDepths.has(n.id),
+          },
+          selected: nodeDepths.has(n.id) && (nodeDepths.get(n.id) ?? 99) === 0,
+        }));
+
+    const edges = focusMode && focusLayoutResult
+      ? focusLayoutResult.edges
+      : baseEdges.map((e) => {
+          const isHighlighted = highlightedEdgeIds.has(e.id);
+          return {
+            ...e,
+            style: {
+              ...e.style,
+              ...(isHighlighted ? { opacity: 1 } : { opacity: 0.15 }),
+              ...(isHighlighted
+                ? { stroke: "var(--color-amber-400, #fbbf24)", strokeWidth: 2.5 }
+                : {}),
+            },
+          };
+        });
+
+    return { nodes, edges, focusLayout: focusLayoutResult };
+  }, [baseNodes, baseEdges, selectedNodes, highlightDepth, focusMode]);
 
   const handleReload = async () => {
     try {
@@ -546,7 +603,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
 
         {tab === "schema" && (
           <div className="h-full min-h-[400px] relative">
-            {/* Depth slider overlay */}
+            {/* Depth + focus controls overlay */}
             {selectedNodes.size > 0 && (
               <div className="absolute top-2 right-2 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-bg-surface/90 border border-border-default shadow-sm">
                 <span className="text-[10px] text-fg-muted whitespace-nowrap">Depth</span>
@@ -560,6 +617,18 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                   className="w-16 h-1 accent-amber-500 cursor-pointer"
                 />
                 <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 w-3 text-center">{highlightDepth}</span>
+                <div className="w-px h-4 bg-border-default" />
+                <button
+                  onClick={() => setFocusMode((f) => !f)}
+                  className={`text-[10px] px-2 py-0.5 rounded transition-colors ${
+                    focusMode
+                      ? "bg-amber-500/20 text-amber-600 dark:text-amber-400 font-medium"
+                      : "text-fg-muted hover:bg-bg-hover"
+                  }`}
+                  title="Re-layout only the highlighted subgraph"
+                >
+                  {focusMode ? "⊡ Focus" : "⊞ Focus"}
+                </button>
               </div>
             )}
             {nodes.length === 0 ? (
