@@ -206,6 +206,31 @@ export type SystemPromptRenderer = (input: {
 
 // ─── Capability registry ────────────────────────────────────────
 
+/** Result of a host.toolInvoke call. */
+export interface ToolInvokeResult {
+  ok: boolean;
+  /** The invoked tool's normal return value, when ok. */
+  result?: unknown;
+  /** Error description when !ok. */
+  error?: string;
+}
+
+/**
+ * Provided by the host (host.toolInvoke). Lets a plugin invoke any
+ * registered tool by name — host tools or other plugins' tools —
+ * without bespoke per-pair capability integration. Scoped to the
+ * calling plugin's tenant.
+ */
+export interface ToolInvokeCapability {
+  invoke(
+    pluginId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<ToolInvokeResult>;
+  /** Tools the caller may invoke (all registered tools by default). */
+  list(): Array<{ pluginId: string; name: string; description: string }>;
+}
+
 export interface CapabilityHandle {
   /** Get a registered capability's value, or undefined if no provider. */
   get<T = unknown>(name: CapabilityName): T | undefined;

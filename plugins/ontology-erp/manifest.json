@@ -1,0 +1,210 @@
+{
+  "id": "ontology-erp",
+  "version": "0.1.0",
+  "displayName": "Ontology ERP",
+  "description": "Tenant-level RDF graph store. Manage TTL sources, visualize ontology, query via SPARQL. Agents use this to understand entity relationships and capabilities.",
+  "decisionInstruction": "管理企业本体图谱，查询实体关系和能力定义",
+  "category": "knowledge",
+  "author": "tianshu-ai",
+  "license": "Apache-2.0",
+  "permissions": [
+    "tenant.db"
+  ],
+  "client": {
+    "entry": "@tianshu-builtin/plugin-ontology-erp/client"
+  },
+  "server": {
+    "entry": "@tianshu-builtin/plugin-ontology-erp/server"
+  },
+  "contributes": {
+    "topBarButtons": [
+      {
+        "id": "toggle",
+        "icon": "GitBranch",
+        "tooltip": "Ontology ERP",
+        "opensPanel": "ontology-erp.main",
+        "order": 400
+      }
+    ],
+    "rightPanels": [
+      {
+        "id": "main",
+        "displayName": "Ontology ERP",
+        "component": "OntologyGraphPanel"
+      }
+    ],
+    "apiRoutes": [
+      {
+        "method": "GET",
+        "path": "/status",
+        "handler": "getStatus"
+      },
+      {
+        "method": "GET",
+        "path": "/sources",
+        "handler": "listSources"
+      },
+      {
+        "method": "POST",
+        "path": "/sources/reload",
+        "handler": "reloadSource"
+      },
+      {
+        "method": "POST",
+        "path": "/query",
+        "handler": "sparqlQuery"
+      },
+      {
+        "method": "GET",
+        "path": "/schema",
+        "handler": "getSchema"
+      },
+      {
+        "method": "GET",
+        "path": "/entities",
+        "handler": "listEntities"
+      },
+      {
+        "method": "GET",
+        "path": "/entity",
+        "handler": "getEntity"
+      },
+      {
+        "method": "POST",
+        "path": "/publish",
+        "handler": "publishDrafts"
+      },
+      {
+        "method": "GET",
+        "path": "/drafts",
+        "handler": "listDrafts"
+      },
+      {
+        "method": "GET",
+        "path": "/version-pref",
+        "handler": "getVersionPref"
+      },
+      {
+        "method": "POST",
+        "path": "/version-pref",
+        "handler": "setVersionPref"
+      },
+      {
+        "method": "POST",
+        "path": "/pull",
+        "handler": "pullDrafts"
+      },
+      {
+        "method": "GET",
+        "path": "/bindings/check",
+        "handler": "checkBindings"
+      },
+      {
+        "method": "GET",
+        "path": "/instances",
+        "handler": "listInstances"
+      },
+      {
+        "method": "GET",
+        "path": "/action",
+        "handler": "getAction"
+      },
+      {
+        "method": "POST",
+        "path": "/action/execute",
+        "handler": "executeAction"
+      }
+    ],
+    "tools": [
+      {
+        "id": "ontology_query",
+        "module": "OntologyQueryTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "ontology"
+      },
+      {
+        "id": "ontology_update_from_workspace",
+        "module": "OntologyUpdateFromWorkspaceTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "ontology"
+      },
+      {
+        "id": "ontology_reset_workspace",
+        "module": "OntologyResetWorkspaceTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "ontology"
+      },
+      {
+        "id": "ontology_publish",
+        "module": "OntologyPublishTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "ontology"
+      },
+      {
+        "id": "ontology_check_bindings",
+        "module": "OntologyCheckBindingsTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "ontology"
+      },
+      {
+        "id": "ontology_fetch_instances",
+        "module": "OntologyFetchInstancesTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "ontology"
+      }
+    ],
+    "toolGroups": [
+      {
+        "id": "ontology",
+        "description": "Ontology graph queries — SPARQL search, schema inspection, entity lookup"
+      }
+    ],
+    "systemPromptFragments": [
+      {
+        "id": "ontology-erp-guide",
+        "text": "## Ontology ERP Graph\n\nYou maintain a tenant-level RDF ontology graph. The graph stores TBox knowledge (classes, relations, data-access methods, workflows). Instance data is NEVER stored in the graph — it is fetched live from business APIs on demand.\n\n### File layout (drafts you edit)\n\nAll files go in: `workspace/users/<your-user-id>/ontology-erp/`\n\n- `schema.ttl` — Classes, properties, `erp:hasMethod` links (**required**)\n- `capabilities.ttl` — `step:ApiStep` definitions with invokeTool/invokeArgs (**required if classes need data**)\n- `workflows.ttl` — `wf:Workflow` orchestration (optional)\n- `bindings.ttl` — `wf:` condition bindings (optional)\n\n**After editing, you MUST call `ontology_publish()`** to copy drafts to the published directory and reload the graph. Without publishing, the Panel and agent tools cannot see your changes.\n\n### schema.ttl template\n\n```ttl\n@prefix erp: <http://tianshu.local/erp#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n@prefix step: <http://tianshu.local/step#> .\n\n<http://tianshu.local/erp> a owl:Ontology ;\n    owl:versionInfo \"1.0.0\" ;\n    rdfs:comment \"Your ontology description\" .\n\n# Classes — each needs erp:hasMethod for live data access\nerp:ExampleClass a owl:Class ;\n    rdfs:label \"Example Class\" ;\n    rdfs:comment \"What this class represents\" ;\n    erp:hasMethod step:fetchExamples .\n\n# Object properties\nerp:relatesTo a owl:ObjectProperty ;\n    rdfs:domain erp:ExampleClass ;\n    rdfs:range erp:OtherClass ;\n    rdfs:label \"relates to\" .\n\n# Datatype properties\nerp:name a owl:DatatypeProperty ;\n    rdfs:domain erp:ExampleClass ;\n    rdfs:range xsd:string ;\n    rdfs:label \"name\" .\n```\n\n**Critical**: every class that needs live data MUST have `erp:hasMethod step:fetchX` linking to an ApiStep in capabilities.ttl.\n\n### capabilities.ttl template\n\n```ttl\n@prefix erp: <http://tianshu.local/erp#> .\n@prefix step: <http://tianshu.local/step#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\nstep:fetchExamples a step:ApiStep ;\n    rdfs:label \"Fetch examples\" ;\n    step:invokeTool \"datasource:ds_query\" ;\n    step:invokeArgs \"\"\"{\"source\":\"myDataSource\",\"query\":\"GET /api/examples\",\"raw\":true}\"\"\" ;\n    step:providesClass erp:ExampleClass ;\n    step:hasParamBinding [\n        a step:ParamBinding ;\n        step:paramName \"filter\" ;\n        step:paramDescription \"Optional filter\" ;\n        step:paramRequired false ;\n        step:paramSourceType \"workflow_context\"\n    ] .\n```\n\n**invokeTool format**: `\"pluginId:toolName\"` — e.g. `\"datasource:ds_query\"`. The runtime resolves via host.toolInvoke. Arguments are JSON in `step:invokeArgs`.\n\nFor REST APIs not behind a datasource, use legacy mode:\n```ttl\nstep:fetchLegacy a step:ApiStep ;\n    step:apiEndpoint \"https://api.example.com/items\" ;\n    step:httpMethod \"GET\" ;\n    step:providesClass erp:Item .\n```\n\n### Tools\n- `ontology_query(sparql)` — SPARQL against the live published graph (TBox only)\n- `ontology_fetch_instances(classIri)` — fetch live instances for a class\n- `ontology_check_bindings()` — evaluate condition bindings + data binding samples\n- `ontology_publish()` — promote drafts to published + reload graph (**always call after editing**)\n- `ontology_update_from_workspace()` — reload published files without editing\n- `ontology_reset_workspace(filename?)` — dump live graph back to workspace\n\n### Validation (runs on publish)\n- TTL syntax errors reject the entire publish (graph keeps previous state)\n- `erp:hasMethod` must point to a `step:ApiStep` that exists\n- Steps with `dsSource` but no `dsQuery`/`apiEndpoint` are errors\n- Classes without any binding produce info-level coverage warnings\n\n### Common mistakes\n1. **Forgetting to publish** — edits stay in drafts, Panel shows old data\n2. **Missing `erp:hasMethod`** — class exists but `ontology_fetch_instances` returns \"No bound method\"\n3. **Wrong invokeTool format** — must be `\"pluginId:toolName\"` with colon separator\n4. **Instance data in TTL** — never write instance rows to TTL files; they live behind APIs\n5. **Missing @prefix declarations** — Turtle requires all prefixes declared at top"
+      },
+      {
+        "id": "ontology-resolver-guide",
+        "text": "## Ontology Data Workflow\n\n### Getting business data\n\n1. **Read the schema**: `ontology_query` for classes/relations, or check the Panel's Entities tab.\n2. **Find the method**: each class has `erp:hasMethod step:fetchX`. Check capabilities.ttl for the ApiStep's invokeTool/invokeArgs or apiEndpoint.\n3. **Fetch live**: `ontology_fetch_instances(classIri)` returns real rows. Params come from ParamBinding declarations — fill from user context.\n4. **Never write instances to TTL**. Instance data lives behind APIs only.\n\n### Writing new ontology content\n\nWhen asked to add/modify the ontology:\n\n1. Read existing files first (`read_file` on schema.ttl, capabilities.ttl)\n2. Edit or create the appropriate TTL file(s) in `workspace/users/<you>/ontology-erp/`\n3. Ensure every class that needs data has:\n   - `erp:hasMethod step:fetchX` in schema.ttl\n   - A matching `step:fetchX a step:ApiStep` in capabilities.ttl with invokeTool or apiEndpoint\n4. Call `ontology_publish()` to make changes effective\n5. Verify with `ontology_query` or `ontology_fetch_instances`\n\n### Workflow orchestration\n\n`workflows.ttl` defines `wf:Workflow` = ordered steps. Each step binds params to an ApiStep/LlmStep. When a user asks for a process, read the workflow, resolve inputs, then either describe the steps or execute them step-by-step.\n\n### Key principles\n- **Schema is authoritative**: never modify schema.ttl based on API response data\n- **Instances are ephemeral**: fetched live, never persisted\n- **Methods are declarative**: erp:hasMethod is the single source of truth for data access\n- **Always publish**: unpublished drafts are invisible to the Panel and agent tools\n- **Validate after publish**: run a quick ontology_query to confirm the graph loaded"
+      }
+    ]
+  },
+  "configSchema": {
+    "fields": [
+      {
+        "key": "managedInstanceDirs",
+        "label": "Managed Instance Directories",
+        "description": "Comma-separated subdirectories under ontology-erp/ that are read-only (API-synced). Agent should not edit these; use SPARQL queries or external sync instead.",
+        "kind": "string",
+        "default": "instances",
+        "group": {
+          "id": "management",
+          "label": "Data Management",
+          "badge": "runtime"
+        }
+      },
+      {
+        "key": "editableFiles",
+        "label": "Editable Files Pattern",
+        "description": "Glob pattern for files agent CAN edit (TBox + capabilities). Default: *.ttl excluding managed dirs.",
+        "kind": "string",
+        "default": "schema.ttl,capabilities.ttl",
+        "group": {
+          "id": "management",
+          "label": "Data Management",
+          "badge": "runtime"
+        }
+      }
+    ]
+  },
+  "requires": [
+    "host.toolInvoke"
+  ]
+}

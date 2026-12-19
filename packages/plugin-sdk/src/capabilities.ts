@@ -109,6 +109,11 @@ export const KNOWN_CAPABILITIES = {
     description:
       "Push a message into a user's pending webchat message queue. The message appears in the queue UI and is drained to the agent in FIFO order when the current turn finishes (or immediately if idle). Used by messenger to route inbound wechat messages through the visible queue instead of invisible system_notes.",
   },
+  "host.toolInvoke": {
+    exclusive: false,
+    description:
+      "Invoke a registered tool by name on behalf of a plugin. Lets plugins call host tools or other plugins' tools without bespoke per-pair integration. All tools are invokable by default; a tool can opt out via schema.pluginInvokable=false. Scoped to the calling tenant.",
+  },
 } as const satisfies Record<string, CapabilitySpec>;
 
 export type CapabilityName = keyof typeof KNOWN_CAPABILITIES;
