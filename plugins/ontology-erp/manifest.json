@@ -103,6 +103,16 @@
         "method": "GET",
         "path": "/instances",
         "handler": "listInstances"
+      },
+      {
+        "method": "GET",
+        "path": "/action",
+        "handler": "getAction"
+      },
+      {
+        "method": "POST",
+        "path": "/action/execute",
+        "handler": "executeAction"
       }
     ],
     "tools": [

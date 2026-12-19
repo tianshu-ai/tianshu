@@ -156,6 +156,29 @@ export function validate(store: Store): ValidationResult {
     }
   }
 
+  // ── Pass 3b: Operation binding integrity ──
+  // erp:bindsOperation must target an instance of erp:Operation
+  const opBindings = collectOperationBindings(store);
+  const operationInstances = collectOperationInstances(store);
+  for (const ob of opBindings) {
+    if (ob.targetOp && !operationInstances.has(ob.targetOp)) {
+      errors.push({
+        severity: "error",
+        code: "BIND_non_OPERATION",
+        message: `Binding ${shortIri(ob.iri)} binds to ${shortIri(ob.targetOp)} which is not an erp:Operation`,
+        iri: ob.iri,
+      });
+    }
+    if (!ob.targetOp) {
+      errors.push({
+        severity: "error",
+        code: "BIND_missing_operation",
+        message: `Binding ${shortIri(ob.iri)} has no erp:bindsOperation target`,
+        iri: ob.iri,
+      });
+    }
+  }
+
   // ── Pass 4: Coverage report (info only) ──
   const boundClasses = new Set(bindings.map((b) => b.conditionClass).filter(Boolean));
   const boundPredicates = new Set(bindings.map((b) => b.conditionPredicate).filter(Boolean));
@@ -315,4 +338,50 @@ function checkTypeMatch(range: string | undefined, thresholdVal: string): boolea
 
 function shortIri(iri: string): string {
   return iri.split("#").pop() || iri.split("/").pop() || iri;
+}
+
+interface OperationBindingData {
+  iri: string;
+  targetOp?: string;
+}
+
+function collectOperationBindings(store: Store): OperationBindingData[] {
+  const results: OperationBindingData[] = [];
+  const query = `
+    PREFIX erp: <http://tianshu.local/erp#>
+    SELECT ?binding ?targetOp WHERE {
+      ?binding a erp:OperationBinding .
+      OPTIONAL { ?binding erp:bindsOperation ?targetOp }
+    }
+  `;
+  for (const row of store.query(query) as Iterable<unknown>) {
+    if (!row || typeof row !== "object" || Symbol.iterator in row === false) continue;
+    const rowObj: Record<string, { value: string }> = {};
+    for (const [k, v] of row as Iterable<[unknown, { value: string }]>) {
+      const name = typeof k === "string"
+        ? k
+        : (k && typeof k === "object" && "value" in k ? (k as { value?: string }).value : null);
+      if (name) rowObj[name] = v;
+    }
+    results.push({
+      iri: rowObj.binding?.value || "",
+      targetOp: rowObj.targetOp?.value,
+    });
+  }
+  return results;
+}
+
+function collectOperationInstances(store: Store): Set<string> {
+  const ops = new Set<string>();
+  const query = `
+    PREFIX erp: <http://tianshu.local/erp#>
+    SELECT ?s WHERE { ?s a erp:Operation }
+  `;
+  for (const row of store.query(query) as Iterable<unknown>) {
+    if (!row || typeof row !== "object" || Symbol.iterator in row === false) continue;
+    for (const [, v] of row as Iterable<[unknown, { value: string }]>) {
+      ops.add(v.value);
+    }
+  }
+  return ops;
 }

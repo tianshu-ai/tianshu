@@ -5,7 +5,7 @@ import type { AgentTool, AgentToolContext } from "@tianshu-ai/plugin-sdk";
 
 export interface FetchInstancesDeps {
   /** Look up DataBinding for a class, call the API, return instances */
-  fetch(classIri: string): Promise<{
+  fetch(classIri: string, params?: Record<string, unknown>): Promise<{
     instances: unknown[];
     endpoint?: string;
     message?: string;
@@ -27,6 +27,12 @@ export function createOntologyFetchInstancesTool(deps: FetchInstancesDeps): Agen
             type: "string",
             description:
               "Full IRI of the class, e.g. 'http://tianshu.local/erp#SalesOrder' or shorthand like 'erp:SalesOrder'.",
+          },
+          params: {
+            type: "object",
+            description:
+              "Optional filter parameters for the query. Keys match ParamBinding names declared on the ApiStep (e.g. {customer: '鼎宁', status: '已发货'}).",
+            additionalProperties: true,
           },
         },
         required: ["classIri"],
@@ -53,7 +59,8 @@ export function createOntologyFetchInstancesTool(deps: FetchInstancesDeps): Agen
       }
 
       try {
-        const result = await deps.fetch(fullIri);
+        const params = args.params as Record<string, unknown> | undefined;
+        const result = await deps.fetch(fullIri, params);
         return {
           ok: true,
           classIri: fullIri,

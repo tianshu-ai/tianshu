@@ -48,6 +48,14 @@ interface SchemaProperty {
   range?: string;
 }
 
+interface SchemaOperation {
+  op: string;
+  label?: string;
+  comment?: string;
+  input?: string;
+  output?: string;
+}
+
 interface SourceEntry {
   id: string;
   filePath: string;
@@ -61,6 +69,7 @@ interface Entity {
   label?: string;
   comment?: string;
   subClassOf?: string;
+  entityType?: string;  // "object" or "action"
 }
 
 function entityIri(e: Entity): string {
@@ -72,12 +81,9 @@ function entityIri(e: Entity): string {
 const CARD_W = 160;
 const CARD_H = 56;
 
-function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
+function layoutGraph(classes: SchemaClass[], props: SchemaProperty[], operations: SchemaOperation[]) {
   const known = new Set(classes.map((c) => c.class));
 
-  // Separate inheritance edges from property edges.
-  // Inheritance defines the hierarchy; properties define relationships.
-  // LR direction with generous spacing to avoid edge overlap.
   const g = new dagre.graphlib.Graph({ multigraph: true, compound: false });
   g.setGraph({
     rankdir: "LR",
@@ -89,23 +95,26 @@ function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
   });
   g.setDefaultEdgeLabel(() => ({}));
 
+  // Class nodes
   for (const c of classes) {
     g.setNode(c.class, { width: CARD_W, height: CARD_H });
   }
 
-  // Inheritance: strong weight, minimum length 1
+  // Operation nodes (smaller, diamond-like)
+  const OP_W = 140;
+  const OP_H = 40;
+  for (const op of operations) {
+    g.setNode(op.op, { width: OP_W, height: OP_H });
+  }
+
+  // Inheritance edges
   for (const c of classes) {
     if (c.subClassOf && known.has(c.subClassOf)) {
-      g.setEdge(
-        c.subClassOf,
-        c.class,
-        { weight: 4, minlen: 1 },
-        `sub:${c.subClassOf}->${c.class}`,
-      );
+      g.setEdge(c.subClassOf, c.class, { weight: 4, minlen: 1 }, `sub:${c.subClassOf}->${c.class}`);
     }
   }
 
-  // Properties: lower weight, skip self-loops
+  // Property edges
   const selfLoops = new Map<string, string[]>();
   for (const p of props) {
     if (!p.domain || !p.range) continue;
@@ -116,46 +125,74 @@ function layoutGraph(classes: SchemaClass[], props: SchemaProperty[]) {
       selfLoops.set(p.domain, loops);
       continue;
     }
-    g.setEdge(
-      p.domain,
-      p.range,
-      { weight: 1, minlen: 2, label: p.label || "" },
-      `prop:${p.domain}->${p.range}`,
-    );
+    g.setEdge(p.domain, p.range, { weight: 1, minlen: 2, label: p.label || "" }, `prop:${p.domain}->${p.range}`);
+  }
+
+  // Operation edges: inputClass → operation → outputClass
+  for (const op of operations) {
+    if (op.input && known.has(op.input)) {
+      g.setEdge(op.input, op.op, { weight: 3, minlen: 1 }, `opIn:${op.input}->${op.op}`);
+    }
+    if (op.output && known.has(op.output)) {
+      g.setEdge(op.op, op.output, { weight: 3, minlen: 1 }, `opOut:${op.op}->${op.output}`);
+    }
   }
 
   dagre.layout(g);
 
-  const nodes: Node[] = classes.map((c) => {
-    const pos = g.node(c.class);
-    return {
-      id: c.class,
-      position: { x: (pos?.x ?? 0) - CARD_W / 2, y: (pos?.y ?? 0) - CARD_H / 2 },
-      data: {
-        label: c.label || c.class.split("#").pop() || c.class,
-        comment: c.comment,
-        selfLoops: selfLoops.get(c.class) ?? [],
-      },
-      type: "ontologyClass",
-    };
-  });
+  const nodes: Node[] = [
+    ...classes.map((c) => {
+      const pos = g.node(c.class);
+      return {
+        id: c.class,
+        position: { x: (pos?.x ?? 0) - CARD_W / 2, y: (pos?.y ?? 0) - CARD_H / 2 },
+        data: {
+          label: c.label || c.class.split("#").pop() || c.class,
+          comment: c.comment,
+          selfLoops: selfLoops.get(c.class) ?? [],
+          nodeType: "class" as const,
+        },
+        type: "ontologyClass",
+      };
+    }),
+    ...operations.map((op) => {
+      const pos = g.node(op.op);
+      return {
+        id: op.op,
+        position: { x: (pos?.x ?? 0) - OP_W / 2, y: (pos?.y ?? 0) - OP_H / 2 },
+        data: {
+          label: op.label || op.op.split("#").pop() || op.op,
+          comment: op.comment,
+          nodeType: "operation" as const,
+          input: op.input,
+          output: op.output,
+        },
+        type: "ontologyOperation",
+        style: { width: OP_W, height: OP_H },
+      };
+    }),
+  ];
 
   const edges: Edge[] = [];
   g.edges().forEach((e) => {
     const edgeData = g.edge(e);
-    const isSubClass = e.name?.startsWith("sub:");
+    const name = e.name ?? "";
+    const isSubClass = name.startsWith("sub:");
+    const isOpEdge = name.startsWith("opIn:") || name.startsWith("opOut:");
     edges.push({
-      id: e.name ?? `${e.v}->${e.w}`,
+      id: name || `${e.v}->${e.w}`,
       source: e.v,
       target: e.w,
-      label: isSubClass ? undefined : (edgeData as { label?: string }).label || undefined,
-      type: isSubClass ? "default" : "smoothstep",
+      label: isSubClass || isOpEdge ? undefined : (edgeData as { label?: string }).label || undefined,
+      type: isSubClass || isOpEdge ? "default" : "smoothstep",
       style: isSubClass
         ? { stroke: "var(--color-accent, #6366f1)", strokeWidth: 2 }
-        : { strokeDasharray: "6 3", stroke: "var(--color-fg-muted, #888)", strokeWidth: 1.5 },
-      labelStyle: isSubClass ? undefined : { fontSize: 10, fill: "var(--color-fg-default, #333)", fontWeight: 500 },
-      labelBgStyle: isSubClass ? undefined : { fill: "var(--color-bg-surface, #fff)", fillOpacity: 0.85, rx: 3, ry: 3 },
-      labelBgPadding: isSubClass ? undefined : [4, 6],
+        : isOpEdge
+          ? { stroke: "#f59e0b", strokeWidth: 2 }
+          : { strokeDasharray: "6 3", stroke: "var(--color-fg-muted, #888)", strokeWidth: 1.5 },
+      labelStyle: isSubClass || isOpEdge ? undefined : { fontSize: 10, fill: "var(--color-fg-default, #333)", fontWeight: 500 },
+      labelBgStyle: isSubClass || isOpEdge ? undefined : { fill: "var(--color-bg-surface, #fff)", fillOpacity: 0.85, rx: 3, ry: 3 },
+      labelBgPadding: isSubClass || isOpEdge ? undefined : [4, 6],
     });
   });
 
@@ -244,7 +281,36 @@ function OntologyClassNode({ data, selected }: NodeProps) {
   );
 }
 
-const nodeTypes = { ontologyClass: OntologyClassNode };
+function OntologyOperationNode({ data, selected }: NodeProps) {
+  const d = data as { label: string; comment?: string; nodeType?: string; input?: string; output?: string; highlighted?: boolean; dimmed?: boolean; depth?: number };
+  const isSelected = selected || d.highlighted;
+  const isDimmed = d.dimmed && !isSelected;
+  const showDepth = typeof d.depth === "number";
+  return (
+    <div
+      className={`relative px-3 py-1.5 rounded-full border-2 shadow-sm min-w-[100px] max-w-[160px] text-center transition-all duration-200 ${
+        isSelected
+          ? "border-amber-400 bg-amber-50/10 dark:bg-amber-900/20 ring-2 ring-amber-400/30"
+          : isDimmed
+            ? "border-border-default/30 bg-bg-surface/40 opacity-40"
+            : "border-emerald-500/60 bg-emerald-50/5 dark:bg-emerald-900/10"
+      }`}
+    >
+      {showDepth && (
+        <div className="absolute -top-2 -left-2 flex items-center justify-center w-5 h-5 rounded-full bg-amber-500 text-white text-[10px] font-bold shadow-sm">
+          {d.depth}
+        </div>
+      )}
+      <Handle type="target" position={Position.Left} className={isSelected ? "!bg-amber-400" : "!bg-emerald-500"} />
+      <div className={`text-[11px] font-semibold truncate ${isSelected ? "text-amber-600 dark:text-amber-400" : isDimmed ? "text-fg-muted/50" : "text-emerald-700 dark:text-emerald-400"}`}>
+        ⚙ {d.label}
+      </div>
+      <Handle type="source" position={Position.Right} className={isSelected ? "!bg-amber-400" : "!bg-emerald-500"} />
+    </div>
+  );
+}
+
+const nodeTypes = { ontologyClass: OntologyClassNode, ontologyOperation: OntologyOperationNode };
 
 // ── Panel Component ──────────────────────────────────────────────
 
@@ -270,8 +336,30 @@ interface DraftFileInfo {
 }
 
 
-function MethodsSection({ methods }: { methods?: Array<{ method: string; label?: string; endpoint?: string }> }) {
+interface ParamInfo {
+  paramName?: string;
+  paramDesc?: string;
+  paramRequired?: string;
+}
+
+function MethodsSection({ methods, entityParams, onParamChange, onFetch }: {
+  methods?: Array<{ method: string; label?: string; endpoint?: string; paramName?: string; paramDesc?: string; paramRequired?: string }>;
+  entityParams: Record<string, string>;
+  onParamChange: (name: string, value: string) => void;
+  onFetch: () => void;
+}) {
   if (!methods || methods.length === 0) return null;
+
+  // Collect unique params across all methods
+  const paramMap = new Map<string, { desc?: string; required?: boolean }>();
+  for (const m of methods) {
+    if (m.paramName && !paramMap.has(m.paramName)) {
+      paramMap.set(m.paramName, { desc: m.paramDesc, required: m.paramRequired === "true" });
+    }
+  }
+
+  const hasParams = paramMap.size > 0;
+
   return (
     <div className="mt-3">
       <div className="text-xs font-medium text-fg-default mb-1">Methods</div>
@@ -283,6 +371,32 @@ function MethodsSection({ methods }: { methods?: Array<{ method: string; label?:
           </div>
         ))}
       </div>
+
+      {hasParams && (
+        <div className="mt-2 space-y-1.5">
+          <div className="text-[10px] text-fg-muted font-medium">Query Parameters</div>
+          {Array.from(paramMap.entries()).map(([name, info]) => (
+            <div key={name} className="flex items-center gap-2">
+              <label className="text-[10px] text-fg-muted w-20 truncate" title={info.desc || name}>
+                {name}{info.required ? " *" : ""}
+              </label>
+              <input
+                type="text"
+                value={entityParams[name] || ""}
+                onChange={(e) => onParamChange(name, e.target.value)}
+                placeholder={info.desc || name}
+                className="flex-1 text-[10px] px-2 py-1 rounded border border-border-default bg-bg-surface text-fg-default placeholder:text-fg-muted/50"
+              />
+            </div>
+          ))}
+          <button
+            onClick={onFetch}
+            className="text-[10px] px-3 py-1 rounded bg-accent/10 text-accent hover:bg-accent/20 transition-colors mt-1"
+          >
+            Apply Filters
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -302,6 +416,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   };
   const [classes, setClasses] = useState<SchemaClass[]>([]);
   const [properties, setProperties] = useState<SchemaProperty[]>([]);
+  const [operations, setOperations] = useState<SchemaOperation[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set());
   const [highlightDepth, setHighlightDepth] = useState<1 | 2 | 3>(1);
@@ -311,6 +426,12 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   const [instances, setInstances] = useState<unknown[]>([]);
   const [instanceMessage, setInstanceMessage] = useState<string | null>(null);
   const [selectedInstance, setSelectedInstance] = useState<unknown>(null);
+  const [entityParams, setEntityParams] = useState<Record<string, string>>({});
+  const [actionDetail, setActionDetail] = useState<{ iri: string; label?: string; comment?: string; inputClass?: string; outputClass?: string; workflow?: string } | null>(null);
+  const [selectedInputInstance, setSelectedInputInstance] = useState<unknown>(null);
+  const [inputInstances, setInputInstances] = useState<unknown[]>([]);
+  const [executionResult, setExecutionResult] = useState<{ ok: boolean; message?: string; error?: string } | null>(null);
+  const [executing, setExecuting] = useState(false);
   const [sources, setSources] = useState<SourceEntry[]>([]);
   const [triples, setTriples] = useState(0);
   const [searchType, setSearchType] = useState("");
@@ -327,6 +448,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       const data = await res.json();
       setClasses(data.classes ?? []);
       setProperties(data.properties ?? []);
+      setOperations(data.operations ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -362,12 +484,35 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
     } catch { setEntities([]); }
   }, [version]);
 
-  const fetchEntityDetail = useCallback(async (iri: string) => {
+  const fetchEntityDetail = useCallback(async (iri: string, params?: Record<string, string>) => {
     setSelectedEntity(iri);
     setEntityDetail(null);
     setInstances([]);
     setInstanceMessage(null);
     setSelectedInstance(null);
+    setEntityParams(params || {});
+    setActionDetail(null);
+
+    // Check if this is an action (Operation instance)
+    try {
+      const actionRes = await fetch(`${API}/action?iri=${encodeURIComponent(iri)}`);
+      if (actionRes.ok) {
+        const actionData = await actionRes.json();
+        if (actionData.label) {
+          setActionDetail(actionData);
+          // Load input instances for selection
+          if (actionData.inputClass) {
+            try {
+              const instRes = await fetch(`${API}/instances?class=${encodeURIComponent(actionData.inputClass)}`);
+              const instData = await instRes.json();
+              setInputInstances(instData.instances ?? []);
+            } catch { setInputInstances([]); }
+          }
+          return; // Actions don't have instances/triples in the same way
+        }
+      }
+    } catch { /* not an action, continue */ }
+
     try {
       const res = await fetch(`${API}/entity?iri=${encodeURIComponent(iri)}`);
       const data = await res.json();
@@ -381,9 +526,15 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       });
     } catch { setEntityDetail(null); }
 
-    // Also fetch instances via DataBinding
+    // Also fetch instances via DataBinding, with params
     try {
-      const res = await fetch(`${API}/instances?class=${encodeURIComponent(iri)}`);
+      const queryParts = [`class=${encodeURIComponent(iri)}`];
+      if (params) {
+        for (const [k, v] of Object.entries(params)) {
+          if (v) queryParts.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+        }
+      }
+      const res = await fetch(`${API}/instances?${queryParts.join("&")}`);
       const data = await res.json();
       if (data.instances && data.instances.length > 0) {
         setInstances(data.instances);
@@ -404,7 +555,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   useEffect(() => { fetchSchema(); fetchStatus(); fetchDrafts(); }, [fetchSchema, fetchStatus, fetchDrafts, version]);
   useEffect(() => { if (tab === "entities") fetchEntities(searchType || undefined); }, [tab, searchType, fetchEntities]);
 
-  const { nodes: baseNodes, edges: baseEdges } = useMemo(() => layoutGraph(classes, properties), [classes, properties]);
+  const { nodes: baseNodes, edges: baseEdges } = useMemo(() => layoutGraph(classes, properties, operations), [classes, properties, operations]);
 
   // Compute the highlighted subgraph (BFS from selection up to depth) and
   // optionally re-layout just that subgraph when focus mode is on.
@@ -599,13 +750,13 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`px-4 py-1.5 text-xs font-medium capitalize ${
+            className={`px-4 py-1.5 text-xs font-medium ${
               tab === t
                 ? "border-b-2 border-accent text-accent"
                 : "text-fg-muted hover:text-fg-default"
             }`}
           >
-            {t}
+            {t === "entities" ? "Explorer" : t}
           </button>
         ))}
       </div>
@@ -670,6 +821,29 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                 <Controls />
               </ReactFlow>
             )}
+            {/* Operations panel */}
+            {operations.length > 0 && (
+              <div className="border-t border-border-default p-3 space-y-2 max-h-48 overflow-auto">
+                <div className="text-xs font-semibold text-fg-default">Operations</div>
+                <div className="space-y-1">
+                  {operations.map((op, i) => (
+                    <div key={i} className="text-xs px-2 py-1.5 rounded bg-bg-surface flex items-center gap-2">
+                      <span className="font-medium text-fg-default">{op.label || op.op.split("#").pop()}</span>
+                      {op.input && op.output && (
+                        <span className="text-fg-muted">
+                          {op.input.split("#").pop()} → {op.output.split("#").pop()}
+                        </span>
+                      )}
+                      {op.comment && (
+                        <span className="text-fg-muted/60 truncate ml-auto max-w-[200px]" title={op.comment}>
+                          {op.comment}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -688,20 +862,35 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                 />
               </div>
               <div className="space-y-1">
-                {entities.map((e, i) => (
-                  <button
-                    key={i}
-                    onClick={() => fetchEntityDetail(entityIri(e))}
-                    className={`w-full text-left text-xs px-2 py-1.5 rounded transition-colors ${
-                      selectedEntity === entityIri(e)
-                        ? "bg-accent/10 border border-accent/30"
-                        : "hover:bg-bg-hover"
-                    }`}
-                  >
-                    <div className="font-medium text-fg-default truncate">{e.label || entityIri(e).split("#").pop() || "Unknown"}</div>
-                    {e.comment && <div className="text-fg-muted truncate mt-0.5">{e.comment}</div>}
-                  </button>
-                ))}
+                {entities.map((e, i) => {
+                  const iri = entityIri(e);
+                  const isAction = e.entityType === "action";
+                  return (
+                    <button
+                      key={i}
+                      onClick={() => fetchEntityDetail(iri)}
+                      className={`w-full text-left text-xs px-2 py-1.5 rounded transition-colors ${
+                        selectedEntity === iri
+                          ? isAction
+                            ? "bg-emerald-500/10 border border-emerald-500/30"
+                            : "bg-accent/10 border border-accent/30"
+                          : "hover:bg-bg-hover"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {isAction ? (
+                          <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-medium">ACTION</span>
+                        ) : (
+                          <span className="text-[9px] px-1 py-0.5 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400 font-medium">OBJECT</span>
+                        )}
+                        <span className={`font-medium truncate ${isAction ? "text-emerald-700 dark:text-emerald-400" : "text-fg-default"}`}>
+                          {e.label || iri.split("#").pop() || "Unknown"}
+                        </span>
+                      </div>
+                      {e.comment && <div className="text-fg-muted truncate mt-0.5">{e.comment}</div>}
+                    </button>
+                  );
+                })}
                 {entities.length === 0 && (
                   <div className="text-xs text-fg-muted p-2">No domain classes defined.<br/><span className="text-[10px]">Add owl:Class definitions to schema.ttl</span></div>
                 )}
@@ -713,7 +902,112 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
               {!selectedEntity && (
                 <div className="text-xs text-fg-muted">Select an entity to view its properties and relationships.</div>
               )}
-              {selectedEntity && !entityDetail && (
+              {selectedEntity && actionDetail && (
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-medium">ACTION</span>
+                      <span className="text-xs font-semibold text-fg-default">{actionDetail.label || actionDetail.iri.split("#").pop()}</span>
+                    </div>
+                    {actionDetail.comment && <div className="text-[10px] text-fg-muted mt-1">{actionDetail.comment}</div>}
+                  </div>
+
+                  {/* Input → Output flow */}
+                  <div className="p-3 rounded bg-bg-surface space-y-2">
+                    <div className="text-[10px] text-fg-muted font-medium">Execution Flow</div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <div className="px-2 py-1 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30">
+                        {actionDetail.inputClass ? actionDetail.inputClass.split("#").pop() : "?"}
+                      </div>
+                      <span className="text-fg-muted">→</span>
+                      <div className="px-2 py-1 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                        ⚙ {actionDetail.label?.split("#").pop() || "Action"}
+                      </div>
+                      <span className="text-fg-muted">→</span>
+                      <div className="px-2 py-1 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/30">
+                        {actionDetail.outputClass ? actionDetail.outputClass.split("#").pop() : "?"}
+                      </div>
+                    </div>
+                    {actionDetail.workflow && (
+                      <div className="text-[10px] text-fg-muted">
+                        Workflow: <span className="font-mono">{actionDetail.workflow}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Input object selector + Execute */}
+                  <div className="space-y-2">
+                    <div className="text-[10px] text-fg-muted font-medium">Select Input Object</div>
+                    {inputInstances.length === 0 ? (
+                      <div className="text-[10px] text-fg-muted italic">No instances available for {actionDetail.inputClass?.split("#").pop()}</div>
+                    ) : (
+                      <select
+                        value={selectedInputInstance ? JSON.stringify(selectedInputInstance) : ""}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelectedInputInstance(val ? JSON.parse(val) : null);
+                          setExecutionResult(null);
+                        }}
+                        className="w-full text-[10px] px-2 py-1.5 rounded border border-border-default bg-bg-surface text-fg-default"
+                      >
+                        <option value="">— Select an instance —</option>
+                        {inputInstances.map((inst: unknown, i: number) => {
+                          const obj = inst as Record<string, unknown>;
+                          const label = obj.orderNo || obj.name || obj.label || obj.sku || obj.id || JSON.stringify(obj).slice(0, 40);
+                          return (
+                            <option key={i} value={JSON.stringify(inst)}>
+                              {String(label)}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    )}
+
+                    <button
+                      disabled={!selectedInputInstance || executing}
+                      onClick={async () => {
+                        if (!selectedInputInstance || !actionDetail) return;
+                        setExecuting(true);
+                        setExecutionResult(null);
+                        try {
+                          const res = await fetch(`${API}/action/execute`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              actionIri: actionDetail.iri,
+                              inputIri: typeof selectedInputInstance === "string" ? selectedInputInstance : JSON.stringify(selectedInputInstance),
+                            }),
+                          });
+                          const data = await res.json();
+                          setExecutionResult(data);
+                        } catch (err) {
+                          setExecutionResult({ ok: false, error: err instanceof Error ? err.message : String(err) });
+                        } finally {
+                          setExecuting(false);
+                        }
+                      }}
+                      className={`w-full text-[10px] px-3 py-1.5 rounded transition-colors ${
+                        !selectedInputInstance || executing
+                          ? "bg-bg-surface text-fg-muted cursor-not-allowed"
+                          : "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 font-medium"
+                      }`}
+                    >
+                      {executing ? "Executing…" : "▶ Execute Action"}
+                    </button>
+
+                    {executionResult && (
+                      <div className={`text-[10px] px-2 py-1.5 rounded ${
+                        executionResult.ok
+                          ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30"
+                          : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30"
+                      }`}>
+                        {executionResult.ok ? "✅ " : "❌ "}{executionResult.message || executionResult.error}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              {selectedEntity && !entityDetail && !actionDetail && (
                 <div className="text-xs text-fg-muted">Loading…</div>
               )}
               {entityDetail && (
@@ -795,7 +1089,12 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                     </div>
                   )}
 
-                  <MethodsSection methods={entityDetail.methods} />
+                  <MethodsSection
+                    methods={entityDetail.methods}
+                    entityParams={entityParams}
+                    onParamChange={(name, value) => setEntityParams((prev) => ({ ...prev, [name]: value }))}
+                    onFetch={() => selectedEntity && fetchEntityDetail(selectedEntity, entityParams)}
+                  />
 
                   {/* Instances from API */}
                   {instanceMessage && (

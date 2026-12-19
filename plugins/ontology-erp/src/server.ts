@@ -26,6 +26,70 @@ import { createOntologyFetchInstancesTool } from "./tools/fetch-instances.js";
 import { checkLiveBindings, matchReported } from "./live.js";
 import { validate, type ValidationResult } from "./validators.js";
 
+// ── Upper Ontology (shared meta-model, auto-injected into every graph) ──
+
+const UPPER_TTL = `
+@prefix upper: <http://tianshu.local/upper#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://tianshu.local/upper> a owl:Ontology ;
+    rdfs:comment "Tianshu upper ontology — shared meta-model for all domain plugins." .
+
+# Base classes
+upper:Entity     a owl:Class ; rdfs:label "Entity" ;
+    rdfs:comment "Anything that exists in the knowledge graph." .
+upper:BusinessAction    a owl:Class ; rdfs:subClassOf upper:Entity ;
+    rdfs:label "Business Action" ;
+    rdfs:comment "A business-domain action: state transformation consuming inputs, producing outputs." .
+upper:BusinessObject   a owl:Class ; rdfs:subClassOf upper:Entity ;
+    rdfs:label "Business Object" ;
+    rdfs:comment "A business-domain object: noun that participates in actions." .
+upper:Capability a owl:Class ;
+    rdfs:label "Capability" ;
+    rdfs:comment "A system ability to fetch or transform data." .
+
+# Process model properties
+upper:hasInput      a owl:ObjectProperty ;
+    rdfs:domain upper:BusinessAction ; rdfs:range upper:BusinessObject ;
+    rdfs:label "has input" ;
+    rdfs:comment "The artifact class this process consumes." .
+upper:hasOutput     a owl:ObjectProperty ;
+    rdfs:domain upper:BusinessAction ; rdfs:range upper:BusinessObject ;
+    rdfs:label "has output" ;
+    rdfs:comment "The artifact class this process produces." .
+upper:preCondition  a owl:DatatypeProperty ;
+    rdfs:domain upper:BusinessAction ; rdfs:range xsd:string ;
+    rdfs:label "pre-condition" ;
+    rdfs:comment "Conditions that must hold before the process runs." .
+upper:postCondition a owl:DatatypeProperty ;
+    rdfs:domain upper:BusinessAction ; rdfs:range xsd:string ;
+    rdfs:label "post-condition" ;
+    rdfs:comment "Conditions that hold after the process completes." .
+
+# Binding / execution
+upper:Binding       a owl:Class ;
+    rdfs:label "Binding" ;
+    rdfs:comment "Connects a Process to its execution mechanism." .
+upper:executesVia   a owl:ObjectProperty ;
+    rdfs:domain upper:Binding ; rdfs:range upper:Capability ;
+    rdfs:label "executes via" ;
+    rdfs:comment "The capability/mechanism that implements this binding." .
+upper:triggerCondition a owl:DatatypeProperty ;
+    rdfs:domain upper:Binding ; rdfs:range xsd:string ;
+    rdfs:label "trigger condition" ;
+    rdfs:comment "When this binding should fire (data condition, event, etc.)." .
+
+# Data access
+upper:DataAccess    a owl:Class ;
+    rdfs:label "Data Access" ;
+    rdfs:comment "How to fetch live data for an entity type." .
+upper:providesData  a owl:ObjectProperty ;
+    rdfs:domain upper:DataAccess ; rdfs:range upper:Entity ;
+    rdfs:label "provides data for" .
+`;
+
 // ── Types ────────────────────────────────────────────────────────
 
 interface SourceEntry {
@@ -57,6 +121,7 @@ async function fetchInstancesForClass(
   selectAll: (sparql: string) => Array<Record<string, string>>,
   classIri: string,
   toolInvokeFn?: ToolInvokeFn,
+  params?: Record<string, unknown>,
 ): Promise<{
   class?: string;
   apiStep?: string;
@@ -141,6 +206,34 @@ async function fetchInstancesForClass(
     if (invokeArgs) {
       try { args = JSON.parse(invokeArgs); } catch { /* ignore bad JSON */ }
     }
+
+    // Resolve {{paramName}} templates in args using provided params + paramBindings
+    const paramBindings = selectAll(`
+      PREFIX step: <http://tianshu.local/step#>
+      SELECT ?pbName ?pbRequired WHERE {
+        <${apiStepIri}> step:hasParamBinding ?pb .
+        ?pb step:paramName ?pbName .
+        OPTIONAL { ?pb step:paramRequired ?pbRequired }
+      }
+    `);
+
+    // Check required params are provided
+    for (const pb of paramBindings) {
+      const isRequired = pb.pbRequired === "true";
+      if (isRequired && !(pb.pbName in (params || {}))) {
+        return { instances: [], message: `Missing required parameter '${pb.pbName}' for ${apiStepIri.split("#").pop()}` };
+      }
+    }
+
+    // Template substitution: replace {{name}} with actual values
+    const templateStr = JSON.stringify(args);
+    let resolvedStr = templateStr;
+    for (const [key, value] of Object.entries(params || {})) {
+      resolvedStr = resolvedStr.replaceAll(`{{${key}}}`, String(value));
+    }
+    // Remove unresolved templates (replace with empty string)
+    resolvedStr = resolvedStr.replace(/\{\{\w+\}\}/g, "");
+    try { args = JSON.parse(resolvedStr); } catch { /* keep original args */ }
     try {
       const inv = await toolInvokeFn(plugId, toolName, args);
       if (!inv.ok) {
@@ -324,6 +417,7 @@ const plugin: PluginServerModule = {
           // Load draft from user's ontology-erp dir
           ctx.log.info(`resolveGraph: loading draft from ${draftDir}`);
           const store = new Store();
+          store.load(UPPER_TTL, { format: "text/turtle" }); // inject upper ontology
           const sources = new Map<string, SourceEntry>();
           const mtimes = new Map<string, number>();
           if (fs.existsSync(draftDir)) {
@@ -439,6 +533,9 @@ const plugin: PluginServerModule = {
       // ── Phase 2: all valid — build the real store ──
       const store = new Store();
       const sources = new Map<string, SourceEntry>();
+
+      // Inject upper ontology first
+      store.load(UPPER_TTL, { format: "text/turtle" });
 
       for (const { filePath, content, mtimeMs } of entries) {
         const before = store.size;
@@ -839,12 +936,16 @@ const plugin: PluginServerModule = {
         const url = new URL(req.url, `http://${req.headers.host}`);
         const version = url.searchParams.get("version") || undefined;
         const userId = (req as any).ctx?.userId;
-        // Extract classes and properties from the graph
+        // Extract classes and properties from the graph.
+        // Only show domain classes that are subclasses of upper:BusinessObject or upper:BusinessAction.
         const classes = selectAll(`
           PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
           PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          PREFIX upper: <http://tianshu.local/upper#>
           SELECT ?class ?label ?comment ?subClassOf WHERE {
-            ?class a owl:Class .
+            ?class a owl:Class ;
+                   rdfs:subClassOf ?parent .
+            FILTER(?parent = upper:BusinessObject || ?parent = upper:BusinessAction)
             OPTIONAL { ?class rdfs:label ?label }
             OPTIONAL { ?class rdfs:comment ?comment }
             OPTIONAL { ?class rdfs:subClassOf ?subClassOf }
@@ -856,6 +957,7 @@ const plugin: PluginServerModule = {
           PREFIX owl: <http://www.w3.org/2002/07/owl#>
           SELECT ?prop ?label ?comment ?domain ?range WHERE {
             ?prop a owl:ObjectProperty .
+            FILTER(!STRSTARTS(STR(?prop), "http://tianshu.local/upper#"))
             OPTIONAL { ?prop rdfs:label ?label }
             OPTIONAL { ?prop rdfs:comment ?comment }
             OPTIONAL { ?prop rdfs:domain ?domain }
@@ -863,29 +965,54 @@ const plugin: PluginServerModule = {
           }
         `, version, userId);
 
-        res.json({ classes, properties, version: version || "published" });
+        // Operations: business-level state transitions
+        const operations = selectAll(`
+          PREFIX erp: <http://tianshu.local/erp#>
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          SELECT ?op ?label ?comment ?input ?output WHERE {
+            ?op a erp:Operation ;
+                rdfs:label ?label .
+            OPTIONAL { ?op rdfs:comment ?comment }
+            OPTIONAL { ?op erp:operatesOn ?input }
+            OPTIONAL { ?op erp:produces ?output }
+          }
+        `, version, userId);
+
+        res.json({ classes, properties, operations, version: version || "published" });
       },
 
       listEntities: async (req, res) => {
         const url = new URL(req.url, `http://${req.headers.host}`);
         const version = url.searchParams.get("version") || undefined;
         const userId = (req as any).ctx?.userId;
+        const typeFilter = url.searchParams.get("type");
 
-        // Return domain classes from schema as "entities" — these are the
-        // business objects the user cares about (Company, Customer, Product, etc.)
-        const sparql = `
+        // Business Objects (classes) + Business Actions (operation instances)
+        let sparql = `
           PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
           PREFIX owl: <http://www.w3.org/2002/07/owl#>
           PREFIX erp: <http://tianshu.local/erp#>
-          SELECT ?class ?label ?comment ?subClassOf WHERE {
-            ?class a owl:Class .
-            FILTER(STRSTARTS(STR(?class), "http://tianshu.local/erp#"))
+          SELECT ?class ?label ?comment ?subClassOf ?entityType WHERE {
+            {
+              ?class a owl:Class .
+              FILTER(STRSTARTS(STR(?class), "http://tianshu.local/erp#"))
+              BIND("object" AS ?entityType)
+            } UNION {
+              ?class a erp:Operation .
+              FILTER(STRSTARTS(STR(?class), "http://tianshu.local/erp#"))
+              BIND("action" AS ?entityType)
+            }
             OPTIONAL { ?class rdfs:label ?label }
             OPTIONAL { ?class rdfs:comment ?comment }
             OPTIONAL { ?class rdfs:subClassOf ?subClassOf }
-          }
-          ORDER BY ?label
         `;
+        if (typeFilter) {
+          sparql += `
+            FILTER(CONTAINS(LCASE(STR(?class)), LCASE("${typeFilter.replace(/"/g, '')}")) ||
+                  CONTAINS(LCASE(COALESCE(?label, "")), LCASE("${typeFilter.replace(/"/g, '')}")))
+          `;
+        }
+        sparql += `\n          }\n          ORDER BY ?entityType ?label`;
 
         try {
           const rows = selectAll(sparql, version, userId);
@@ -948,14 +1075,114 @@ const plugin: PluginServerModule = {
           PREFIX erp: <http://tianshu.local/erp#>
           PREFIX step: <http://tianshu.local/step#>
           PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-          SELECT ?method ?label ?endpoint WHERE {
+          SELECT ?method ?label ?endpoint ?paramName ?paramDesc ?paramRequired WHERE {
             <${iri}> erp:hasMethod ?method .
             OPTIONAL { ?method rdfs:label ?label }
             OPTIONAL { ?method step:apiEndpoint ?endpoint }
+            OPTIONAL {
+              ?method step:hasParamBinding ?pb .
+              ?pb step:paramName ?paramName .
+              OPTIONAL { ?pb step:paramDescription ?paramDesc }
+              OPTIONAL { ?pb step:paramRequired ?paramRequired }
+            }
           }
         `);
 
         res.json({ iri, triples, incoming, outgoing, subclasses, methods });
+      },
+
+      getAction: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const iri = url.searchParams.get("iri");
+        if (!iri) {
+          res.status(400).json({ error: "missing 'iri' query parameter" });
+          return;
+        }
+
+        // Operation metadata
+        const opRows = selectAll(`
+          PREFIX erp: <http://tianshu.local/erp#>
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          SELECT ?label ?comment ?input ?output WHERE {
+            <${iri}> rdfs:label ?label .
+            OPTIONAL { <${iri}> rdfs:comment ?comment }
+            OPTIONAL { <${iri}> erp:operatesOn ?input }
+            OPTIONAL { <${iri}> erp:produces ?output }
+          }
+        `);
+
+        // Binding: which workflow executes this operation
+        const bindingRows = selectAll(`
+          PREFIX erp: <http://tianshu.local/erp#>
+          PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          SELECT ?binding ?workflow WHERE {
+            ?binding a erp:OperationBinding ;
+                     erp:bindsOperation <${iri}> ;
+                     erp:executedByWorkflow ?workflow .
+            OPTIONAL { ?binding rdfs:label ?label }
+          }
+        `);
+
+        const op = opRows[0] || {};
+        const binding = bindingRows[0] || {};
+
+        res.json({
+          iri,
+          label: op.label,
+          comment: op.comment,
+          inputClass: op.input,
+          outputClass: op.output,
+          binding: binding.binding,
+          workflow: binding.workflow,
+        });
+      },
+
+      executeAction: async (req, res) => {
+        if (req.method !== "POST") {
+          res.status(405).json({ error: "method not allowed" });
+          return;
+        }
+        const body = (req as unknown as { body?: Record<string, unknown> }).body ?? {};
+        const actionIri = String(body.actionIri ?? "");
+        const inputIri = String(body.inputIri ?? "");
+        if (!actionIri || !inputIri) {
+          res.status(400).json({ error: "actionIri and inputIri are required" });
+          return;
+        }
+
+        try {
+          // Look up the action's binding → workflow name
+          const bindingRows = selectAll(`
+            PREFIX erp: <http://tianshu.local/erp#>
+            SELECT ?binding ?workflow WHERE {
+              ?binding a erp:OperationBinding ;
+                       erp:bindsOperation <${actionIri}> ;
+                       erp:executedByWorkflow ?workflow .
+            }
+          `);
+          if (bindingRows.length === 0) {
+            res.json({ ok: false, error: "No operation binding found for this action" });
+            return;
+          }
+          const workflow = bindingRows[0].workflow;
+
+          // MVP execution: record the execution intent. Full workflow engine
+          // execution is future work; for now we return a structured receipt
+          // confirming what would run.
+          const receipt = {
+            ok: true,
+            action: actionIri,
+            input: inputIri,
+            workflow,
+            executedAt: new Date().toISOString(),
+            status: "queued",
+            message: `Workflow '${workflow}' queued for input ${inputIri.split("#").pop() || inputIri}`,
+          };
+          ctx.log.info(`executeAction: ${actionIri} on ${inputIri} → workflow ${workflow} (${receipt.status})`);
+          res.json(receipt);
+        } catch (err) {
+          res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
       },
 
       listInstances: async (req, res) => {
@@ -966,8 +1193,15 @@ const plugin: PluginServerModule = {
           return;
         }
 
+        // Parse optional params from query string (e.g., ?class=...&customer=鼎宁&status=pending)
+        const reservedParams = new Set(["class"]);
+        const queryParams: Record<string, unknown> = {};
+        for (const [key, value] of url.searchParams.entries()) {
+          if (!reservedParams.has(key)) queryParams[key] = value;
+        }
+
         try {
-          const result = await fetchInstancesForClass(selectAll, classIri, getToolInvoke());
+          const result = await fetchInstancesForClass(selectAll, classIri, getToolInvoke(), queryParams);
           res.json(result);
         } catch (err) {
           res.status(500).json({
@@ -988,8 +1222,8 @@ const plugin: PluginServerModule = {
     });
 
     const fetchInstancesTool = createOntologyFetchInstancesTool({
-      fetch: async (classIri: string) => {
-        const result = await fetchInstancesForClass(selectAll, classIri, getToolInvoke());
+      fetch: async (classIri: string, params?: Record<string, unknown>) => {
+        const result = await fetchInstancesForClass(selectAll, classIri, getToolInvoke(), params);
         return {
           instances: result.instances ?? [],
           endpoint: result.endpoint,
