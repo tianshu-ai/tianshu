@@ -500,23 +500,19 @@ export function attachChatHandler(opts: ChatHandlerOpts): void {
     currentRunPromise = p;
     if (aborter) registerAborterForSession(aborter);
     p.finally(() => {
-      // Only clear the active-run marker if this is still the current run.
-      const isCurrent = currentRunPromise === p;
-      if (isCurrent) {
+      // Only drain if this is still the active run (not superseded).
+      if (currentRunPromise === p) {
         currentRunPromise = null;
+        // Clean up session-level abort registration
         try {
           const session = ensureActiveSession(ctx, userId);
           unregisterSessionAbort(session.id);
         } catch { /* ignore */ }
+        if (pendingQueue.length > 0) drainQueue().catch(() => {});
+        // Also drain the external message queue (A2A, WeChat, etc.)
+        // Messages may have arrived while the turn was active.
+        try { drainUserQueue(ctx.tenantId, userId); } catch { /* best-effort */ }
       }
-      // Drain regardless of whether this was the newest run: a superseded
-      // run still leaves queued entries behind, and nothing else would
-      // trigger a drain for them. drainQueue() no-ops when a turn is
-      // already active for this user.
-      if (!uq.draining && pendingQueue.length > 0) {
-        drainQueue().catch((err) => log.error("drainQueue failed", err));
-      }
-      try { drainUserQueue(ctx.tenantId, userId); } catch { /* best-effort */ }
     });
     return p;
   }
