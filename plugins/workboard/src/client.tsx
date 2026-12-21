@@ -1557,9 +1557,38 @@ function ListView({
   const [filterOpen, setFilterOpen] = useState(false);
   const [projectFilterOpen, setProjectFilterOpen] = useState(false);
   const [workerFilterOpen, setWorkerFilterOpen] = useState(false);
+  /** Task to flash after arriving from a notification. */
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const filterRef = useRef<HTMLDivElement | null>(null);
   const projectFilterRef = useRef<HTMLDivElement | null>(null);
   const workerFilterRef = useRef<HTMLDivElement | null>(null);
+
+  // Arriving from the bell: open that task and flash it. The row may be
+  // hidden by the current status filter (notifications mostly concern
+  // finished tasks), so widen the filter before selecting.
+  useEffect(() => {
+    const onNav = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ refId?: string }>).detail;
+      const id = detail?.refId?.split("@")[0];
+      if (!id) return;
+
+      const task = tasks.find((t) => t.id === id);
+      if (task) {
+        // Make sure its status is visible.
+        setActiveStatuses((prev) => {
+          if (prev.has(task.status)) return prev;
+          const next = new Set(prev);
+          next.add(task.status);
+          return next;
+        });
+        onSelect(task);
+      }
+      setFocusTaskId(id);
+      window.setTimeout(() => setFocusTaskId(null), 4000);
+    };
+    window.addEventListener("tianshu:navigate-ref", onNav);
+    return () => window.removeEventListener("tianshu:navigate-ref", onNav);
+  }, [tasks, onSelect]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -1818,6 +1847,7 @@ function ListView({
             task={task}
             agentNames={agentNames}
             onSelect={onSelect}
+            focused={focusTaskId === String(task.id)}
           />
         ))}
       </div>
@@ -1829,10 +1859,12 @@ function ListRow({
   task,
   agentNames,
   onSelect,
+  focused,
 }: {
   task: Task;
   agentNames: Map<string, string>;
   onSelect: (task: Task) => void;
+  focused?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [showDetail, setShowDetail] = useState(false);
@@ -1904,9 +1936,14 @@ function ListRow({
   return (
     <div className="group border-b border-border-subtle/40 last:border-b-0">
       <div
+        ref={
+          focused
+            ? (el) => el?.scrollIntoView({ block: "center", behavior: "smooth" })
+            : undefined
+        }
         className={`rounded-lg py-2.5 pr-3 mx-1 mb-0.5 cursor-pointer transition-colors hover:bg-bg-raised ${
           expanded ? "bg-bg-raised" : ""
-        } ${
+        } ${focused ? "bg-accent/15 ring-1 ring-accent/40" : ""} ${
           task.priority >= 3 ? "border-l-2 border-l-rose-500 pl-2.5" :
           task.priority === 2 ? "border-l-2 border-l-amber-500 pl-2.5" :
           task.priority === 1 ? "border-l-2 border-l-blue-500 pl-2.5" :
