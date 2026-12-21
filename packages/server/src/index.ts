@@ -134,6 +134,7 @@ import {
 } from "./workforce/solutions.js";
 import { enqueue as inboxEnqueue } from "./chat/session-inbox.js";
 import { createNotification } from "./core/notifications-store.js";
+import { projectHubPoller, collectPollTargets } from "./core/projecthub-poller.js";
 import { enqueueToUserQueue as enqueueToMessageQueue } from "./chat/message-queue.js";
 import { installIdleRunner } from "./boot/idle-runner.js";
 import { recoverInterruptedTurns } from "./boot/recover-interrupted.js";
@@ -1342,6 +1343,28 @@ server.listen(PORT, "::", () => {
   // eslint-disable-next-line no-console
   log.info(`websocket at ${_wsProto}://localhost:${PORT}/ws`);
   publishEffectivePublicUrl();
+
+  // ProjectHub issue poller — one loop, walks tenant→user sequentially.
+  // Always on: issue notifications must not depend on someone having the
+  // app open. Cadence backs off to 10 minutes while nothing changes.
+  try {
+    projectHubPoller.start(() => {
+      const tenants = globalOps.list().flatMap((tenantId) => {
+        try {
+          const ctx = globalOps.open(tenantId);
+          const cfg = (ctx.config as { plugins?: Record<string, { config?: Record<string, unknown> }> })
+            ?.plugins?.projecthub?.config as { baseUrl?: string } | undefined;
+          return [{ tenantId, db: ctx.db, baseUrl: cfg?.baseUrl }];
+        } catch {
+          return [];
+        }
+      });
+      return collectPollTargets(tenants);
+    });
+    log.info("projecthub poller started");
+  } catch (err) {
+    log.warn(`projecthub poller failed to start: ${String(err)}`);
+  }
 });
 
 /**

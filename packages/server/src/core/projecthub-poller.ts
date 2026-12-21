@@ -1,0 +1,232 @@
+// ProjectHub issue poller — one loop for the whole process.
+//
+// Why a single loop: every user has their own Redmine API key, so the
+// result sets differ per user. But 21 users must not mean 21 timers.
+// One loop walks (tenant → user) sequentially with a gap between
+// requests, so a tick costs one HTTP call at a time and Redmine never
+// sees a burst.
+//
+// Cost control (the loop always runs — notifications must not depend on
+// whether anyone has the app open):
+//   - base 120s, doubling to 600s while nothing changes, reset on a hit
+//   - one conditional request per user per tick, filtered by updated_on
+//   - 400ms gap between users so Redmine never sees a burst
+//   - a user whose request fails or 401s is skipped, not retried hot
+//
+// The cursor lives in memory per (tenant, user): a restart re-baselines
+// instead of replaying days of history.
+
+import type { Database } from "better-sqlite3";
+import { createNotification } from "./notifications-store.js";
+
+const PREF_KEY = "projecthub.connection";
+
+/**
+ * Runs unconditionally, so the cadence is deliberately modest:
+ * base 120s, backing off to 600s while nothing changes, snapping back
+ * to base the moment something does.
+ */
+const BASE_INTERVAL_MS = 120_000;
+const MAX_INTERVAL_MS = 600_000;
+/** Gap between per-user requests inside one tick (avoids a burst). */
+const REQUEST_GAP_MS = 400;
+
+interface Cursor {
+  /** Newest updated_on seen, ISO-ish string from Redmine. */
+  updatedOn: string;
+  /** Consecutive ticks with nothing new. */
+  quiet: number;
+}
+
+export interface PollTarget {
+  tenantId: string;
+  tenantDb: Database;
+  userId: string;
+  baseUrl: string;
+  apiKey: string;
+}
+
+function liveKey(tenantId: string, userId: string): string {
+  return `${tenantId}\u0000${userId}`;
+}
+
+/**
+ * One process-wide poller. `start()` is idempotent.
+ */
+class ProjectHubPoller {
+  private timer: NodeJS.Timeout | null = null;
+  private running = false;
+  private cursors = new Map<string, Cursor>();
+  private intervalMs = BASE_INTERVAL_MS;
+  private targetProvider: (() => PollTarget[]) | null = null;
+
+  start(targetProvider: () => PollTarget[]): void {
+    this.targetProvider = targetProvider;
+    if (this.timer) return;
+    this.schedule(BASE_INTERVAL_MS);
+  }
+
+  stop(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.targetProvider = null;
+  }
+
+  private schedule(ms: number): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.intervalMs = ms;
+    this.timer = setTimeout(() => void this.tick(), ms);
+  }
+
+  private async tick(): Promise<void> {
+    if (this.running) {
+      this.schedule(this.intervalMs);
+      return;
+    }
+    this.running = true;
+
+    let changed = 0;
+    try {
+      // Always poll: notifications must not depend on who has the app open.
+      const targets = this.targetProvider?.() ?? [];
+
+      for (const target of targets) {
+        // A long tick must not overlap the next one.
+        if (this.timer === null && !this.running) break;
+        try {
+          changed += await this.pollOne(target);
+        } catch {
+          /* a failing user must not stop the loop */
+        }
+        await sleep(REQUEST_GAP_MS);
+      }
+    } finally {
+      this.running = false;
+    }
+
+    // Adaptive backoff: quiet ticks stretch the interval.
+    const next = changed > 0
+      ? BASE_INTERVAL_MS
+      : Math.min(this.intervalMs * 2, MAX_INTERVAL_MS);
+    this.schedule(next);
+  }
+
+  /** Returns 1 when something new was written, else 0. */
+  private async pollOne(target: PollTarget): Promise<number> {
+    const key = liveKey(target.tenantId, target.userId);
+    const cursor = this.cursors.get(key);
+
+    const params = new URLSearchParams();
+    params.set("status_id", "*");
+    params.set("sort", "updated_on:desc");
+    params.set("limit", "50");
+    if (cursor?.updatedOn) {
+      // Redmine accepts >=; we filter the equal case out below.
+      params.set("updated_on", `>=${cursor.updatedOn}`);
+    }
+
+    const url =
+      `${target.baseUrl.replace(/\/+$/, "")}/issues.json?${params.toString()}`;
+    const res = await fetch(url, {
+      headers: {
+        "X-Redmine-API-Key": target.apiKey,
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) return 0;
+
+    const body = (await res.json()) as {
+      issues?: Array<{
+        id: number;
+        subject?: string;
+        status?: { name?: string };
+        updated_on?: string;
+        project?: { name?: string };
+      }>;
+    };
+
+    const issues = body.issues ?? [];
+    if (issues.length === 0) return 0;
+
+    const newest = issues[0]?.updated_on ?? "";
+    const firstRun = !cursor;
+
+    if (firstRun) {
+      // Baseline only: don't notify for history the user already knows.
+      this.cursors.set(key, { updatedOn: newest, quiet: 0 });
+      return 0;
+    }
+
+    // Anything strictly newer than the cursor is news.
+    const fresh = issues.filter((i) => (i.updated_on ?? "") > cursor.updatedOn);
+    if (fresh.length === 0) {
+      cursor.quiet += 1;
+      return 0;
+    }
+
+    cursor.updatedOn = newest;
+    cursor.quiet = 0;
+
+    for (const issue of fresh.slice(0, 10)) {
+      createNotification({
+        tenantId: target.tenantId,
+        userId: target.userId,
+        kind: "issue_changed",
+        title: `问题 #${issue.id} 有更新`,
+        body: [issue.subject, issue.status?.name, issue.project?.name]
+          .filter(Boolean)
+          .join(" · "),
+        targetTab: "projects",
+        refId: String(issue.id),
+      });
+    }
+    return 1;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+export const projectHubPoller = new ProjectHubPoller();
+
+/**
+ * Enumerate every (tenant, user) that has a usable ProjectHub binding.
+ * Called once per tick, so it must stay cheap: one query per tenant DB.
+ */
+export function collectPollTargets(
+  tenants: Array<{ tenantId: string; db: Database; baseUrl?: string }>,
+): PollTarget[] {
+  const out: PollTarget[] = [];
+  for (const t of tenants) {
+    let rows: Array<{ user_id: string; value: string }> = [];
+    try {
+      rows = t.db
+        .prepare(
+          "SELECT user_id, value FROM user_preferences WHERE key = ?",
+        )
+        .all(PREF_KEY) as Array<{ user_id: string; value: string }>;
+    } catch {
+      continue;
+    }
+    for (const row of rows) {
+      try {
+        const cfg = JSON.parse(row.value) as {
+          apiKey?: string;
+          baseUrl?: string;
+        };
+        if (!cfg.apiKey) continue;
+        out.push({
+          tenantId: t.tenantId,
+          tenantDb: t.db,
+          userId: row.user_id,
+          baseUrl: cfg.baseUrl ?? t.baseUrl ?? "",
+          apiKey: cfg.apiKey,
+        });
+      } catch {
+        /* malformed row */
+      }
+    }
+  }
+  return out.filter((t) => t.baseUrl);
+}
