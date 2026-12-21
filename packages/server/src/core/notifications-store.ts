@@ -19,6 +19,8 @@ export interface NotificationRow {
   title: string;
   body: string | null;
   targetTab: string;
+  /** Plugin or host that raised it (projecthub, workboard, chat, system). */
+  source: string | null;
   refId: string | null;
   sessionId: string | null;
   createdAt: number;
@@ -32,6 +34,8 @@ export interface CreateNotificationInput {
   title: string;
   body?: string;
   targetTab?: string;
+  /** Plugin or host that raised it — drives the bell's icon. */
+  source?: string;
   refId?: string;
   sessionId?: string;
 }
@@ -46,8 +50,8 @@ export function createNotification(input: CreateNotificationInput): string | nul
     const id = `ntf_${randomUUID()}`;
     db.prepare(
       `INSERT INTO notifications
-         (tenant_id, user_id, id, kind, title, body, target_tab, ref_id, session_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (tenant_id, user_id, id, kind, title, body, target_tab, ref_id, session_id, created_at, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.tenantId,
       input.userId,
@@ -59,6 +63,7 @@ export function createNotification(input: CreateNotificationInput): string | nul
       input.refId ?? null,
       input.sessionId ?? null,
       Date.now(),
+      input.source ?? null,
     );
     return id;
   } catch {
@@ -85,7 +90,7 @@ export function listNotifications(
 
   const rows = db
     .prepare(
-      `SELECT id, kind, title, body, target_tab, ref_id, session_id, created_at, read_at
+      `SELECT id, kind, title, body, target_tab, source, ref_id, session_id, created_at, read_at
          FROM notifications
         WHERE ${where.join(" AND ")}
         ORDER BY created_at DESC
@@ -107,6 +112,7 @@ export function listNotifications(
       title: String(r.title),
       body: r.body == null ? null : String(r.body),
       targetTab: String(r.target_tab ?? "chat"),
+      source: r.source == null ? null : String(r.source),
       refId: r.ref_id == null ? null : String(r.ref_id),
       sessionId: r.session_id == null ? null : String(r.session_id),
       createdAt: Number(r.created_at),

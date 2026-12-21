@@ -334,6 +334,7 @@ class ProjectHubPoller {
           .filter(Boolean)
           .join(" · "),
         targetTab: "projects",
+        source: "projecthub",
         refId: String(issue.id),
       });
     }

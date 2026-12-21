@@ -312,6 +312,7 @@ pluginRegistry = new PluginRegistry({
         title: string;
         body?: string;
         targetTab?: string;
+        source?: string;
         refId?: string;
         sessionId?: string;
       }) => {
@@ -322,6 +323,7 @@ pluginRegistry = new PluginRegistry({
           title: input.title,
           body: input.body,
           targetTab: input.targetTab,
+          source: input.source,
           refId: input.refId,
           sessionId: input.sessionId,
         });

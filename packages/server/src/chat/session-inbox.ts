@@ -211,6 +211,7 @@ export async function enqueue(
           title: cleanNotificationText(firstLine(text)) || "任务完成",
           body: cleanNotificationText(text),
           targetTab: "tasks",
+          source: "workboard",
           refId: meta?.taskId,
           sessionId: targetSessionId,
         });
@@ -226,6 +227,7 @@ export async function enqueue(
           title: cleanNotificationText(firstLine(text)) || "任务需要处理",
           body: cleanNotificationText(text),
           targetTab: "tasks",
+          source: "workboard",
           refId: meta?.taskId,
           sessionId: targetSessionId,
         });

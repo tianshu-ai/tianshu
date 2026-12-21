@@ -12,7 +12,9 @@
 //   fg-*        — text ladder
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, BellRing } from "lucide-react";
+import { Bell, BellRing, Kanban, MessageSquare } from "lucide-react";
+import { ICONS_BY_NAME } from "../lib/plugin-icons";
+import { usePluginStore } from "../stores/plugin-store";
 import {
   useNotificationStore,
   type AppNotification,
@@ -41,15 +43,39 @@ function plain(text: string): string {
     .trim();
 }
 
-/** Kind → glyph. Emoji keeps the same look across themes. */
-function iconFor(kind: string): string {
-  switch (kind) {
-    case "task_done": return "✅";
-    case "task_failed": return "⚠️";
-    case "ask_user": return "💬";
-    case "issue_changed": return "📋";
-    default: return "🔔";
+/**
+ * Icon for a row. The source plugin decides the glyph so a row reads as
+ * "projecthub" or "workboard" at a glance — the same icon the top bar
+ * shows for that plugin. Falls back by kind when source is missing
+ * (rows written before the source column existed).
+ */
+function SourceIcon({ source, kind }: { source: string | null; kind: string }) {
+  const size = 13;
+  if (source) {
+    // Plugins declare their own icon name in the manifest; the web keeps
+    // a whitelist so the bundle stays tree-shakeable.
+    const declared = usePluginIcon(source);
+    if (declared) {
+      const Icon = declared;
+      return <Icon size={size} />;
+    }
   }
+  // Host-owned sources, or a row from before the column existed.
+  if (source === "chat" || kind === "ask_user") return <MessageSquare size={size} />;
+  if (source === "workboard" || kind.startsWith("task_")) return <Kanban size={size} />;
+  return <Bell size={size} />;
+}
+
+/** Look up the icon name a plugin contributes, if any. */
+function usePluginIcon(pluginId: string) {
+  const plugins = usePluginStore((s) => s.plugins);
+  const entry = plugins?.find((p) => p.id === pluginId);
+  const buttons = (entry?.contributes as
+    | { topBarButtons?: Array<{ icon?: string }> }
+    | undefined)?.topBarButtons;
+  const name = buttons?.[0]?.icon;
+  if (!name) return null;
+  return ICONS_BY_NAME[name] ?? null;
 }
 
 export default function NotificationBell({
@@ -184,8 +210,8 @@ export default function NotificationBell({
                   onClick={() => handleRow(n)}
                   className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-bg-raised"
                 >
-                  <span className="mt-[1px] shrink-0 text-[13px] leading-5">
-                    {iconFor(n.kind)}
+                  <span className="mt-[1px] shrink-0 leading-5 text-fg-muted">
+                    <SourceIcon source={n.source} kind={n.kind} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-medium text-fg-default">

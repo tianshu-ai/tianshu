@@ -21,6 +21,8 @@ export interface NotificationInput {
   body?: string;
   /** Where a tap should land: chat | tasks | projects | boards */
   targetTab?: string;
+  /** Plugin id that raised it — the bell renders that plugin's icon. */
+  source?: string;
   /** The thing that caused it (issue id, task id, interaction id). */
   refId?: string;
   sessionId?: string;

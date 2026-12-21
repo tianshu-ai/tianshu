@@ -133,6 +133,7 @@ export function buildAskUserTool(
             title: "需要你的选择",
             body: question,
             targetTab: "chat",
+            source: "chat",
             refId: request.id,
             sessionId: opts.sessionId,
           });

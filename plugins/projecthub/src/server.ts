@@ -74,6 +74,7 @@ const plugin: PluginServerModule = {
             title,
             body,
             targetTab: "projects",
+            source: "projecthub",
             refId,
           });
       } catch {

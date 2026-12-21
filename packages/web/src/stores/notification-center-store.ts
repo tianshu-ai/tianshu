@@ -13,6 +13,8 @@ export interface AppNotification {
   title: string;
   body: string | null;
   targetTab: string;
+  /** Plugin or host that raised it (projecthub, workboard, chat, system). */
+  source: string | null;
   refId: string | null;
   sessionId: string | null;
   createdAt: number;
