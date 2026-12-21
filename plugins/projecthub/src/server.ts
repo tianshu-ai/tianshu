@@ -54,12 +54,39 @@ const plugin: PluginServerModule = {
 
     const notify = () => ctx.broadcast("projecthub:changed", {});
 
+    // Human-facing notification for the bell menu. Best-effort: the
+    // plugin must still work when the capability is absent (older hosts).
+    const notifyUser = (
+      userId: string | undefined,
+      title: string,
+      body?: string,
+      refId?: string,
+    ) => {
+      if (!userId) return;
+      try {
+        ctx.capabilities
+          .get<import("@tianshu-ai/plugin-sdk").NotificationsCapability>(
+            "host.notifications",
+          )
+          ?.notify({
+            userId,
+            kind: "issue_changed",
+            title,
+            body,
+            targetTab: "projects",
+            refId,
+          });
+      } catch {
+        /* advisory */
+      }
+    };
+
     return {
       tools: {
         ListIssuesTool: makeListIssuesTool(getDrv),
         GetIssueTool: makeGetIssueTool(getDrv),
-        CreateIssueTool: makeCreateIssueTool(getDrv, notify),
-        UpdateIssueTool: makeUpdateIssueTool(getDrv, notify),
+        CreateIssueTool: makeCreateIssueTool(getDrv, notify, notifyUser),
+        UpdateIssueTool: makeUpdateIssueTool(getDrv, notify, notifyUser),
         UpdateMetaTool: makeUpdateMetaTool(getDrv),
         ListProjectsTool: makeListProjectsTool(getDrv),
         GetProjectTool: makeGetProjectTool(getDrv),

@@ -1,7 +1,11 @@
 import type { AgentTool, AgentToolContext } from "@tianshu-ai/plugin-sdk";
 import type { TrackerDriver } from "../types.js";
 
-export function makeCreateIssueTool(drv: (userId?: string) => TrackerDriver | null, notify?: () => void): AgentTool {
+export function makeCreateIssueTool(
+  drv: (userId?: string) => TrackerDriver | null,
+  notify?: () => void,
+  notifyUser?: (userId: string | undefined, title: string, body?: string, refId?: string) => void,
+): AgentTool {
   return {
     schema: {
       name: "ph_create_issue",
@@ -41,6 +45,12 @@ export function makeCreateIssueTool(drv: (userId?: string) => TrackerDriver | nu
           estimatedHours: a.estimated_hours,
         });
         notify?.();
+        notifyUser?.(
+          ctx.userId,
+          `新建问题 #${issue.id}`,
+          `${issue.subject}${a.project_id ? ` · ${a.project_id}` : ""}`,
+          String(issue.id),
+        );
         return { created: true, issue: { id: issue.id, subject: issue.subject, status: issue.status } };
       } catch (err: any) {
         return { error: err.message ?? String(err) };

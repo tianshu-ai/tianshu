@@ -44,6 +44,11 @@ export const KNOWN_CAPABILITIES = {
     description:
       "Deliver a system-level message to a chat session's inbox. If the session has an active turn running, the message is queued via harness.followUp(); otherwise it persists in the DB and is flushed as a system note the next time the session takes a user turn. Provided by the host; workboard uses this to notify the parent agent when a delegated task finishes.",
   },
+  "host.notifications": {
+    exclusive: true,
+    description:
+      "Record a user-facing notification (the bell menu). Takes { userId, kind, title, body?, targetTab?, refId?, sessionId? } and returns void. Distinct from host.sessionInbox, which queues turns for the agent. Provided by the host; plugins use this to surface events like issue changes.",
+  },
   "host.channelSend": {
     exclusive: true,
     description:

@@ -133,6 +133,7 @@ import {
   importSolution,
 } from "./workforce/solutions.js";
 import { enqueue as inboxEnqueue } from "./chat/session-inbox.js";
+import { createNotification } from "./core/notifications-store.js";
 import { enqueueToUserQueue as enqueueToMessageQueue } from "./chat/message-queue.js";
 import { installIdleRunner } from "./boot/idle-runner.js";
 import { recoverInterruptedTurns } from "./boot/recover-interrupted.js";
@@ -301,6 +302,28 @@ pluginRegistry = new PluginRegistry({
         // Push to queue for frontend visibility
         const entryId = enqueueToMessageQueue(ctx.tenantId, userId, message.content, message.source, message.attachments);
         return entryId;
+      },
+    }),
+    "host.notifications": (ctx) => ({
+      notify: (input: {
+        userId: string;
+        kind: "task_done" | "task_failed" | "ask_user" | "issue_changed";
+        title: string;
+        body?: string;
+        targetTab?: string;
+        refId?: string;
+        sessionId?: string;
+      }) => {
+        createNotification({
+          tenantId: ctx.tenantId,
+          userId: input.userId,
+          kind: input.kind,
+          title: input.title,
+          body: input.body,
+          targetTab: input.targetTab,
+          refId: input.refId,
+          sessionId: input.sessionId,
+        });
       },
     }),
     "host.channelSend": () =>

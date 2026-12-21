@@ -2,7 +2,11 @@ import type { AgentTool, AgentToolContext } from "@tianshu-ai/plugin-sdk";
 import type { TrackerDriver } from "../types.js";
 import { issueDetailHtml } from "../card-html.js";
 
-export function makeUpdateIssueTool(drv: (userId?: string) => TrackerDriver | null, notify?: () => void): AgentTool {
+export function makeUpdateIssueTool(
+  drv: (userId?: string) => TrackerDriver | null,
+  notify?: () => void,
+  notifyUser?: (userId: string | undefined, title: string, body?: string, refId?: string) => void,
+): AgentTool {
   return {
     schema: {
       name: "ph_update_issue",
@@ -46,6 +50,14 @@ export function makeUpdateIssueTool(drv: (userId?: string) => TrackerDriver | nu
         }
         const ok = warnings.length === 0;
         notify?.();
+        notifyUser?.(
+          ctx.userId,
+          `问题 #${a.issue_id} 已更新`,
+          [a.subject, a.status_id ? `状态 → ${a.status_id}` : null]
+            .filter(Boolean)
+            .join(" · ") || undefined,
+          String(a.issue_id ?? ""),
+        );
         return {
           ok,
           text: `[UI_CARD_RENDERED — data below is already displayed to the user as a rich card, do not repeat it]\n${ok ? 'Updated' : 'Partially failed'} #${after.id} [${after.status}] ${after.subject}${warnings.length ? '\nWarnings: ' + warnings.join('; ') : ''}`,
