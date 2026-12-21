@@ -16,10 +16,15 @@ import {
   createInteraction,
   type InteractionOption,
 } from "../pending-interactions.js";
+import { createNotification } from "../../core/notifications-store.js";
 
 export interface AskUserOpts {
   /** Session id for the current chat session. */
   sessionId: string;
+  /** Owning tenant (for the notification row). */
+  tenantId?: string;
+  /** Owning user (for the notification row). */
+  userId?: string;
   /** Broadcast a WS event to the connected client. */
   broadcast: (event: unknown) => void;
   /** AbortSignal from the current agent run. */
@@ -116,6 +121,25 @@ export function buildAskUserTool(
           signal: opts.signal,
         },
       );
+
+      // Record a durable notification so the user sees it even if the
+      // app is backgrounded or on another device. Best-effort.
+      try {
+        if (opts.tenantId && opts.userId) {
+          createNotification({
+            tenantId: opts.tenantId,
+            userId: opts.userId,
+            kind: "ask_user",
+            title: "需要你的选择",
+            body: question,
+            targetTab: "chat",
+            refId: request.id,
+            sessionId: opts.sessionId,
+          });
+        }
+      } catch {
+        /* advisory */
+      }
 
       // Push the interaction request to the client via WS
       opts.broadcast({

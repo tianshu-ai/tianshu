@@ -300,6 +300,18 @@ export default function ChatArea() {
             <div className="mx-1.5 h-4 w-px bg-fg-fainter/20" />
           )}
           {/* Plugin-contributed icons (right) */}
+          {/* Notification center */}
+          {me?.tenantId !== "maintenance" && (
+            <NotificationBell
+              onNavigate={(tab) => {
+                if (tab === "tasks" || tab === "projects" || tab === "boards") {
+                  window.dispatchEvent(
+                    new CustomEvent("tianshu:navigate-tab", { detail: tab }),
+                  );
+                }
+              }}
+            />
+          )}
           {me?.tenantId !== "maintenance" && <PluginTopBarButtons />}
         </div>
       </header>
@@ -1083,4 +1095,5 @@ interface SearchHit {
 import type { MergedMessage, MergedAssistantBlock } from "../lib/merge-tool-turns";
 import ChatPositionRail from "./ChatPositionRail";
 import ChatSearchPanel from "./ChatSearchPanel";
+import NotificationBell from "./NotificationBell";
 

@@ -43,6 +43,10 @@ export interface HostToolsOpts {
   sendRaw?: (msg: unknown) => void;
   /** Current session id. Needed by ask_user to tag interactions. */
   sessionId?: string;
+  /** Owning tenant, used to record ask_user notifications. */
+  tenantId?: string;
+  /** Owning user, used to record ask_user notifications. */
+  userId?: string;
   /** Returns available panel ids from active plugins. */
   listPanels?: () => Array<{ panelId: string; pluginId: string; displayName: string }>;
   /** Opens the tenant DB for the recall_* tools. Optional: when absent,
@@ -115,6 +119,8 @@ export function buildHostTools(opts: HostToolsOpts): Array<{ schema: Tool; execu
       sessionId: opts.sessionId,
       broadcast: opts.sendRaw,
       signal: opts.signal,
+      tenantId: opts.tenantId,
+      userId: opts.userId,
     }));
   }
   // Attach refs to the array so the caller can grab them.

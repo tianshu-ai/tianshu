@@ -137,6 +137,7 @@ import { enqueueToUserQueue as enqueueToMessageQueue } from "./chat/message-queu
 import { installIdleRunner } from "./boot/idle-runner.js";
 import { recoverInterruptedTurns } from "./boot/recover-interrupted.js";
 import { mountChannelRoutes, toView } from "./boot/routes-channels.js";
+import { mountNotificationsRoutes } from "./boot/routes-notifications.js";
 import { mountCoreRoutes } from "./boot/routes-core.js";
 import { installChatWebSocket } from "./boot/ws-upgrade.js";
 import { installMossLiveWebSocket } from "./boot/moss-live-ws.js";
@@ -1076,6 +1077,9 @@ mountMossLiveRoutes(app);
 // `/api/channel-sessions/*` + `/api/channel-bindings/:id/model`
 // — see boot/routes-channels.ts for the bodies.
 mountChannelRoutes(app);
+
+// `/api/notifications*` — the bell menu. See boot/routes-notifications.ts.
+mountNotificationsRoutes(app);
 
 // /api/me, /api/models, /api/tools, /api/skills — see
 // boot/routes-core.ts for the bodies. Identity badge / model picker /

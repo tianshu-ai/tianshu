@@ -1,0 +1,145 @@
+// Notification store — user-facing notifications.
+//
+// Separate from session inbox: that queues turns for the agent, this is
+// what the human sees in the bell menu. Writes are best-effort and must
+// never throw into a chat turn.
+
+import { randomUUID } from "node:crypto";
+import { getDefaultPool } from "./db-pool.js";
+
+export type NotificationKind =
+  | "task_done"
+  | "task_failed"
+  | "ask_user"
+  | "issue_changed";
+
+export interface NotificationRow {
+  id: string;
+  kind: NotificationKind | string;
+  title: string;
+  body: string | null;
+  targetTab: string;
+  refId: string | null;
+  sessionId: string | null;
+  createdAt: number;
+  readAt: number | null;
+}
+
+export interface CreateNotificationInput {
+  tenantId: string;
+  userId: string;
+  kind: NotificationKind;
+  title: string;
+  body?: string;
+  targetTab?: string;
+  refId?: string;
+  sessionId?: string;
+}
+
+/**
+ * Record a notification. Returns the id, or null when the write failed
+ * (callers treat this as non-fatal).
+ */
+export function createNotification(input: CreateNotificationInput): string | null {
+  try {
+    const db = getDefaultPool().get(input.tenantId);
+    const id = `ntf_${randomUUID()}`;
+    db.prepare(
+      `INSERT INTO notifications
+         (tenant_id, user_id, id, kind, title, body, target_tab, ref_id, session_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      input.tenantId,
+      input.userId,
+      id,
+      input.kind,
+      input.title,
+      input.body ?? null,
+      input.targetTab ?? "chat",
+      input.refId ?? null,
+      input.sessionId ?? null,
+      Date.now(),
+    );
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+/** Newest-first page, plus the unread count for the bell badge. */
+export function listNotifications(
+  tenantId: string,
+  userId: string,
+  opts: { limit?: number; before?: number; unreadOnly?: boolean } = {},
+): { items: NotificationRow[]; unread: number } {
+  const db = getDefaultPool().get(tenantId);
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+
+  const where = ["tenant_id = ?", "user_id = ?"];
+  const params: unknown[] = [tenantId, userId];
+  if (opts.before) {
+    where.push("created_at < ?");
+    params.push(opts.before);
+  }
+  if (opts.unreadOnly) where.push("read_at IS NULL");
+
+  const rows = db
+    .prepare(
+      `SELECT id, kind, title, body, target_tab, ref_id, session_id, created_at, read_at
+         FROM notifications
+        WHERE ${where.join(" AND ")}
+        ORDER BY created_at DESC
+        LIMIT ?`,
+    )
+    .all(...params, limit) as Array<Record<string, unknown>>;
+
+  const unreadRow = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM notifications
+        WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`,
+    )
+    .get(tenantId, userId) as { n: number };
+
+  return {
+    items: rows.map((r) => ({
+      id: String(r.id),
+      kind: String(r.kind),
+      title: String(r.title),
+      body: r.body == null ? null : String(r.body),
+      targetTab: String(r.target_tab ?? "chat"),
+      refId: r.ref_id == null ? null : String(r.ref_id),
+      sessionId: r.session_id == null ? null : String(r.session_id),
+      createdAt: Number(r.created_at),
+      readAt: r.read_at == null ? null : Number(r.read_at),
+    })),
+    unread: Number(unreadRow?.n ?? 0),
+  };
+}
+
+/** Mark specific rows read; with no ids, mark everything read. */
+export function markRead(
+  tenantId: string,
+  userId: string,
+  ids?: string[],
+): number {
+  const db = getDefaultPool().get(tenantId);
+  const now = Date.now();
+  if (ids && ids.length > 0) {
+    const placeholders = ids.map(() => "?").join(",");
+    const res = db
+      .prepare(
+        `UPDATE notifications SET read_at = ?
+          WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL
+            AND id IN (${placeholders})`,
+      )
+      .run(now, tenantId, userId, ...ids);
+    return res.changes;
+  }
+  const res = db
+    .prepare(
+      `UPDATE notifications SET read_at = ?
+        WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`,
+    )
+    .run(now, tenantId, userId);
+  return res.changes;
+}

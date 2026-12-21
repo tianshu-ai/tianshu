@@ -1,0 +1,95 @@
+// Notification center store — the bell menu.
+//
+// Server-backed: GET /api/notifications returns newest-first rows plus an
+// unread count; POST /api/notifications/read marks them read. The store
+// keeps a small local cache so reopening the menu is instant, but the
+// server stays the source of truth (multi-device).
+
+import { create } from "zustand";
+
+export interface AppNotification {
+  id: string;
+  kind: string;
+  title: string;
+  body: string | null;
+  targetTab: string;
+  refId: string | null;
+  sessionId: string | null;
+  createdAt: number;
+  readAt: number | null;
+}
+
+interface NotificationState {
+  items: AppNotification[];
+  unread: number;
+  loading: boolean;
+  error: string | null;
+
+  refresh: () => Promise<void>;
+  markRead: (ids?: string[]) => Promise<void>;
+  markAllRead: () => Promise<void>;
+  /** Called by the WS layer when the server pushes a new notification. */
+  prepend: (n: AppNotification) => void;
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+export const useNotificationStore = create<NotificationState>((set, get) => ({
+  items: [],
+  unread: 0,
+  loading: false,
+  error: null,
+
+  refresh: async () => {
+    set({ loading: true, error: null });
+    try {
+      const data = await api<{ notifications: AppNotification[]; unread: number }>(
+        "/api/notifications?limit=50",
+      );
+      set({ items: data.notifications, unread: data.unread, loading: false });
+    } catch (err) {
+      set({
+        loading: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  markRead: async (ids) => {
+    const body = ids && ids.length > 0 ? { ids } : {};
+    try {
+      await api("/api/notifications/read", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      const now = Date.now();
+      set((s) => {
+        const items = ids && ids.length > 0
+          ? s.items.map((n) => (ids.includes(n.id) ? { ...n, readAt: now } : n))
+          : s.items.map((n) => ({ ...n, readAt: n.readAt ?? now }));
+        return { items, unread: items.filter((n) => !n.readAt).length };
+      });
+    } catch {
+      /* the badge will correct itself on the next refresh */
+    }
+  },
+
+  markAllRead: async () => {
+    await get().markRead(undefined);
+  },
+
+  prepend: (n) =>
+    set((s) => {
+      if (s.items.some((x) => x.id === n.id)) return s;
+      const items = [n, ...s.items].slice(0, 100);
+      return { items, unread: items.filter((x) => !x.readAt).length };
+    }),
+}));

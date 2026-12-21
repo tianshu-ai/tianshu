@@ -20,6 +20,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { TenantContext } from "../core/index.js";
+import { createNotification } from "../core/notifications-store.js";
 import type {
   InboxMessage,
   InboxMessageKind,
@@ -194,8 +195,53 @@ export async function enqueue(
   //                       sending anything)
   //   - re-entrant idle → skip; the in-flight turn will pick up
   //                       new pending rows itself.
+  // Mirror human-facing events into the notification table so the bell
+  // works across devices. Best-effort: a failure here must never break
+  // the agent's inbox delivery.
+  try {
+    const userId = ownerUserId(ctx, targetSessionId);
+    if (userId) {
+      const text = message.text ?? "";
+      if (message.kind === "task_done") {
+        const meta = (message as { meta?: { taskId?: string; workerAgentId?: string } }).meta;
+        createNotification({
+          tenantId: ctx.tenantId,
+          userId,
+          kind: "task_done",
+          title: firstLine(text).replace(/^✅\s*\*\*Task completed\*\*:\s*/, "") || "任务完成",
+          body: text,
+          targetTab: "tasks",
+          refId: meta?.taskId,
+          sessionId: targetSessionId,
+        });
+      } else if (
+        message.kind === "task_intervention_required" ||
+        message.kind === "task_stalled"
+      ) {
+        const meta = (message as { meta?: { taskId?: string } }).meta;
+        createNotification({
+          tenantId: ctx.tenantId,
+          userId,
+          kind: "task_failed",
+          title: firstLine(text).replace(/^⚠️\s*\*\*Task needs attention\*\*:\s*/, "") || "任务需要处理",
+          body: text,
+          targetTab: "tasks",
+          refId: meta?.taskId,
+          sessionId: targetSessionId,
+        });
+      }
+    }
+  } catch {
+    /* notifications are advisory */
+  }
+
   scheduleFlush(ctx, targetSessionId);
   return id;
+}
+
+/** First non-empty line, trimmed — notification titles stay short. */
+function firstLine(text: string): string {
+  return (text.split("\n").find((l) => l.trim().length > 0) ?? "").trim().slice(0, 80);
 }
 
 /**
