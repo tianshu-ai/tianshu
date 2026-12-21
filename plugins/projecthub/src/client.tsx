@@ -258,6 +258,8 @@ function ProjectHubPanel(_props: PanelProps) {
   const [showSetup, setShowSetup] = useState(false);
 
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+  /** Issue id to flash after arriving from a notification. */
+  const [focusIssueId, setFocusIssueId] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [issuesTotal, setIssuesTotal] = useState(0);
   const [issuesLoading, setIssuesLoading] = useState(false);
@@ -359,6 +361,19 @@ function ProjectHubPanel(_props: PanelProps) {
     });
     return unsub;
   }, [selectedProject, statusFilter, loadIssues, loadProjects]);
+
+  // Arriving from the notification bell: mark the row and clear the
+  // highlight shortly after so the list does not stay stuck on it.
+  useEffect(() => {
+    const onNav = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ refId?: string }>).detail;
+      if (!detail?.refId) return;
+      setFocusIssueId(String(detail.refId));
+      window.setTimeout(() => setFocusIssueId(null), 4000);
+    };
+    window.addEventListener("tianshu:navigate-ref", onNav);
+    return () => window.removeEventListener("tianshu:navigate-ref", onNav);
+  }, []);
 
   // ── Issue list view ──
   if (selectedProject) {
@@ -523,7 +538,11 @@ function ProjectHubPanel(_props: PanelProps) {
               </div>
             ) : (
               filteredIssues.map((issue) => (
-                <IssueRow key={issue.id} issue={issue} />
+                <IssueRow
+                  key={issue.id}
+                  issue={issue}
+                  focused={focusIssueId === String(issue.id)}
+                />
               ))
             )}
           </div>
@@ -606,11 +625,18 @@ function ProjectHubPanel(_props: PanelProps) {
 }
 
 // ── Issue row (mirrors workboard ListRow) ──
-function IssueRow({ issue }: { issue: Issue }) {
+function IssueRow({ issue, focused }: { issue: Issue; focused?: boolean }) {
   return (
     <div className="group border-b border-border-subtle/40 last:border-b-0">
       <div
-        className={`rounded-lg py-1.5 pr-3 mx-1 mb-px transition-colors hover:bg-bg-raised ${priorityBorder(issue.priority)}`}
+        ref={
+          focused
+            ? (el) => el?.scrollIntoView({ block: "center", behavior: "smooth" })
+            : undefined
+        }
+        className={`rounded-lg py-1.5 pr-3 mx-1 mb-px transition-colors hover:bg-bg-raised ${priorityBorder(issue.priority)} ${
+          focused ? "bg-brand-500/15 ring-1 ring-brand-500/40" : ""
+        }`}
       >
         {/* Line 1: status icon + title + external link */}
         <div className="flex items-center gap-1.5">
