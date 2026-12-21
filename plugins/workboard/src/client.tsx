@@ -1574,17 +1574,23 @@ function ListView({
 
       const task = tasks.find((t) => t.id === id);
       if (task) {
-        // Make sure its status is visible.
+        // Make sure its status is visible even if the filter hid it.
         setActiveStatuses((prev) => {
           if (prev.has(task.status)) return prev;
           const next = new Set(prev);
           next.add(task.status);
           return next;
         });
-        onSelect(task);
       }
+
+      // Highlight first, open the detail after the row has been scrolled
+      // into view. Opening immediately replaces the list, so the ring
+      // would never be seen.
+      // Highlight only: opening the detail replaces the list, which would
+      // hide the very row we are pointing at. The ring is the signal;
+      // one click on the row opens it.
       setFocusTaskId(id);
-      window.setTimeout(() => setFocusTaskId(null), 4000);
+      window.setTimeout(() => setFocusTaskId(null), 5000);
     };
     window.addEventListener("tianshu:navigate-ref", onNav);
     return () => window.removeEventListener("tianshu:navigate-ref", onNav);
