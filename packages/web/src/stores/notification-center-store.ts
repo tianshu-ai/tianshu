@@ -24,6 +24,8 @@ export interface PollerStatus {
   intervalSec: number;
   lastSwept: number;
   users: string[];
+  /** Per-user watermark: the newest change already accounted for. */
+  watermarks?: Record<string, string>;
 }
 
 interface NotificationState {

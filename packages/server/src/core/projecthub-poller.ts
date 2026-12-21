@@ -36,19 +36,19 @@ const MAX_INTERVAL_MS = 600_000;
 /** Gap between per-user requests inside one tick (avoids a burst). */
 const REQUEST_GAP_MS = 400;
 
+/**
+ * Persisted per (tenant, user) in projecthub_poll_cursors.
+ *
+ * watermark — newest updated_on we have fully processed. Anything
+ *             strictly newer is news.
+ * seen      — issueId → `${updated_on}|${status}` of the last version we
+ *             notified. updated_on has second granularity, so two issues
+ *             can share a timestamp and a re-sweep must not re-notify.
+ */
 interface Cursor {
-  /** Newest updated_on seen, ISO-ish string from Redmine. */
-  updatedOn: string;
-  /** Consecutive sweeps with nothing new (drives the backoff). */
+  watermark: string;
+  seen: Map<string, string>;
   quiet: number;
-  /**
-   * Fingerprint per issue of the last *notified* state:
-   * `${updated_on}|${status}`. Guards against re-notifying the same
-   * version when the cursor granularity is coarser than Redmine's
-   * (two issues sharing an updated_on, a re-sweep after a failure, or
-   * a clock skew that leaves the cursor behind).
-   */
-  notified: Map<string, string>;
 }
 
 export interface PollTarget {
@@ -65,19 +65,83 @@ function liveKey(tenantId: string, userId: string): string {
   return `${tenantId}\u0000${userId}`;
 }
 
+/** Read the persisted cursor, or null when this user was never polled. */
+function loadCursor(db: Database, tenantId: string, userId: string): Cursor | null {
+  try {
+    const row = db
+      .prepare(
+        `SELECT watermark, seen, quiet FROM projecthub_poll_cursors
+          WHERE tenant_id = ? AND user_id = ?`,
+      )
+      .get(tenantId, userId) as
+      | { watermark: string | null; seen: string; quiet: number }
+      | undefined;
+    if (!row) return null;
+    let seen: Record<string, string> = {};
+    try {
+      seen = JSON.parse(row.seen ?? "{}") as Record<string, string>;
+    } catch {
+      /* corrupt row: start from empty rather than fail the sweep */
+    }
+    return {
+      watermark: row.watermark ?? "",
+      seen: new Map(Object.entries(seen)),
+      quiet: row.quiet ?? 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Upsert the cursor. Best-effort: a write failure only costs a re-scan. */
+function saveCursor(
+  db: Database,
+  tenantId: string,
+  userId: string,
+  cursor: Cursor,
+): void {
+  try {
+    db.prepare(
+      `INSERT INTO projecthub_poll_cursors
+         (tenant_id, user_id, watermark, seen, quiet, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(tenant_id, user_id) DO UPDATE SET
+         watermark = excluded.watermark,
+         seen = excluded.seen,
+         quiet = excluded.quiet,
+         updated_at = excluded.updated_at`,
+    ).run(
+      tenantId,
+      userId,
+      cursor.watermark,
+      JSON.stringify(Object.fromEntries(cursor.seen)),
+      cursor.quiet,
+      Date.now(),
+    );
+  } catch {
+    /* advisory */
+  }
+}
+
 /**
  * One process-wide poller. `start()` is idempotent.
  */
 class ProjectHubPoller {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
-  private cursors = new Map<string, Cursor>();
+  /** Targets seen in the last sweep, kept for the status endpoint. */
+  private lastTargets: PollTarget[] = [];
   private intervalMs = BASE_INTERVAL_MS;
   private lastSweptCount = 0;
 
   /** How many (tenant,user) cursors are live — i.e. baselines established. */
+  /** Baselines persisted for the last sweep's targets. */
   private cursorSize(): number {
-    return this.cursors.size;
+    let n = 0;
+    for (const t of this.lastTargets) {
+      if (loadCursor(t.tenantDb, t.tenantId, t.userId)) n += 1;
+    }
+    return n;
   }
 
   snapshot(): {
@@ -85,12 +149,24 @@ class ProjectHubPoller {
     intervalSec: number;
     lastSwept: number;
     users: string[];
+    /** Per-user watermark — the newest change already accounted for. */
+    watermarks: Record<string, string>;
   } {
+    const watermarks: Record<string, string> = {};
+    const users: string[] = [];
+    for (const t of this.lastTargets) {
+      const c = loadCursor(t.tenantDb, t.tenantId, t.userId);
+      if (!c) continue;
+      const key = `${t.tenantId}/${t.userId}`;
+      users.push(key);
+      watermarks[key] = c.watermark;
+    }
     return {
-      cursors: this.cursors.size,
+      cursors: users.length,
       intervalSec: Math.round(this.intervalMs / 1000),
       lastSwept: this.lastSweptCount,
-      users: [...this.cursors.keys()].map((k) => k.replace("\u0000", "/")),
+      users,
+      watermarks,
     };
   }
   private targetProvider: (() => PollTarget[]) | null = null;
@@ -125,6 +201,7 @@ class ProjectHubPoller {
       // Always poll: notifications must not depend on who has the app open.
       const targets = this.targetProvider?.() ?? [];
       this.lastSweptCount = targets.length;
+      this.lastTargets = targets;
 
       for (const target of targets) {
         // A long tick must not overlap the next one.
@@ -153,16 +230,15 @@ class ProjectHubPoller {
 
   /** Returns 1 when something new was written, else 0. */
   private async pollOne(target: PollTarget): Promise<number> {
-    const key = liveKey(target.tenantId, target.userId);
-    const cursor = this.cursors.get(key);
+    const cursor = loadCursor(target.tenantDb, target.tenantId, target.userId);
 
     const params = new URLSearchParams();
     params.set("status_id", "*");
     params.set("sort", "updated_on:desc");
     params.set("limit", "50");
-    if (cursor?.updatedOn) {
-      // Redmine accepts >=; we filter the equal case out below.
-      params.set("updated_on", `>=${cursor.updatedOn}`);
+    if (cursor?.watermark) {
+      // Redmine accepts >=; the fingerprint filter drops the equal case.
+      params.set("updated_on", `>=${cursor.watermark}`);
     }
 
     const url =
@@ -189,59 +265,63 @@ class ProjectHubPoller {
     if (issues.length === 0) return 0;
 
     const newest = issues[0]?.updated_on ?? "";
-    const firstRun = !cursor;
 
-    if (firstRun) {
-      // Baseline only: don't notify for history the user already knows.
-      const notified = new Map<string, string>();
+    // ── First sighting: record the watermark, notify nothing. ──
+    if (!cursor) {
+      const seen = new Map<string, string>();
       for (const i of issues) {
-        notified.set(String(i.id), `${i.updated_on ?? ""}|${i.status?.name ?? ""}`);
+        seen.set(String(i.id), fpOf(i));
       }
-      this.cursors.set(key, { updatedOn: newest, quiet: 0, notified });
+      saveCursor(target.tenantDb, target.tenantId, target.userId, {
+        watermark: newest,
+        seen,
+        quiet: 0,
+      });
       log.info(
         `baseline ${target.tenantId}/${target.userId}: ` +
-          `${issues.length} issue(s), newest=${newest || "n/a"}`,
+          `${issues.length} issue(s), watermark=${newest || "n/a"}`,
       );
       return 0;
     }
 
-    // Candidates: anything at or after the cursor (Redmine's >=).
-    // The fingerprint below decides what is actually new.
+    // ── Later sweeps: only strictly-newer-than-watermark counts. ──
     const candidates = issues.filter(
-      (i) => (i.updated_on ?? "") >= cursor.updatedOn,
+      (i) => (i.updated_on ?? "") > cursor.watermark,
     );
 
     const toNotify: typeof candidates = [];
     for (const issue of candidates) {
       const id = String(issue.id);
-      const fp = `${issue.updated_on ?? ""}|${issue.status?.name ?? ""}`;
-      if (cursor.notified.get(id) === fp) continue; // same version, seen it
+      const fp = fpOf(issue);
+      if (cursor.seen.get(id) === fp) continue; // this version is old news
+      cursor.seen.set(id, fp);
       toNotify.push(issue);
-      cursor.notified.set(id, fp);
     }
+
+    // Advance the watermark even when nothing was notifiable, so the
+    // query window stays small on the next sweep.
+    if (newest > cursor.watermark) cursor.watermark = newest;
 
     if (toNotify.length === 0) {
       cursor.quiet += 1;
-      // Still advance the cursor so the window does not grow forever.
-      if (newest > cursor.updatedOn) cursor.updatedOn = newest;
+      saveCursor(target.tenantDb, target.tenantId, target.userId, cursor);
       return 0;
     }
 
-    if (newest > cursor.updatedOn) cursor.updatedOn = newest;
     cursor.quiet = 0;
 
-    // Cap the memory: keep the fingerprints of the issues we still see.
-    if (cursor.notified.size > 500) {
+    // Keep `seen` bounded: retain fingerprints of issues still listed.
+    if (cursor.seen.size > 500) {
       const live = new Set(issues.map((i) => String(i.id)));
-      for (const id of cursor.notified.keys()) {
-        if (!live.has(id)) cursor.notified.delete(id);
+      for (const id of cursor.seen.keys()) {
+        if (!live.has(id)) cursor.seen.delete(id);
       }
     }
+    saveCursor(target.tenantDb, target.tenantId, target.userId, cursor);
 
     // One notification per issue, newest ten only — a bulk import must
     // not flood the bell.
     for (const issue of toNotify.slice(0, 10)) {
-      // Skip statuses nobody wants pinging about.
       if (issue.status?.name === "已关闭" || issue.status?.name === "已解决") {
         continue;
       }
@@ -261,6 +341,15 @@ class ProjectHubPoller {
   }
 }
 
+/** Fingerprint of one issue version: updated_on plus status. */
+function fpOf(issue: {
+  updated_on?: string;
+  status?: { name?: string };
+}): string {
+  return `${issue.updated_on ?? ""}|${issue.status?.name ?? ""}`;
+}
+
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -273,6 +362,7 @@ export function pollerStatus(): {
   intervalSec: number;
   lastSwept: number;
   users: string[];
+  watermarks: Record<string, string>;
 } {
   return projectHubPoller.snapshot();
 }

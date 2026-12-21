@@ -32,6 +32,7 @@ import * as sessionLastModel from "./020-session-last-model.js";
 import * as userMcpServers from "./021-user-mcp-servers.js";
 import * as boardSharing from "./022-board-sharing.js";
 import * as notifications from "./023-notifications.js";
+import * as projecthubPollCursor from "./024-projecthub-poll-cursor.js";
 
 import { createLogger } from "../../setup/logger.js";
 
@@ -68,6 +69,7 @@ export const MIGRATIONS: Migration[] = [
   { id: userMcpServers.ID, up: userMcpServers.up },
   { id: boardSharing.ID, up: boardSharing.up },
   { id: notifications.ID, up: notifications.up },
+  { id: projecthubPollCursor.ID, up: projecthubPollCursor.up },
 ];
 
 const ENSURE_MIGRATIONS_TABLE = `
