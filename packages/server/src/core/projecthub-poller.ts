@@ -6,12 +6,14 @@
 // requests, so a tick costs one HTTP call at a time and Redmine never
 // sees a burst.
 //
-// Cost control (the loop always runs — notifications must not depend on
-// whether anyone has the app open):
-//   - base 120s, doubling to 600s while nothing changes, reset on a hit
-//   - one conditional request per user per tick, filtered by updated_on
-//   - 400ms gap between users so Redmine never sees a burst
-//   - a user whose request fails or 401s is skipped, not retried hot
+// Shape: sweep → sleep → sweep. A sweep walks every tenant and every
+// user that has a key, one request at a time, then the loop sleeps and
+// the sleep length backs off when nothing was found:
+//   60s (hit) → 120s → 240s → 480s → 600s (cap, keeps drifting quietly)
+//   any hit snaps it straight back to 60s
+//
+// The loop always runs — notifications must not depend on whether anyone
+// has the app open.
 //
 // The cursor lives in memory per (tenant, user): a restart re-baselines
 // instead of replaying days of history.
@@ -22,11 +24,13 @@ import { createNotification } from "./notifications-store.js";
 const PREF_KEY = "projecthub.connection";
 
 /**
- * Runs unconditionally, so the cadence is deliberately modest:
- * base 120s, backing off to 600s while nothing changes, snapping back
- * to base the moment something does.
+ * One full sweep = every (tenant, user), then sleep. The sleep is what
+ * adapts:
+ *   60s after a sweep that found changes (stay responsive)
+ *   doubles on each quiet sweep: 120s → 240s → 480s → 600s (cap)
+ * A single hit resets it to the base.
  */
-const BASE_INTERVAL_MS = 120_000;
+const BASE_INTERVAL_MS = 60_000;
 const MAX_INTERVAL_MS = 600_000;
 /** Gap between per-user requests inside one tick (avoids a burst). */
 const REQUEST_GAP_MS = 400;
