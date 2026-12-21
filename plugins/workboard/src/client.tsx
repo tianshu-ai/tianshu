@@ -543,6 +543,20 @@ function WorkboardPanel(_props: PanelProps) {
   const [projectFilter, setProjectFilter] = useState<string>("");
   const [viewMode, setViewMode] = usePersistedViewMode();
   const [selected, setSelected] = useState<Task | null>(null);
+  /** Task to flash after arriving from a notification. */
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onNav = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ refId?: string }>).detail;
+      const id = detail?.refId?.split("@")[0];
+      if (!id) return;
+      setFocusTaskId(id);
+      window.setTimeout(() => setFocusTaskId(null), 5000);
+    };
+    window.addEventListener("tianshu:navigate-ref", onNav);
+    return () => window.removeEventListener("tianshu:navigate-ref", onNav);
+  }, []);
 
   // Sync selected task with latest data
   useEffect(() => {
@@ -641,6 +655,7 @@ function WorkboardPanel(_props: PanelProps) {
             {BOARD_COLUMNS.map((col) => (
               <KanbanColumn
                 key={col.status}
+                focusTaskId={focusTaskId}
                 column={col}
                 tasks={(visibleTasks ?? [])
                   .filter((t) => t.status === col.status)
@@ -711,6 +726,23 @@ function WorkboardAdminPage(_props: AdminPageProps) {
   const [projectFilter, setProjectFilter] = useState<string>("");
   const [selected, setSelected] = useState<Task | null>(null);
   const [viewMode, setViewMode] = usePersistedViewMode();
+  /** Task to flash after arriving from a notification. */
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
+
+  // Task notifications land on the board, where the card may be in a
+  // collapsed column or filtered out by project — highlight it so the
+  // eye finds it without hunting.
+  useEffect(() => {
+    const onNav = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ refId?: string }>).detail;
+      const id = detail?.refId?.split("@")[0];
+      if (!id) return;
+      setFocusTaskId(id);
+      window.setTimeout(() => setFocusTaskId(null), 5000);
+    };
+    window.addEventListener("tianshu:navigate-ref", onNav);
+    return () => window.removeEventListener("tianshu:navigate-ref", onNav);
+  }, []);
 
   // Re-sync the modal's task with the latest reload (or close it if the
   // task was deleted out from under us).
@@ -883,6 +915,7 @@ function KanbanColumn({
   allTasks,
   busyId,
   compact,
+  focusTaskId,
   onAddTask,
   onPatchTask,
   onDeleteTask,
@@ -900,6 +933,8 @@ function KanbanColumn({
   allTasks: Task[];
   busyId: string | null;
   compact?: boolean;
+  /** Task to ring after arriving from a notification. */
+  focusTaskId?: string | null;
   onAddTask: (input: AddTaskInput) => void;
   /** Card-initiated patches - e.g. the "Retry" button on a
    *  stalled-label chip clears the label so the pool re-claims. */
@@ -981,6 +1016,7 @@ function KanbanColumn({
             meta={computeMeta(t, taskById)}
             busy={busyId === t.id}
             compact={compact}
+            focused={focusTaskId === String(t.id)}
             agentNames={agentNames}
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}
@@ -1050,6 +1086,7 @@ const BoardCard = memo(function BoardCard({
   meta,
   busy,
   compact,
+  focused,
   agentNames,
   onDragStart,
   onDragEnd,
@@ -1060,6 +1097,8 @@ const BoardCard = memo(function BoardCard({
   meta: TaskMeta;
   busy: boolean;
   compact?: boolean;
+  /** Ring this card after arriving from a notification. */
+  focused?: boolean;
   /** Slug → worker display name. The card pulls the assignee
    *  label from this map; missing entries fall back to the slug. */
   agentNames: Map<string, string>;
@@ -1096,6 +1135,11 @@ const BoardCard = memo(function BoardCard({
     task.status === "in_progress";
   return (
     <li
+      ref={
+        focused
+          ? (el) => el?.scrollIntoView({ block: "center", behavior: "smooth" })
+          : undefined
+      }
       draggable
       onDragStart={(e) => {
         // Visual feedback: dim the card while dragging.
@@ -1119,7 +1163,9 @@ const BoardCard = memo(function BoardCard({
         meta.blocked
           ? "border-indigo-500/40"
           : "border-border-subtle"
-      } ${hasMore ? "cursor-pointer" : "cursor-grab"} ${busy ? "opacity-60" : ""}`}
+      } ${hasMore ? "cursor-pointer" : "cursor-grab"} ${busy ? "opacity-60" : ""}${
+        focused ? " bg-accent/15 ring-2 ring-accent/60" : ""
+      }`}
     >
       <div className="px-2 py-1.5 flex items-start gap-1.5">
         <button
