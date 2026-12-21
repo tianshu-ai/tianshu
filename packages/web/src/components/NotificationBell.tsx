@@ -12,6 +12,7 @@
 //   fg-*        — text ladder
 
 import { useEffect, useRef, useState } from "react";
+import { Bell, BellRing } from "lucide-react";
 import {
   useNotificationStore,
   type AppNotification,
@@ -91,19 +92,7 @@ export default function NotificationBell({
         aria-label="通知"
         title="通知"
       >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-          <path d="M13.7 21a2 2 0 0 1-3.4 0" />
-        </svg>
+        {unread > 0 ? <BellRing size={16} /> : <Bell size={16} />}
         {unread > 0 && (
           <span
             className="absolute bottom-0.5 right-0.5 min-w-[13px] rounded-full px-1 text-center text-[8px] font-medium leading-[13px] text-fg-on-accent"
@@ -157,8 +146,8 @@ export default function NotificationBell({
               </div>
             )}
             {!loading && items.length === 0 && (
-              <div className="flex flex-col items-center gap-1.5 px-3 py-9">
-                <span className="text-[18px] opacity-40">🔔</span>
+              <div className="flex flex-col items-center gap-2 px-3 py-9">
+                <Bell size={20} className="text-fg-fainter opacity-50" />
                 <span className="text-[11.5px] text-fg-faint">暂无通知</span>
               </div>
             )}
