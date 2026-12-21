@@ -1,10 +1,21 @@
 // Bell button + dropdown — the notification center.
 //
 // Sits in the chat top bar. Badge shows the unread count; opening the
-// menu fetches the latest page and marks the visible rows read on close.
+// menu fetches the latest page and marks rows read on click.
+//
+// Every colour comes from the semantic token set so all three themes
+// (dark / light / classical) work without a branch here:
+//   surface     — opaque panel background
+//   bg-raised   — row hover, ghost button hover
+//   border-subtle — dividers
+//   accent      — unread dot, badge fill
+//   fg-*        — text ladder
 
 import { useEffect, useRef, useState } from "react";
-import { useNotificationStore, type AppNotification } from "../stores/notification-center-store";
+import {
+  useNotificationStore,
+  type AppNotification,
+} from "../stores/notification-center-store";
 
 function relativeTime(ms: number): string {
   const diff = Math.max(0, Date.now() - ms);
@@ -18,6 +29,7 @@ function relativeTime(ms: number): string {
   return new Date(ms).toLocaleDateString();
 }
 
+/** Kind → glyph. Emoji keeps the same look across themes. */
 function iconFor(kind: string): string {
   switch (kind) {
     case "task_done": return "✅";
@@ -44,14 +56,12 @@ export default function NotificationBell({
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
 
-  // Load once on mount so the badge is right without opening the menu.
   useEffect(() => {
     void refresh();
     const t = setInterval(() => void refresh(), 30_000);
     return () => clearInterval(t);
   }, [refresh]);
 
-  // Close on outside click.
   useEffect(() => {
     if (!open) return;
     const onDown = (ev: MouseEvent) => {
@@ -77,18 +87,27 @@ export default function NotificationBell({
           setOpen((v) => !v);
           if (!open) void refresh();
         }}
-        className="relative flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-raised)]"
+        className="relative rounded-lg p-1.5 text-fg-muted transition-colors hover:bg-bg-raised hover:text-fg-default"
         aria-label="通知"
         title="通知"
       >
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
           <path d="M13.7 21a2 2 0 0 1-3.4 0" />
         </svg>
         {unread > 0 && (
           <span
-            className="absolute bottom-0 right-0 min-w-[13px] rounded-full px-[3px] text-center text-[8px] font-medium leading-[13px] text-white"
-            style={{ background: "var(--accent-cinnabar, #ba1e0f)" }}
+            className="absolute bottom-0.5 right-0.5 min-w-[13px] rounded-full px-1 text-center text-[8px] font-medium leading-[13px] text-fg-on-accent"
+            style={{ background: "var(--color-accent)" }}
           >
             {unread > 99 ? "99+" : unread}
           </span>
@@ -97,67 +116,91 @@ export default function NotificationBell({
 
       {open && (
         <div
-          className="absolute right-0 top-10 z-50 w-[360px] overflow-hidden rounded-lg border shadow-xl"
+          className="absolute right-0 top-9 z-50 w-[360px] overflow-hidden rounded-xl border shadow-2xl"
           style={{
-            background: "var(--bg-card, #faf6ee)",
-            borderColor: "var(--border-subtle, rgba(0,0,0,.08))",
+            background: "var(--color-bg-surface)",
+            borderColor: "var(--color-border-default)",
+            boxShadow: "0 12px 32px rgba(0,0,0,.28)",
           }}
         >
-          <div className="flex items-center justify-between px-3 py-2">
-            <span className="text-[12.5px] font-medium">通知</span>
+          {/* Header */}
+          <div className="flex items-center justify-between px-3.5 py-2.5">
+            <span className="text-[12.5px] font-medium text-fg-default">
+              通知
+              {unread > 0 && (
+                <span className="ml-1.5 text-[11px] font-normal text-fg-faint">
+                  {unread} 条未读
+                </span>
+              )}
+            </span>
             <button
               type="button"
               onClick={() => void markAllRead()}
-              className="rounded px-1.5 py-1 text-[11.5px] hover:bg-[var(--bg-raised)]"
-              style={{ color: "var(--accent-cinnabar, #ba1e0f)" }}
+              disabled={unread === 0}
+              className="rounded px-1.5 py-0.5 text-[11.5px] transition-colors hover:bg-bg-raised disabled:opacity-40"
+              style={{ color: "var(--color-accent)" }}
             >
               全部已读
             </button>
           </div>
 
-          <div className="max-h-[420px] overflow-y-auto">
+          <div
+            className="h-px w-full"
+            style={{ background: "var(--color-border-subtle)" }}
+          />
+
+          {/* Rows */}
+          <div className="max-h-[400px] overflow-y-auto">
             {loading && items.length === 0 && (
-              <div className="px-3 py-6 text-center text-[11.5px] text-[var(--text-muted)]">
+              <div className="px-3 py-8 text-center text-[11.5px] text-fg-faint">
                 加载中…
               </div>
             )}
             {!loading && items.length === 0 && (
-              <div className="px-3 py-6 text-center text-[11.5px] text-[var(--text-muted)]">
-                暂无通知
+              <div className="flex flex-col items-center gap-1.5 px-3 py-9">
+                <span className="text-[18px] opacity-40">🔔</span>
+                <span className="text-[11.5px] text-fg-faint">暂无通知</span>
               </div>
             )}
-            {items.map((n) => (
-              <button
-                key={n.id}
-                type="button"
-                onClick={() => handleRow(n)}
-                className="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-[var(--bg-raised)]"
-                style={{
-                  borderTop: "0.5px solid var(--border-subtle, rgba(0,0,0,.06))",
-                  opacity: n.readAt ? 0.62 : 1,
-                }}
-              >
-                <span className="mt-[1px] text-[13px]">{iconFor(n.kind)}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12.5px] font-medium">
-                    {n.title}
-                  </span>
-                  {n.body && (
-                    <span className="mt-0.5 block line-clamp-2 text-[11px] text-[var(--text-muted)]">
-                      {n.body}
-                    </span>
-                  )}
-                  <span className="mt-0.5 block text-[10px] text-[var(--text-muted)] opacity-70">
-                    {relativeTime(n.createdAt)}
-                  </span>
-                </span>
-                {!n.readAt && (
-                  <span
-                    className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ background: "var(--accent-cinnabar, #ba1e0f)" }}
+
+            {items.map((n, i) => (
+              <div key={n.id}>
+                {i > 0 && (
+                  <div
+                    className="h-px w-full"
+                    style={{ background: "var(--color-border-subtle)" }}
                   />
                 )}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleRow(n)}
+                  className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-bg-raised"
+                  style={{ opacity: n.readAt ? 0.6 : 1 }}
+                >
+                  <span className="mt-[1px] shrink-0 text-[13px] leading-5">
+                    {iconFor(n.kind)}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] font-medium text-fg-default">
+                      {n.title}
+                    </span>
+                    {n.body && (
+                      <span className="mt-0.5 line-clamp-2 block text-[11px] leading-[1.5] text-fg-muted">
+                        {n.body}
+                      </span>
+                    )}
+                    <span className="mt-1 block text-[10px] text-fg-fainter">
+                      {relativeTime(n.createdAt)}
+                    </span>
+                  </span>
+                  {!n.readAt && (
+                    <span
+                      className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ background: "var(--color-accent)" }}
+                    />
+                  )}
+                </button>
+              </div>
             ))}
           </div>
         </div>
