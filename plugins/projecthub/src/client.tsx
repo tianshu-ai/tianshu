@@ -1354,6 +1354,13 @@ const exports: PluginClientExports = {
 
 export default exports;
 
+
+// ── Issue detail drawer ──
+//
+// Layout follows Redmine's issue page: header with id + status + actions,
+// an author strip, a two-column attribute table, then a stack of ruled
+// sections (描述 / 子任务 / 相关问题) and the journal feed underneath.
+
 /** "2026-12-21T15:52:53Z" → "12-21 23:52" (local, compact). */
 function fmtTime(iso: string | undefined): string {
   if (!iso) return "";
@@ -1363,11 +1370,15 @@ function fmtTime(iso: string | undefined): string {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-// ── Issue detail drawer ──
-//
-// Mirrors the Redmine detail view: header (id, subject, status, priority,
-// assignee, dates) plus the journal/comments feed. Opened by clicking a
-// row; the list stays mounted behind it.
+/** "2026-12-21T15:52:53Z" → "2026-12-21" (date only, for date fields). */
+function fmtDate(v: string | undefined): string {
+  if (!v) return "";
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return v.slice(0, 10);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 function IssueDetailDrawer({
   issueId,
   onClose,
@@ -1378,6 +1389,7 @@ function IssueDetailDrawer({
   const [detail, setDetail] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"notes" | "history">("notes");
 
   useEffect(() => {
     let alive = true;
@@ -1397,7 +1409,6 @@ function IssueDetailDrawer({
     };
   }, [issueId]);
 
-  // Esc closes.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -1406,144 +1417,139 @@ function IssueDetailDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const notes = (detail?.journals ?? []).filter(
+    (j: any) => j.notes && j.notes.trim().length > 0,
+  );
+
   return (
     <div className="absolute inset-0 z-20 flex flex-col bg-bg-surface">
-      <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
+      {/* ── Toolbar ── */}
+      <div className="flex h-8 items-center gap-1.5 border-b border-border-subtle px-2 text-[11.5px]">
         <button
           onClick={onClose}
-          className="rounded p-1 text-fg-muted hover:bg-bg-raised hover:text-fg-default"
+          className="rounded p-1 text-fg-muted transition-colors hover:bg-bg-raised hover:text-fg-default"
           title="返回"
         >
-          <ChevronLeft size={16} />
+          <ChevronLeft size={15} />
         </button>
-        <span className="truncate text-[13px] font-medium">
-          {loading ? "加载中…" : detail ? `#${detail.id}` : "问题详情"}
-        </span>
-        {detail?.webUrl && (
-          <a
-            href={detail.webUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="ml-auto rounded p-1 text-fg-fainter hover:bg-bg-raised hover:text-fg-muted"
-            title="在 Redmine 中打开"
-          >
-            <ExternalLink size={14} />
-          </a>
+        <span className="text-fg-muted">工作</span>
+        <span className="font-mono text-fg-fainter">#{detail?.id ?? issueId}</span>
+        {detail?.status && (
+          <span className="rounded-sm bg-bg-raised px-1.5 py-0.5 text-[10.5px] text-fg-muted">
+            {detail.status}
+          </span>
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3.5 py-3">
+      <div className="flex-1 overflow-y-auto">
+        {loading && (
+          <div className="flex items-center justify-center py-10">
+            <Loader2 size={16} className="animate-spin text-fg-faint" />
+          </div>
+        )}
+
         {error && (
-          <div className="rounded-md border border-danger/40 bg-danger/10 px-2 py-1.5 text-[12px] text-danger">
+          <div className="m-3 rounded border border-danger/40 bg-danger/10 px-2 py-1.5 text-[12px] text-danger">
             {error}
           </div>
         )}
 
         {detail && (
           <>
-            <h2 className="text-[13.5px] font-medium leading-snug text-fg-default">
-              {detail.subject}
-            </h2>
-
-            <div className="mt-2.5 grid grid-cols-[52px_1fr] gap-x-2 gap-y-1 text-[11.5px]">
-              <span className="text-fg-faint">状态</span>
-              <span className="flex items-center gap-1.5 text-fg-default">
-                <IssueStatusIcon status={detail.status} />
-                {detail.status}
-              </span>
-
-              {detail.priority && (
-                <>
-                  <span className="text-fg-faint">优先级</span>
-                  <span className="text-fg-default">{detail.priority}</span>
-                </>
-              )}
-              {detail.tracker && (
-                <>
-                  <span className="text-fg-faint">类型</span>
-                  <span className="text-fg-default">{detail.tracker}</span>
-                </>
-              )}
-              {detail.assignee && (
-                <>
-                  <span className="text-fg-faint">负责人</span>
-                  <span className="text-fg-default">{detail.assignee}</span>
-                </>
-              )}
-              {detail.project?.name && (
-                <>
-                  <span className="text-fg-faint">项目</span>
-                  <span className="text-fg-default">{detail.project.name}</span>
-                </>
-              )}
-              {detail.startDate && (
-                <>
-                  <span className="text-fg-faint">开始</span>
-                  <span className="text-fg-default">{fmtTime(detail.startDate)}</span>
-                </>
-              )}
-              {detail.dueDate && (
-                <>
-                  <span className="text-fg-faint">截止</span>
-                  <span className="text-fg-default">{fmtTime(detail.dueDate)}</span>
-                </>
-              )}
-              {detail.updatedAt && (
-                <>
-                  <span className="text-fg-faint">更新</span>
-                  <span className="text-fg-muted">{fmtTime(detail.updatedAt)}</span>
-                </>
-              )}
+            {/* ── Author strip ── */}
+            <div className="border-b border-border-subtle px-3.5 py-2.5">
+              <div className="flex items-baseline gap-2">
+                <span className="text-[13px] font-medium leading-snug text-fg-default">
+                  {detail.subject}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[10.5px] text-fg-fainter">
+                <span className="font-medium text-fg-muted">{detail.author || "—"}</span>
+                <span>添加于 {fmtTime(detail.createdAt)}</span>
+                <span className="opacity-50">·</span>
+                <span>更新于 {fmtTime(detail.updatedAt)}</span>
+                {detail.webUrl && (
+                  <>
+                    <span className="opacity-50">·</span>
+                    <a
+                      href={detail.webUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 hover:text-fg-muted"
+                    >
+                      在 Redmine 打开 <ExternalLink size={9} />
+                    </a>
+                  </>
+                )}
+              </div>
             </div>
 
-            {detail.description && (
-              <div className="mt-3.5">
-                <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-wide text-fg-faint">
-                  描述
-                </div>
-                <div className="whitespace-pre-wrap border-l-2 border-border-subtle/60 pl-2.5 py-0.5 text-[12px] leading-[1.65] text-fg-default">
-                  {detail.description}
-                </div>
+            {/* ── Attributes: two columns, like Redmine ── */}
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 border-b border-border-subtle px-3.5 py-2.5 text-[11.5px]">
+              <div className="flex gap-2">
+                <span className="w-[62px] shrink-0 text-fg-faint">状态</span>
+                <span className="flex items-center gap-1 text-fg-default">
+                  <IssueStatusIcon status={detail.status} />
+                  {detail.status}
+                </span>
               </div>
-            )}
-
-            {(detail.journals?.length ?? 0) > 0 && (
-              <div className="mt-4">
-                <div className="mb-2 text-[10.5px] font-medium uppercase tracking-wide text-fg-faint">
-                  动态
-                </div>
-                <div className="flex flex-col">
-                  {detail.journals
-                    // An empty journal entry is just a status flip with no
-                    // note — it renders as a header with nothing under it.
-                    .filter((j: any) => j.notes && j.notes.trim().length > 0)
-                    .map((j: any) => (
-                      <div
-                        key={j.id}
-                        className="border-l-2 border-border-subtle/60 pl-2.5 py-1.5"
-                      >
-                        <div className="flex items-baseline gap-1.5 text-[10.5px] text-fg-fainter">
-                          <span className="font-medium text-fg-muted">{j.user}</span>
-                          <span>{fmtTime(j.createdAt)}</span>
-                        </div>
-                        <div className="mt-1 whitespace-pre-wrap text-[12px] leading-[1.65] text-fg-default">
-                          {j.notes}
-                        </div>
-                      </div>
-                    ))}
-                </div>
+              <div className="flex gap-2">
+                <span className="w-[70px] shrink-0 text-fg-faint">开始日期</span>
+                <span className="text-fg-default">{fmtDate(detail.startDate) || "—"}</span>
               </div>
-            )}
 
-            {(detail.children?.length ?? 0) > 0 && (
-              <div className="mt-4">
-                <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-wide text-fg-faint">
-                  子任务 · {detail.children.length}
-                </div>
-                <div className="flex flex-col gap-1">
+              <div className="flex gap-2">
+                <span className="w-[62px] shrink-0 text-fg-faint">优先级</span>
+                <span className="text-fg-default">{detail.priority || "—"}</span>
+              </div>
+              <div className="flex gap-2">
+                <span className="w-[70px] shrink-0 text-fg-faint">计划完成</span>
+                <span className="text-fg-default">{fmtDate(detail.dueDate) || "—"}</span>
+              </div>
+
+              <div className="flex gap-2">
+                <span className="w-[62px] shrink-0 text-fg-faint">指派给</span>
+                <span className="text-fg-default">{detail.assignee || "—"}</span>
+              </div>
+              <div className="flex gap-2">
+                <span className="w-[70px] shrink-0 text-fg-faint">% 完成</span>
+                <span className="text-fg-default">{detail.doneRatio ?? 0}%</span>
+              </div>
+
+              <div className="flex gap-2">
+                <span className="w-[62px] shrink-0 text-fg-faint">类型</span>
+                <span className="text-fg-default">{detail.tracker || "—"}</span>
+              </div>
+              <div className="flex gap-2">
+                <span className="w-[70px] shrink-0 text-fg-faint">项目</span>
+                <span className="truncate text-fg-default">{detail.project?.name || "—"}</span>
+              </div>
+            </div>
+
+            {/* ── 描述 ── */}
+            <div className="border-b border-border-subtle px-3.5 py-2">
+              <div className="text-[10.5px] font-medium uppercase tracking-wide text-fg-faint">
+                描述
+              </div>
+              <div className="mt-1 whitespace-pre-wrap text-[12px] leading-[1.7] text-fg-default">
+                {detail.description?.trim() || (
+                  <span className="italic text-fg-fainter">无</span>
+                )}
+              </div>
+            </div>
+
+            {/* ── 子任务 ── */}
+            <div className="border-b border-border-subtle px-3.5 py-2">
+              <div className="text-[10.5px] font-medium uppercase tracking-wide text-fg-faint">
+                子任务
+              </div>
+              {(detail.children?.length ?? 0) === 0 ? (
+                <div className="mt-1 text-[11.5px] italic text-fg-fainter">无</div>
+              ) : (
+                <div className="mt-1 flex flex-col gap-0.5">
                   {detail.children.map((c: any) => (
-                    <div key={c.id} className="flex gap-1.5 text-[12px]">
-                      <span className="font-mono text-fg-fainter">#{c.id}</span>
+                    <div key={c.id} className="flex items-baseline gap-1.5 text-[12px]">
+                      <span className="font-mono text-[10.5px] text-fg-fainter">#{c.id}</span>
                       <span className="truncate text-fg-default">{c.subject}</span>
                       <span className="ml-auto shrink-0 text-[10.5px] text-fg-fainter">
                         {c.status}
@@ -1551,8 +1557,74 @@ function IssueDetailDrawer({
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
+
+            {/* ── Journal tabs ── */}
+            <div className="flex items-center gap-1 border-b border-border-subtle px-3.5 py-1.5">
+              {[
+                { id: "notes", label: "说明" },
+                { id: "history", label: "历史记录" },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setTab(t.id as "notes" | "history")}
+                  className={`rounded-sm px-2 py-0.5 text-[11.5px] transition-colors ${
+                    tab === t.id
+                      ? "bg-bg-raised text-fg-default"
+                      : "text-fg-faint hover:text-fg-muted"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="px-3.5 py-2">
+              {tab === "notes" ? (
+                notes.length === 0 ? (
+                  <div className="py-3 text-center text-[11.5px] italic text-fg-fainter">
+                    暂无说明
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {notes.map((j: any) => (
+                      <div key={j.id}>
+                        <div className="flex items-baseline gap-1.5 text-[10.5px] text-fg-fainter">
+                          <span className="font-medium text-fg-muted">{j.user}</span>
+                          <span>更新于 {fmtTime(j.createdAt)}</span>
+                        </div>
+                        <div className="mt-1 whitespace-pre-wrap rounded-sm bg-bg-raised/40 px-2.5 py-1.5 text-[12px] leading-[1.7] text-fg-default">
+                          {j.notes}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <div className="flex flex-col gap-1">
+                  {(detail.journals ?? []).map((j: any) => (
+                    <div
+                      key={j.id}
+                      className="flex items-baseline gap-2 border-b border-border-subtle/40 py-1 text-[11.5px] last:border-b-0"
+                    >
+                      <span className="w-[52px] shrink-0 text-fg-muted">{j.user}</span>
+                      <span className="text-fg-default">
+                        {j.notes ? "添加说明" : "更新属性"}
+                      </span>
+                      <span className="ml-auto shrink-0 text-[10.5px] text-fg-fainter">
+                        {fmtTime(j.createdAt)}
+                      </span>
+                    </div>
+                  ))}
+                  {(detail.journals?.length ?? 0) === 0 && (
+                    <div className="py-3 text-center text-[11.5px] italic text-fg-fainter">
+                      暂无记录
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </>
         )}
       </div>
