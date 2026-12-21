@@ -127,9 +127,11 @@ export default function NotificationBell({
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
 
+  // Clicking a row navigates but leaves the menu open: you often want to
+  // work through several notifications, and closing on every click meant
+  // reopening the bell each time. The bell itself toggles the menu shut.
   const handleRow = (n: AppNotification) => {
     if (!n.readAt) void markRead([n.id]);
-    setOpen(false);
     onNavigate?.(n.targetTab, n);
   };
 
