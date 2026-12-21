@@ -63,11 +63,28 @@ export function createNotification(input: CreateNotificationInput): string | nul
       input.refId ?? null,
       input.sessionId ?? null,
       Date.now(),
-      input.source ?? null,
+      // Infer a source when the caller did not pass one, so the bell can
+      // pick a meaningful icon for rows written by older call sites.
+      input.source ?? inferSource(input.kind),
     );
     return id;
   } catch {
     return null;
+  }
+}
+
+/** Default source per kind, used when a caller omits it. */
+function inferSource(kind: string): string {
+  switch (kind) {
+    case "issue_changed":
+      return "projecthub";
+    case "task_done":
+    case "task_failed":
+      return "workboard";
+    case "ask_user":
+      return "chat";
+    default:
+      return "system";
   }
 }
 
@@ -112,7 +129,9 @@ export function listNotifications(
       title: String(r.title),
       body: r.body == null ? null : String(r.body),
       targetTab: String(r.target_tab ?? "chat"),
-      source: r.source == null ? null : String(r.source),
+      // Old rows predate the source column; infer so they still get a
+      // meaningful icon instead of the generic bell.
+      source: r.source == null ? inferSource(String(r.kind)) : String(r.source),
       refId: r.ref_id == null ? null : String(r.ref_id),
       sessionId: r.session_id == null ? null : String(r.session_id),
       createdAt: Number(r.created_at),

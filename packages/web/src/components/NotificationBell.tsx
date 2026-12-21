@@ -66,14 +66,29 @@ function SourceIcon({ source, kind }: { source: string | null; kind: string }) {
   return <Bell size={size} />;
 }
 
-/** Look up the icon name a plugin contributes, if any. */
+/**
+ * Icons the built-in sources show in the top bar. Kept here as a static
+ * map rather than reading the plugin manifest: the bell must render
+ * correctly before the plugin list has loaded, and for rows written
+ * before `source` existed.
+ */
+const SOURCE_ICONS: Record<string, string> = {
+  projecthub: "FolderKanban",
+  workboard: "ListTodo",
+  datasource: "Cylinder",
+  wiki: "FileText",
+  messenger: "MessageSquare",
+  chat: "MessageSquare",
+};
+
 function usePluginIcon(pluginId: string) {
   const plugins = usePluginStore((s) => s.plugins);
   const entry = plugins?.find((p) => p.id === pluginId);
   const buttons = (entry?.contributes as
     | { topBarButtons?: Array<{ icon?: string }> }
     | undefined)?.topBarButtons;
-  const name = buttons?.[0]?.icon;
+  // Prefer what the plugin actually declares, then the static map.
+  const name = buttons?.[0]?.icon ?? SOURCE_ICONS[pluginId];
   if (!name) return null;
   return ICONS_BY_NAME[name] ?? null;
 }
