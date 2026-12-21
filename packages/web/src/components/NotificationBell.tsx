@@ -183,7 +183,6 @@ export default function NotificationBell({
                   type="button"
                   onClick={() => handleRow(n)}
                   className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-bg-raised"
-                  style={{ opacity: n.readAt ? 0.6 : 1 }}
                 >
                   <span className="mt-[1px] shrink-0 text-[13px] leading-5">
                     {iconFor(n.kind)}
@@ -201,12 +200,24 @@ export default function NotificationBell({
                       {relativeTime(n.createdAt)}
                     </span>
                   </span>
-                  {!n.readAt && (
-                    <span
-                      className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ background: "var(--color-accent)" }}
-                    />
-                  )}
+                  {/* Explicit state instead of a dot — unambiguous at a
+                      glance and readable in every theme. */}
+                  <span
+                    className="mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[9.5px] leading-none"
+                    style={
+                      n.readAt
+                        ? {
+                            color: "var(--color-fg-fainter)",
+                            border: "0.5px solid var(--color-border-subtle)",
+                          }
+                        : {
+                            color: "var(--color-fg-on-accent)",
+                            background: "var(--color-accent)",
+                          }
+                    }
+                  >
+                    {n.readAt ? "已读" : "未读"}
+                  </span>
                 </button>
               </div>
             ))}
