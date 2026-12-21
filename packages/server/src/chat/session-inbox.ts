@@ -208,8 +208,8 @@ export async function enqueue(
           tenantId: ctx.tenantId,
           userId,
           kind: "task_done",
-          title: firstLine(text).replace(/^✅\s*\*\*Task completed\*\*:\s*/, "") || "任务完成",
-          body: text,
+          title: cleanNotificationText(firstLine(text)) || "任务完成",
+          body: cleanNotificationText(text),
           targetTab: "tasks",
           refId: meta?.taskId,
           sessionId: targetSessionId,
@@ -223,8 +223,8 @@ export async function enqueue(
           tenantId: ctx.tenantId,
           userId,
           kind: "task_failed",
-          title: firstLine(text).replace(/^⚠️\s*\*\*Task needs attention\*\*:\s*/, "") || "任务需要处理",
-          body: text,
+          title: cleanNotificationText(firstLine(text)) || "任务需要处理",
+          body: cleanNotificationText(text),
           targetTab: "tasks",
           refId: meta?.taskId,
           sessionId: targetSessionId,
@@ -242,6 +242,26 @@ export async function enqueue(
 /** First non-empty line, trimmed — notification titles stay short. */
 function firstLine(text: string): string {
   return (text.split("\n").find((l) => l.trim().length > 0) ?? "").trim().slice(0, 80);
+}
+
+/**
+ * Strip the markdown scaffolding these inbox messages carry: bold markers,
+ * workspace:// links, leading emoji + label ("✅ **Task completed**: ").
+ * Notifications render as plain text, so anything markdown-flavoured is
+ * just noise.
+ */
+function cleanNotificationText(text: string): string {
+  return text
+    // leading "✅ **Task completed**: " / "⚠️ **Task needs attention**: "
+    .replace(/^\s*[✅⚠️]?\s*\*\*[^*]+\*\*\s*:?\s*/u, "")
+    // bold / italic / inline-code markers
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    // [label](workspace://path) → label
+    .replace(/\[([^\]]+)\]\(workspace:\/\/[^)]*\)/g, "$1")
+    // any leftover scheme links
+    .replace(/\(workspace:\/\/[^)]*\)/g, "")
+    .trim();
 }
 
 /**

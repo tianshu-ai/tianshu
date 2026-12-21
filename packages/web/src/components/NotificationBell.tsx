@@ -30,6 +30,17 @@ function relativeTime(ms: number): string {
   return new Date(ms).toLocaleDateString();
 }
 
+/** Strip markdown that older rows may still carry. */
+function plain(text: string): string {
+  return text
+    .replace(/^\s*[✅⚠️]?\s*\*\*[^*]+\*\*\s*:?\s*/u, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\(workspace:\/\/[^)]*\)/g, "$1")
+    .replace(/\(workspace:\/\/[^)]*\)/g, "")
+    .trim();
+}
+
 /** Kind → glyph. Emoji keeps the same look across themes. */
 function iconFor(kind: string): string {
   switch (kind) {
@@ -171,11 +182,11 @@ export default function NotificationBell({
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-medium text-fg-default">
-                      {n.title}
+                      {plain(n.title)}
                     </span>
                     {n.body && (
                       <span className="mt-0.5 line-clamp-2 block text-[11px] leading-[1.5] text-fg-muted">
-                        {n.body}
+                        {plain(n.body)}
                       </span>
                     )}
                     <span className="mt-1 block text-[10px] text-fg-fainter">
