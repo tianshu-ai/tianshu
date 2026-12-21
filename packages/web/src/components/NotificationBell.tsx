@@ -233,12 +233,24 @@ export default function NotificationBell({
                       {plain(n.title)}
                     </span>
                     {n.body && (
-                      <span className="mt-0.5 line-clamp-2 block text-[11px] leading-[1.5] text-fg-muted">
+                      <span className="mt-1 line-clamp-2 block text-[11px] leading-[1.6] text-fg-muted">
                         {plain(n.body)}
                       </span>
                     )}
-                    <span className="mt-1 block text-[10px] text-fg-fainter">
-                      {relativeTime(n.createdAt)}
+                    <span className="mt-1.5 flex items-center gap-1.5 text-[10px] text-fg-fainter">
+                      <span>{relativeTime(n.createdAt)}</span>
+                      {n.targetTab === "tasks" && (
+                        <>
+                          <span className="opacity-40">·</span>
+                          <span>任务</span>
+                        </>
+                      )}
+                      {n.targetTab === "projects" && (
+                        <>
+                          <span className="opacity-40">·</span>
+                          <span>项目坊</span>
+                        </>
+                      )}
                     </span>
                   </span>
                   {/* Explicit state instead of a dot — unambiguous at a

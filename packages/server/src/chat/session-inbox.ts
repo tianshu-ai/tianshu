@@ -202,14 +202,18 @@ export async function enqueue(
     const userId = ownerUserId(ctx, targetSessionId);
     if (userId) {
       const text = message.text ?? "";
+      const meta = (message as {
+        meta?: { taskId?: string; workerAgentId?: string };
+      }).meta;
+
       if (message.kind === "task_done") {
-        const meta = (message as { meta?: { taskId?: string; workerAgentId?: string } }).meta;
+        const parsed = parseTaskEvent(text);
         createNotification({
           tenantId: ctx.tenantId,
           userId,
           kind: "task_done",
-          title: cleanNotificationText(firstLine(text)) || "任务完成",
-          body: cleanNotificationText(text),
+          title: parsed.title || "任务完成",
+          body: parsed.detail,
           targetTab: "tasks",
           source: "workboard",
           refId: meta?.taskId,
@@ -219,13 +223,13 @@ export async function enqueue(
         message.kind === "task_intervention_required" ||
         message.kind === "task_stalled"
       ) {
-        const meta = (message as { meta?: { taskId?: string } }).meta;
+        const parsed = parseTaskEvent(text);
         createNotification({
           tenantId: ctx.tenantId,
           userId,
           kind: "task_failed",
-          title: cleanNotificationText(firstLine(text)) || "任务需要处理",
-          body: cleanNotificationText(text),
+          title: parsed.title || "任务需要处理",
+          body: parsed.detail,
           targetTab: "tasks",
           source: "workboard",
           refId: meta?.taskId,
@@ -239,6 +243,47 @@ export async function enqueue(
 
   scheduleFlush(ctx, targetSessionId);
   return id;
+}
+
+/**
+ * Pull the useful parts out of a workboard inbox message.
+ *
+ * The raw text is shaped roughly like:
+ *
+ *   ✅ **Task completed**: 连通性测试:写探针文件
+ *
+ *   探针文件已写入：tmp/workboard-probe.txt，内容为「probe-ok …」
+ *
+ *   ⏱ 6s · 🤖 cap-developer
+ *   [tmp/workboard-probe.txt](workspace://tmp/workboard-probe.txt)
+ *
+ * Feeding that straight into a notification duplicates the title in the
+ * body and trails a metadata line and file links. Instead:
+ *   title  — the text after "Task completed:"
+ *   detail — the first prose paragraph, trimmed to one line, length-capped
+ */
+function parseTaskEvent(raw: string): { title: string; detail: string | null } {
+  const lines = raw.split("\n").map((l) => l.trim());
+
+  // Title: the line carrying "Task completed"/"Task needs attention".
+  const headline = lines.find((l) =>
+    /\*\*(Task completed|Task needs attention)\*\*/i.test(l),
+  ) ?? lines.find((l) => l.length > 0) ?? "";
+  const title = cleanNotificationText(
+    headline.replace(/^\s*[✅⚠️]?\s*\*\*(Task completed|Task needs attention)\*\*\s*:?\s*/iu, ""),
+  );
+
+  // Detail: the first paragraph that is not the headline, not the
+  // meta line (⏱/🤖), and not a bare file link.
+  const detail =
+    lines
+      .filter((l) => l.length > 0 && l !== headline)
+      .filter((l) => !/^[⏱🤖]/.test(l))
+      .filter((l) => !/^\[[^\]]+\]\(workspace:\/\/[^)]*\)$/.test(l))
+      .map((l) => cleanNotificationText(l))
+      .find((l) => l.length > 0) ?? "";
+
+  return { title, detail: detail.slice(0, 120) || null };
 }
 
 /** First non-empty line, trimmed — notification titles stay short. */

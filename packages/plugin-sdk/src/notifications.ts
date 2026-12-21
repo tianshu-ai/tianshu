@@ -18,7 +18,7 @@ export interface NotificationInput {
   userId: string;
   kind: NotificationKind;
   title: string;
-  body?: string;
+  body?: string | null;
   /** Where a tap should land: chat | tasks | projects | boards */
   targetTab?: string;
   /** Plugin id that raised it — the bell renders that plugin's icon. */

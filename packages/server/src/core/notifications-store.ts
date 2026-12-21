@@ -32,7 +32,7 @@ export interface CreateNotificationInput {
   userId: string;
   kind: NotificationKind;
   title: string;
-  body?: string;
+  body?: string | null;
   targetTab?: string;
   /** Plugin or host that raised it — drives the bell's icon. */
   source?: string;
