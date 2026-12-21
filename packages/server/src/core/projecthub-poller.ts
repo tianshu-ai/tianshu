@@ -38,8 +38,16 @@ const REQUEST_GAP_MS = 400;
 interface Cursor {
   /** Newest updated_on seen, ISO-ish string from Redmine. */
   updatedOn: string;
-  /** Consecutive ticks with nothing new. */
+  /** Consecutive sweeps with nothing new (drives the backoff). */
   quiet: number;
+  /**
+   * Fingerprint per issue of the last *notified* state:
+   * `${updated_on}|${status}`. Guards against re-notifying the same
+   * version when the cursor granularity is coarser than Redmine's
+   * (two issues sharing an updated_on, a re-sweep after a failure, or
+   * a clock skew that leaves the cursor behind).
+   */
+  notified: Map<string, string>;
 }
 
 export interface PollTarget {
@@ -157,21 +165,54 @@ class ProjectHubPoller {
 
     if (firstRun) {
       // Baseline only: don't notify for history the user already knows.
-      this.cursors.set(key, { updatedOn: newest, quiet: 0 });
+      const notified = new Map<string, string>();
+      for (const i of issues) {
+        notified.set(String(i.id), `${i.updated_on ?? ""}|${i.status?.name ?? ""}`);
+      }
+      this.cursors.set(key, { updatedOn: newest, quiet: 0, notified });
       return 0;
     }
 
-    // Anything strictly newer than the cursor is news.
-    const fresh = issues.filter((i) => (i.updated_on ?? "") > cursor.updatedOn);
-    if (fresh.length === 0) {
+    // Candidates: anything at or after the cursor (Redmine's >=).
+    // The fingerprint below decides what is actually new.
+    const candidates = issues.filter(
+      (i) => (i.updated_on ?? "") >= cursor.updatedOn,
+    );
+
+    const toNotify: typeof candidates = [];
+    for (const issue of candidates) {
+      const id = String(issue.id);
+      const fp = `${issue.updated_on ?? ""}|${issue.status?.name ?? ""}`;
+      if (cursor.notified.get(id) === fp) continue; // same version, seen it
+      toNotify.push(issue);
+      cursor.notified.set(id, fp);
+    }
+
+    if (toNotify.length === 0) {
       cursor.quiet += 1;
+      // Still advance the cursor so the window does not grow forever.
+      if (newest > cursor.updatedOn) cursor.updatedOn = newest;
       return 0;
     }
 
-    cursor.updatedOn = newest;
+    if (newest > cursor.updatedOn) cursor.updatedOn = newest;
     cursor.quiet = 0;
 
-    for (const issue of fresh.slice(0, 10)) {
+    // Cap the memory: keep the fingerprints of the issues we still see.
+    if (cursor.notified.size > 500) {
+      const live = new Set(issues.map((i) => String(i.id)));
+      for (const id of cursor.notified.keys()) {
+        if (!live.has(id)) cursor.notified.delete(id);
+      }
+    }
+
+    // One notification per issue, newest ten only — a bulk import must
+    // not flood the bell.
+    for (const issue of toNotify.slice(0, 10)) {
+      // Skip statuses nobody wants pinging about.
+      if (issue.status?.name === "已关闭" || issue.status?.name === "已解决") {
+        continue;
+      }
       createNotification({
         tenantId: target.tenantId,
         userId: target.userId,
@@ -220,11 +261,14 @@ export function collectPollTargets(
           baseUrl?: string;
         };
         if (!cfg.apiKey) continue;
+        const baseUrl = cfg.baseUrl ?? t.baseUrl ?? "";
+        // No reachable tracker for this tenant → nothing to poll.
+        if (!baseUrl) continue;
         out.push({
           tenantId: t.tenantId,
           tenantDb: t.db,
           userId: row.user_id,
-          baseUrl: cfg.baseUrl ?? t.baseUrl ?? "",
+          baseUrl,
           apiKey: cfg.apiKey,
         });
       } catch {
