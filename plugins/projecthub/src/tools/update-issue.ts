@@ -50,13 +50,15 @@ export function makeUpdateIssueTool(
         }
         const ok = warnings.length === 0;
         notify?.();
+        // The tool parameter is `id`; use the re-fetched issue for the
+        // readable values (status name, not the raw status id).
         notifyUser?.(
           ctx.userId,
-          `问题 #${a.issue_id} 已更新`,
-          [a.subject, a.status_id ? `状态 → ${a.status_id}` : null]
+          `问题 #${a.id} 已更新`,
+          [after.subject ?? a.subject, after.status ? `状态 → ${after.status}` : null]
             .filter(Boolean)
             .join(" · ") || undefined,
-          String(a.issue_id ?? ""),
+          String(a.id ?? ""),
         );
         return {
           ok,
