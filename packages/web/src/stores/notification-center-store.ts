@@ -19,13 +19,23 @@ export interface AppNotification {
   readAt: number | null;
 }
 
+export interface PollerStatus {
+  cursors: number;
+  intervalSec: number;
+  lastSwept: number;
+  users: string[];
+}
+
 interface NotificationState {
   items: AppNotification[];
   unread: number;
   loading: boolean;
   error: string | null;
+  /** Issue poller state: has the first baseline sweep run yet? */
+  poller: PollerStatus | null;
 
   refresh: () => Promise<void>;
+  refreshPoller: () => Promise<void>;
   markRead: (ids?: string[]) => Promise<void>;
   markAllRead: () => Promise<void>;
   /** Called by the WS layer when the server pushes a new notification. */
@@ -47,6 +57,16 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   unread: 0,
   loading: false,
   error: null,
+  poller: null,
+
+  refreshPoller: async () => {
+    try {
+      const data = await api<PollerStatus>("/api/notifications/poller");
+      set({ poller: data });
+    } catch {
+      /* poller status is diagnostic */
+    }
+  },
 
   refresh: async () => {
     set({ loading: true, error: null });
@@ -55,6 +75,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         "/api/notifications?limit=50",
       );
       set({ items: data.notifications, unread: data.unread, loading: false });
+      void get().refreshPoller();
     } catch (err) {
       set({
         loading: false,

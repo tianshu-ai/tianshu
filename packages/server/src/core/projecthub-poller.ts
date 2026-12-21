@@ -20,6 +20,7 @@
 
 import type { Database } from "better-sqlite3";
 import { createNotification } from "./notifications-store.js";
+import { createLogger } from "../setup/logger.js";
 
 const PREF_KEY = "projecthub.connection";
 
@@ -58,6 +59,8 @@ export interface PollTarget {
   apiKey: string;
 }
 
+const log = createLogger("projecthub-poller");
+
 function liveKey(tenantId: string, userId: string): string {
   return `${tenantId}\u0000${userId}`;
 }
@@ -70,6 +73,26 @@ class ProjectHubPoller {
   private running = false;
   private cursors = new Map<string, Cursor>();
   private intervalMs = BASE_INTERVAL_MS;
+  private lastSweptCount = 0;
+
+  /** How many (tenant,user) cursors are live — i.e. baselines established. */
+  private cursorSize(): number {
+    return this.cursors.size;
+  }
+
+  snapshot(): {
+    cursors: number;
+    intervalSec: number;
+    lastSwept: number;
+    users: string[];
+  } {
+    return {
+      cursors: this.cursors.size,
+      intervalSec: Math.round(this.intervalMs / 1000),
+      lastSwept: this.lastSweptCount,
+      users: [...this.cursors.keys()].map((k) => k.replace("\u0000", "/")),
+    };
+  }
   private targetProvider: (() => PollTarget[]) | null = null;
 
   start(targetProvider: () => PollTarget[]): void {
@@ -101,6 +124,7 @@ class ProjectHubPoller {
     try {
       // Always poll: notifications must not depend on who has the app open.
       const targets = this.targetProvider?.() ?? [];
+      this.lastSweptCount = targets.length;
 
       for (const target of targets) {
         // A long tick must not overlap the next one.
@@ -116,10 +140,14 @@ class ProjectHubPoller {
       this.running = false;
     }
 
-    // Adaptive backoff: quiet ticks stretch the interval.
+    // Adaptive backoff: quiet sweeps stretch the interval.
     const next = changed > 0
       ? BASE_INTERVAL_MS
       : Math.min(this.intervalMs * 2, MAX_INTERVAL_MS);
+    log.info(
+      `sweep done: ${this.lastSweptCount} target(s), ${changed} with news, ` +
+        `baselined=${this.cursorSize()}, next in ${Math.round(next / 1000)}s`,
+    );
     this.schedule(next);
   }
 
@@ -170,6 +198,10 @@ class ProjectHubPoller {
         notified.set(String(i.id), `${i.updated_on ?? ""}|${i.status?.name ?? ""}`);
       }
       this.cursors.set(key, { updatedOn: newest, quiet: 0, notified });
+      log.info(
+        `baseline ${target.tenantId}/${target.userId}: ` +
+          `${issues.length} issue(s), newest=${newest || "n/a"}`,
+      );
       return 0;
     }
 
@@ -234,6 +266,16 @@ function sleep(ms: number): Promise<void> {
 }
 
 export const projectHubPoller = new ProjectHubPoller();
+
+/** Snapshot for `/api/notifications/poller` — is the baseline done yet? */
+export function pollerStatus(): {
+  cursors: number;
+  intervalSec: number;
+  lastSwept: number;
+  users: string[];
+} {
+  return projectHubPoller.snapshot();
+}
 
 /**
  * Enumerate every (tenant, user) that has a usable ProjectHub binding.

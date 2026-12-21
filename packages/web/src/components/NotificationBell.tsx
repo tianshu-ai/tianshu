@@ -64,6 +64,7 @@ export default function NotificationBell({
   const refresh = useNotificationStore((s) => s.refresh);
   const markRead = useNotificationStore((s) => s.markRead);
   const markAllRead = useNotificationStore((s) => s.markAllRead);
+  const poller = useNotificationStore((s) => s.poller);
 
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -160,6 +161,13 @@ export default function NotificationBell({
               <div className="flex flex-col items-center gap-2 px-3 py-9">
                 <Bell size={20} className="text-fg-fainter opacity-50" />
                 <span className="text-[11.5px] text-fg-faint">暂无通知</span>
+                {poller && poller.cursors === 0 && (
+                  <span className="text-center text-[10px] leading-[1.5] text-fg-fainter">
+                    首次扫描尚未完成
+                    <br />
+                    完成后才会开始推送变更
+                  </span>
+                )}
               </div>
             )}
 

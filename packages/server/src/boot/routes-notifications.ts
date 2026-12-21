@@ -8,6 +8,7 @@ import {
   listNotifications,
   markRead,
 } from "../core/notifications-store.js";
+import { pollerStatus } from "../core/projecthub-poller.js";
 
 export function mountNotificationsRoutes(app: Express): void {
   // GET /api/notifications?limit=&before=&unreadOnly=
@@ -32,6 +33,30 @@ export function mountNotificationsRoutes(app: Express): void {
     } catch (err) {
       res.status(500).json({
         error: "list_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // GET /api/notifications/poller — has the first baseline sweep run?
+  // `cursors` counts (tenant,user) pairs already baselined; once it
+  // matches the number of configured users, later sweeps can notify.
+  app.get("/api/notifications/poller", (req: Request, res: Response) => {
+    if (!req.ctx) {
+      res.status(401).json({ error: "no_tenant_context" });
+      return;
+    }
+    try {
+      const s = pollerStatus();
+      res.json({
+        ...s,
+        // Only this tenant's users, so the answer stays meaningful when
+        // several tenants run pollers at once.
+        users: s.users.filter((u) => u.startsWith(`${req.ctx!.tenant.tenantId}/`)),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: "status_failed",
         message: err instanceof Error ? err.message : String(err),
       });
     }
