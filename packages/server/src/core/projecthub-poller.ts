@@ -257,7 +257,7 @@ class ProjectHubPoller {
         subject?: string;
         status?: { name?: string };
         updated_on?: string;
-        project?: { name?: string };
+        project?: { id?: number; identifier?: string; name?: string };
       }>;
     };
 
@@ -335,7 +335,11 @@ class ProjectHubPoller {
           .join(" · "),
         targetTab: "projects",
         source: "projecthub",
-        refId: String(issue.id),
+        // "<issueId>@<projectIdentifier>" lets the panel open the right
+        // project instead of guessing; the row still keys on the issue.
+        refId: issue.project?.identifier
+          ? `${issue.id}@${issue.project.identifier}`
+          : String(issue.id),
       });
     }
     return 1;

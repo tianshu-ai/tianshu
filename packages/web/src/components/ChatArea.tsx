@@ -311,6 +311,7 @@ export default function ChatArea() {
                   tasks: "workboard.main",
                 };
                 const panel = panelFor[tab];
+                console.info("[notification] navigate", { tab, panel, refId: n.refId });
                 if (panel) {
                   usePluginStore.getState().setOpenPanel(panel);
                 }

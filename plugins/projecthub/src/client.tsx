@@ -260,6 +260,8 @@ function ProjectHubPanel(_props: PanelProps) {
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   /** Issue id to flash after arriving from a notification. */
   const [focusIssueId, setFocusIssueId] = useState<string | null>(null);
+  /** Issue opened in the detail drawer (null = closed). */
+  const [openIssueId, setOpenIssueId] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [issuesTotal, setIssuesTotal] = useState(0);
   const [issuesLoading, setIssuesLoading] = useState(false);
@@ -364,23 +366,35 @@ function ProjectHubPanel(_props: PanelProps) {
 
   // Arriving from the notification bell: mark the row and clear the
   // highlight shortly after so the list does not stay stuck on it.
+  // Arriving from the bell. refId is "<issueId>@<projectIdentifier>" when
+  // the poller knows the project, plain "<issueId>" otherwise. Opening the
+  // right project matters: without it you land on the project list and it
+  // looks like the click did nothing.
   useEffect(() => {
     const onNav = (ev: Event) => {
       const detail = (ev as CustomEvent<{ refId?: string }>).detail;
       if (!detail?.refId) return;
-      setFocusIssueId(String(detail.refId));
+
+      const [issuePart, projectIdentifier] = detail.refId.split("@");
+      setFocusIssueId(issuePart);
       window.setTimeout(() => setFocusIssueId(null), 4000);
+
+      const target =
+        projects.find(
+          (p) => p.identifier === projectIdentifier || String(p.id) === projectIdentifier,
+        ) ?? (!selectedProject ? projects[0] : null);
+      if (target) setSelectedProject(target);
     };
     window.addEventListener("tianshu:navigate-ref", onNav);
     return () => window.removeEventListener("tianshu:navigate-ref", onNav);
-  }, []);
+  }, [projects, selectedProject]);
 
   // ── Issue list view ──
   if (selectedProject) {
     const statusOptions = getStatusOptions();
     const currentLabel = statusOptions.find((o) => o.value === statusFilter)?.label ?? statusFilter;
     return (
-      <div className="flex flex-col h-full text-sm">
+      <div className="relative flex flex-col h-full text-sm">
         {/* Header */}
         <div className="flex items-center gap-2 px-3 py-2 border-b border-border-subtle">
           <button
@@ -542,10 +556,18 @@ function ProjectHubPanel(_props: PanelProps) {
                   key={issue.id}
                   issue={issue}
                   focused={focusIssueId === String(issue.id)}
+                  onOpen={() => setOpenIssueId(String(issue.id))}
                 />
               ))
             )}
           </div>
+        )}
+
+        {openIssueId && (
+          <IssueDetailDrawer
+            issueId={openIssueId}
+            onClose={() => setOpenIssueId(null)}
+          />
         )}
       </div>
     );
@@ -625,7 +647,15 @@ function ProjectHubPanel(_props: PanelProps) {
 }
 
 // ── Issue row (mirrors workboard ListRow) ──
-function IssueRow({ issue, focused }: { issue: Issue; focused?: boolean }) {
+function IssueRow({
+  issue,
+  focused,
+  onOpen,
+}: {
+  issue: Issue;
+  focused?: boolean;
+  onOpen?: () => void;
+}) {
   return (
     <div className="group border-b border-border-subtle/40 last:border-b-0">
       <div
@@ -634,9 +664,11 @@ function IssueRow({ issue, focused }: { issue: Issue; focused?: boolean }) {
             ? (el) => el?.scrollIntoView({ block: "center", behavior: "smooth" })
             : undefined
         }
+        onClick={onOpen}
+        role={onOpen ? "button" : undefined}
         className={`rounded-lg py-1.5 pr-3 mx-1 mb-px transition-colors hover:bg-bg-raised ${priorityBorder(issue.priority)} ${
           focused ? "bg-brand-500/15 ring-1 ring-brand-500/40" : ""
-        }`}
+        } ${onOpen ? "cursor-pointer" : ""}`}
       >
         {/* Line 1: status icon + title + external link */}
         <div className="flex items-center gap-1.5">
@@ -1321,3 +1353,196 @@ const exports: PluginClientExports = {
 };
 
 export default exports;
+
+// ── Issue detail drawer ──
+//
+// Mirrors the Redmine detail view: header (id, subject, status, priority,
+// assignee, dates) plus the journal/comments feed. Opened by clicking a
+// row; the list stays mounted behind it.
+function IssueDetailDrawer({
+  issueId,
+  onClose,
+}: {
+  issueId: string;
+  onClose: () => void;
+}) {
+  const [detail, setDetail] = useState<any | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    fetch(`${API}/issues/${issueId}`, { credentials: "include" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!alive) return;
+        if (d.error) setError(String(d.error));
+        else setDetail(d.issue);
+      })
+      .catch((e) => alive && setError(String(e)))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [issueId]);
+
+  // Esc closes.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="absolute inset-0 z-20 flex flex-col bg-bg-surface">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
+        <button
+          onClick={onClose}
+          className="rounded p-1 text-fg-muted hover:bg-bg-raised hover:text-fg-default"
+          title="返回"
+        >
+          <ChevronLeft size={16} />
+        </button>
+        <span className="truncate text-[13px] font-medium">
+          {loading ? "加载中…" : detail ? `#${detail.id}` : "问题详情"}
+        </span>
+        {detail?.webUrl && (
+          <a
+            href={detail.webUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="ml-auto rounded p-1 text-fg-fainter hover:bg-bg-raised hover:text-fg-muted"
+            title="在 Redmine 中打开"
+          >
+            <ExternalLink size={14} />
+          </a>
+        )}
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-3 py-3">
+        {error && (
+          <div className="rounded-md border border-danger/40 bg-danger/10 px-2 py-1.5 text-[12px] text-danger">
+            {error}
+          </div>
+        )}
+
+        {detail && (
+          <>
+            <h2 className="text-[14px] font-medium leading-snug text-fg-default">
+              {detail.subject}
+            </h2>
+
+            <div className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11.5px]">
+              <span className="text-fg-faint">状态</span>
+              <span className="flex items-center gap-1.5 text-fg-default">
+                <IssueStatusIcon status={detail.status} />
+                {detail.status}
+              </span>
+
+              {detail.priority && (
+                <>
+                  <span className="text-fg-faint">优先级</span>
+                  <span className="text-fg-default">{detail.priority}</span>
+                </>
+              )}
+              {detail.tracker && (
+                <>
+                  <span className="text-fg-faint">类型</span>
+                  <span className="text-fg-default">{detail.tracker}</span>
+                </>
+              )}
+              {detail.assignee && (
+                <>
+                  <span className="text-fg-faint">负责人</span>
+                  <span className="text-fg-default">{detail.assignee}</span>
+                </>
+              )}
+              {detail.project?.name && (
+                <>
+                  <span className="text-fg-faint">项目</span>
+                  <span className="text-fg-default">{detail.project.name}</span>
+                </>
+              )}
+              {detail.startDate && (
+                <>
+                  <span className="text-fg-faint">开始</span>
+                  <span className="text-fg-default">{detail.startDate}</span>
+                </>
+              )}
+              {detail.dueDate && (
+                <>
+                  <span className="text-fg-faint">截止</span>
+                  <span className="text-fg-default">{detail.dueDate}</span>
+                </>
+              )}
+              {detail.updatedAt && (
+                <>
+                  <span className="text-fg-faint">更新</span>
+                  <span className="text-fg-muted">{detail.updatedAt}</span>
+                </>
+              )}
+            </div>
+
+            {detail.description && (
+              <div className="mt-3">
+                <div className="mb-1 text-[11px] font-medium text-fg-faint">描述</div>
+                <div className="whitespace-pre-wrap rounded-md bg-bg-raised/50 px-2.5 py-2 text-[12px] leading-[1.65] text-fg-default">
+                  {detail.description}
+                </div>
+              </div>
+            )}
+
+            {(detail.journals?.length ?? 0) > 0 && (
+              <div className="mt-4">
+                <div className="mb-1.5 text-[11px] font-medium text-fg-faint">
+                  动态 · {detail.journals.length}
+                </div>
+                <div className="flex flex-col gap-2">
+                  {detail.journals.map((j: any) => (
+                    <div
+                      key={j.id}
+                      className="rounded-md border border-border-subtle/60 px-2.5 py-2"
+                    >
+                      <div className="flex items-baseline gap-1.5 text-[10.5px] text-fg-fainter">
+                        <span className="font-medium text-fg-muted">{j.user}</span>
+                        <span>{j.createdAt}</span>
+                      </div>
+                      {j.notes && (
+                        <div className="mt-1 whitespace-pre-wrap text-[12px] leading-[1.6] text-fg-default">
+                          {j.notes}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(detail.children?.length ?? 0) > 0 && (
+              <div className="mt-4">
+                <div className="mb-1.5 text-[11px] font-medium text-fg-faint">
+                  子任务 · {detail.children.length}
+                </div>
+                <div className="flex flex-col gap-1">
+                  {detail.children.map((c: any) => (
+                    <div key={c.id} className="flex gap-1.5 text-[12px]">
+                      <span className="font-mono text-fg-fainter">#{c.id}</span>
+                      <span className="truncate text-fg-default">{c.subject}</span>
+                      <span className="ml-auto shrink-0 text-[10.5px] text-fg-fainter">
+                        {c.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
