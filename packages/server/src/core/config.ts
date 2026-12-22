@@ -256,6 +256,10 @@ export interface ModelsCatalog {
    *  the system summarises earlier messages to stay within the model's
    *  context window. */
   compaction?: CompactionConfig;
+  /** Repetitive-tool-call guard. Detects a model calling the same tool
+   *  over and over, nudges it, and can end the run when it will not stop.
+   *  Absent = enabled with the built-in thresholds. */
+  loopGuard?: LoopGuardConfig;
   /** Tool-result truncation & aging settings. Controls how large tool
    *  results are handled to reduce context bloat. */
   toolResults?: ToolResultConfig;
@@ -321,6 +325,25 @@ export interface CompactionConfig {
   /** Approximate tokens of recent conversation to keep after compaction.
    *  Default: 20000. Increase to retain more recent context post-compact. */
   keepRecentTokens?: number;
+}
+
+export interface LoopGuardConfig {
+  /** Master switch. Default: true. Set false to disable all loop
+   *  detection — the run continues however many times the model repeats
+   *  a tool. Useful for one-off bulk jobs where repetition is expected
+   *  and the thresholds keep cutting the run short. */
+  enabled?: boolean;
+  /**
+   * How aggressive the guard is:
+   *   "strict"  — hint 3 / warn 5 / stop 10 (exact), name-only 5/8/15
+   *   "default" — the built-in thresholds
+   *   "lenient" — thresholds multiplied ~2x, for jobs that legitimately
+   *               hammer one tool (scraping N pages one by one)
+   */
+  profile?: "strict" | "default" | "lenient";
+  /** End the run on a detected loop. Default: true. When false the guard
+   *  still hints and warns, but never stops the agent. */
+  stopOnLoop?: boolean;
 }
 
 export interface ModelResilienceConfig {

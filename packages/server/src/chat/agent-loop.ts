@@ -798,8 +798,10 @@ export async function runAgentLoop(
   // Mid-turn compaction: deferred ref filled after lane creation.
   const midTurnCompactRef: { fn?: (signal?: AbortSignal) => Promise<undefined> } = {};
 
-  // Loop detection for worker sessions (same as main chat handler)
-  const loopDetector = new ToolLoopDetector();
+  // Loop detection for worker sessions (same as main chat handler).
+  // Worker runs honour the same models.loopGuard settings so an operator
+  // can relax the guard for a bulk job without touching both paths.
+  const loopDetector = new ToolLoopDetector(ctx.config.models?.loopGuard);
   loopDetector.registerTools(adapted.tools as Array<{ name: string; parameters?: { properties?: Record<string, unknown> } }>);
 
   const { harness } = await AgentHarness.create(

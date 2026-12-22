@@ -125,7 +125,10 @@ import { ToolLoopDetector } from "./tool-loop-detector.js";
 // evicted after 10 minutes of inactivity to avoid unbounded growth.
 const sessionLoopDetectors = new Map<string, { detector: ToolLoopDetector; lastUsed: number }>();
 const LOOP_DETECTOR_TTL_MS = 10 * 60 * 1000;
-function getSessionLoopDetector(sessionId: string): ToolLoopDetector {
+function getSessionLoopDetector(
+  sessionId: string,
+  opts?: import("./tool-loop-detector.js").ToolLoopDetectorOptions,
+): ToolLoopDetector {
   const now = Date.now();
   // Evict stale entries
   for (const [k, v] of sessionLoopDetectors) {
@@ -133,7 +136,9 @@ function getSessionLoopDetector(sessionId: string): ToolLoopDetector {
   }
   let entry = sessionLoopDetectors.get(sessionId);
   if (!entry) {
-    entry = { detector: new ToolLoopDetector(), lastUsed: now };
+    // A disabled guard still gets an instance so the call sites stay
+    // uniform; it just returns "ok" for everything.
+    entry = { detector: new ToolLoopDetector(opts), lastUsed: now };
     sessionLoopDetectors.set(sessionId, entry);
   }
   entry.lastUsed = now;
@@ -2552,7 +2557,7 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
   // Session-scoped: duplicate detection (seen, toolOutputSeen) persists
   // across turns so we catch cross-turn loops. Streak/cycle state is
   // reset each turn since those only make sense within a single run.
-  const loopDetector = getSessionLoopDetector(session.id);
+  const loopDetector = getSessionLoopDetector(session.id, ctx.config.models?.loopGuard);
   loopDetector.resetStreaks();
   loopDetector.registerTools(adapted.tools as Array<{ name: string; parameters?: { properties?: Record<string, unknown> } }>);
   const isLoopNoticeRun = args.content.includes('[System] ') && args.content.includes('tool call loop');

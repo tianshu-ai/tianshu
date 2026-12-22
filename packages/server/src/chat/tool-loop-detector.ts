@@ -56,7 +56,40 @@ const PER_ITEM_TOOLS = new Set([
   "wiki_day_done",
 ]);
 
+/** Multipliers applied to every threshold. */
+const PROFILE_SCALE: Record<"strict" | "default" | "lenient", number> = {
+  strict: 0.6,
+  default: 1,
+  lenient: 2,
+};
+
+export interface ToolLoopDetectorOptions {
+  /** Master switch. Default: true. */
+  enabled?: boolean;
+  /** Threshold aggressiveness. Default: "default". */
+  profile?: "strict" | "default" | "lenient";
+  /** End the run on a loop. Default: true. When false the guard only
+   *  hints and warns. */
+  stopOnLoop?: boolean;
+}
+
 export class ToolLoopDetector {
+  private readonly enabled: boolean;
+  private readonly stopOnLoop: boolean;
+  /** Threshold multiplier for the configured profile. */
+  private readonly scale: number;
+
+  constructor(opts: ToolLoopDetectorOptions = {}) {
+    this.enabled = opts.enabled !== false;
+    this.stopOnLoop = opts.stopOnLoop !== false;
+    this.scale = PROFILE_SCALE[opts.profile ?? "default"];
+  }
+
+  /** Threshold after the profile multiplier, rounded, min 1. */
+  private t(n: number): number {
+    return Math.max(1, Math.round(n * this.scale));
+  }
+
   private calls: Array<{ name: string; fp: string }> = [];
   private _endReason: string | null = null;
   private _wasTriggered = false;
@@ -122,6 +155,7 @@ export class ToolLoopDetector {
   }
 
   check(name: string, args: unknown): LoopCheckResult {
+    if (!this.enabled) return { action: "ok" };
     const fp = this.fingerprint(name, args);
     this.calls.push({ name, fp });
     // Keep enough history for cycle detection (longest cycle × max repeats + buffer)
@@ -134,11 +168,11 @@ export class ToolLoopDetector {
     const cycle = this.detectCycle();
     if (cycle) {
       const tools = cycle.pattern.map(c => c.split("::")[0]).join(" → ");
-      if (cycle.repeats >= CYCLE_STOP_REPEATS)
+      if (this.stopOnLoop && cycle.repeats >= this.t(CYCLE_STOP_REPEATS))
         return { action: "stop", message: `The pattern [${tools}] has repeated ${cycle.repeats} times. Please review: if this is a loop, try a different approach to break out; if not, continue.` };
-      if (cycle.repeats >= CYCLE_WARN_REPEATS)
+      if (cycle.repeats >= this.t(CYCLE_WARN_REPEATS))
         return { action: "warn", message: `The pattern [${tools}] has repeated ${cycle.repeats} times. Please check whether you are in a loop. If yes, try an alternative approach; if not, continue.` };
-      if (cycle.repeats >= CYCLE_HINT_REPEATS)
+      if (cycle.repeats >= this.t(CYCLE_HINT_REPEATS))
         return { action: "hint", message: `The pattern [${tools}] has repeated ${cycle.repeats} times. Quick self-check: is this a loop? If yes, try a different approach; if not, carry on.` };
     }
     return { action: "ok" };
@@ -168,7 +202,7 @@ export class ToolLoopDetector {
         if (!match) break;
         repeats++;
       }
-      if (repeats >= CYCLE_HINT_REPEATS && (!best || repeats > best.repeats || (repeats === best.repeats && len > best.pattern.length))) {
+      if (repeats >= this.t(CYCLE_HINT_REPEATS) && (!best || repeats > best.repeats || (repeats === best.repeats && len > best.pattern.length))) {
         best = { pattern, repeats };
       }
     }
@@ -181,6 +215,7 @@ export class ToolLoopDetector {
    * same (tool, args) produced the same output before.
    */
   checkResult(name: string, args: unknown, result: unknown): LoopCheckResult {
+    if (!this.enabled) return { action: "ok" };
     const fp = this.fingerprint(name, args);
 
     // Hash the output, stripping unstable fields (duration_ms, timed_out,
@@ -200,11 +235,11 @@ export class ToolLoopDetector {
     const prev = this.seen.get(fp);
     if (prev && prev.outputHash === outputHash) {
       prev.count++;
-      if (prev.count >= DUP_STOP)
+      if (this.stopOnLoop && prev.count >= this.t(DUP_STOP))
         return { action: "stop", message: `${name} has been called ${prev.count} times with the same arguments and returned the same result. The data is already in the conversation. Please review: if this is a loop, try a different approach; if you need the data, it is already available above.` };
-      if (prev.count >= DUP_WARN)
+      if (prev.count >= this.t(DUP_WARN))
         return { action: "warn", message: `${name} returned the same result ${prev.count} times for the same arguments. Please check whether you are in a loop. The data is already in the conversation; if you need it, look above instead of re-querying.` };
-      if (prev.count >= DUP_HINT)
+      if (prev.count >= this.t(DUP_HINT))
         return { action: "hint", message: `${name} returned the same result again (${prev.count} times). Quick self-check: the data is already in the conversation. If this is a loop, try a different approach; if not, carry on.` };
     } else {
       this.seen.set(fp, { outputHash, count: 1 });
@@ -216,11 +251,11 @@ export class ToolLoopDetector {
     if (PER_ITEM_TOOLS.has(name)) return { action: "ok" };
     const freq = (this.toolFreq.get(name) ?? 0) + 1;
     this.toolFreq.set(name, freq);
-    if (freq >= TOOL_FREQ_STOP)
+    if (this.stopOnLoop && freq >= this.t(TOOL_FREQ_STOP))
       return { action: "stop", message: `${name} has been called ${freq} times this turn. Please review: if this is a loop, try a different approach to break out; if not, continue.` };
-    if (freq >= TOOL_FREQ_WARN)
+    if (freq >= this.t(TOOL_FREQ_WARN))
       return { action: "warn", message: `${name} has been called ${freq} times this turn. Please check whether you are in a loop. If yes, try an alternative approach; if not, continue.` };
-    if (freq >= TOOL_FREQ_HINT)
+    if (freq >= this.t(TOOL_FREQ_HINT))
       return { action: "hint", message: `${name} has been called ${freq} times this turn. Quick self-check: is this a loop? If yes, try a different approach; if not, carry on.` };
 
     return { action: "ok" };
