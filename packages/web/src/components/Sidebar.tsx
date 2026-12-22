@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Bell,
-  BellOff,
   Bot,
   Check,
   ChevronDown,
@@ -19,7 +17,8 @@ import PluginSidebarSections from "./PluginSidebarSections";
 import { ThemeToggle } from "./ui/ThemeToggle";
 import { Link } from "react-router-dom";
 import { useChatStore } from "../stores/chat-store";
-import { useNotificationStore } from "../stores/notification-store";
+import NotificationBell from "./NotificationBell";
+import { navigateFromNotification } from "../lib/notification-navigate";
 import { api } from "../lib/api";
 import { clearIdentityCookie } from "../dev-identity";
 import {
@@ -166,24 +165,18 @@ export default function Sidebar() {
 }
 
 function AgentRow({ brandName }: { brandName: string }) {
-  const t = useT();
-  const notifyEnabled = useNotificationStore((s) => s.enabled);
-  const setNotifyEnabled = useNotificationStore((s) => s.setEnabled);
   return (
     <div className="flex items-center gap-2 rounded-lg bg-bg-raised px-3 py-2 text-fg-default">
-      <img src="/classical/tianshu-avatar.png" alt="" className="h-6 w-6 rounded-full object-cover flex-shrink-0" />
+      <img
+        src="/classical/tianshu-avatar.png"
+        alt=""
+        className="h-6 w-6 rounded-full object-cover flex-shrink-0"
+      />
       <span className="flex-1 text-sm font-medium">{brandName}</span>
-      <button
-        type="button"
-        onClick={() => setNotifyEnabled(!notifyEnabled)}
-        className={`rounded-full p-1 transition-colors hover:bg-bg-hover hover:text-fg-default ${
-          notifyEnabled ? "text-fg-muted" : "text-fg-fainter"
-        }`}
-        title={t(notifyEnabled ? "notify.toggle.on" : "notify.toggle.off")}
-        aria-label="Toggle notifications"
-      >
-        {notifyEnabled ? <Bell size={14} /> : <BellOff size={14} />}
-      </button>
+      {/* Lives here rather than the chat header: the bell belongs with
+          the identity of the agent it reports on, and the header is
+          already crowded with plugin buttons. */}
+      <NotificationBell onNavigate={navigateFromNotification} />
     </div>
   );
 }

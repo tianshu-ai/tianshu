@@ -12,7 +12,8 @@
 //   fg-*        — text ladder
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, BellRing, Kanban, MessageSquare } from "lucide-react";
+import { Bell, BellOff, BellRing, Kanban, MessageSquare } from "lucide-react";
+import { useNotificationStore as useDesktopNotify } from "../stores/notification-store";
 import { ICONS_BY_NAME } from "../lib/plugin-icons";
 import { usePluginStore } from "../stores/plugin-store";
 import {
@@ -106,6 +107,9 @@ export default function NotificationBell({
   const markRead = useNotificationStore((s) => s.markRead);
   const markAllRead = useNotificationStore((s) => s.markAllRead);
   const poller = useNotificationStore((s) => s.poller);
+  // Browser/desktop pop-up toggle (distinct from this menu's contents).
+  const popupsEnabled = useDesktopNotify((s) => s.enabled);
+  const setPopupsEnabled = useDesktopNotify((s) => s.setEnabled);
 
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -177,15 +181,28 @@ export default function NotificationBell({
                 </span>
               )}
             </span>
-            <button
-              type="button"
-              onClick={() => void markAllRead()}
-              disabled={unread === 0}
-              className="rounded px-1.5 py-0.5 text-[11.5px] transition-colors hover:bg-bg-raised disabled:opacity-40"
-              style={{ color: "var(--color-accent)" }}
-            >
-              全部已读
-            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => void markAllRead()}
+                disabled={unread === 0}
+                className="rounded px-1.5 py-0.5 text-[11.5px] transition-colors hover:bg-bg-raised disabled:opacity-40"
+                style={{ color: "var(--color-accent)" }}
+              >
+                全部已读
+              </button>
+              {/* Popup toggle moved here from the old sidebar bell, which
+                  this menu replaced. */}
+              <button
+                type="button"
+                onClick={() => setPopupsEnabled(!popupsEnabled)}
+                className="rounded p-1 text-fg-fainter transition-colors hover:bg-bg-raised hover:text-fg-muted"
+                title={popupsEnabled ? "关闭系统通知" : "开启系统通知"}
+                aria-label="Toggle system notifications"
+              >
+                {popupsEnabled ? <Bell size={12} /> : <BellOff size={12} />}
+              </button>
+            </div>
           </div>
 
           <div

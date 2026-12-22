@@ -300,32 +300,6 @@ export default function ChatArea() {
             <div className="mx-1.5 h-4 w-px bg-fg-fainter/20" />
           )}
           {/* Plugin-contributed icons (right) */}
-          {/* Notification center */}
-          {me?.tenantId !== "maintenance" && (
-            <NotificationBell
-              onNavigate={(tab, n) => {
-                // Opening the owning plugin's panel is the real jump:
-                // a tab event alone had no listener, so clicks did nothing.
-                const panelFor: Record<string, string> = {
-                  projects: "projecthub.main",
-                  tasks: "workboard.main",
-                };
-                const panel = panelFor[tab];
-                console.info("[notification] navigate", { tab, panel, refId: n.refId });
-                if (panel) {
-                  usePluginStore.getState().setOpenPanel(panel);
-                }
-                // Hand the ref to the panel so it can focus the row.
-                if (n.refId) {
-                  window.dispatchEvent(
-                    new CustomEvent("tianshu:navigate-ref", {
-                      detail: { tab, refId: n.refId, source: n.source },
-                    }),
-                  );
-                }
-              }}
-            />
-          )}
           {me?.tenantId !== "maintenance" && <PluginTopBarButtons />}
         </div>
       </header>
