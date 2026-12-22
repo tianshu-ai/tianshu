@@ -6,6 +6,7 @@
 // server stays the source of truth (multi-device).
 
 import { create } from "zustand";
+import { useNotificationStore as useDesktopNotify } from "./notification-store";
 
 export interface AppNotification {
   id: string;
@@ -78,6 +79,20 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       const data = await api<{ notifications: AppNotification[]; unread: number }>(
         "/api/notifications?limit=50",
       );
+
+      // Chime when something new arrived since the last poll. The first
+      // load establishes the baseline, so opening the app stays quiet.
+      const known = get().items;
+      if (known.length > 0) {
+        const knownIds = new Set(known.map((n) => n.id));
+        const fresh = data.notifications.filter((n) => !knownIds.has(n.id));
+        if (fresh.length > 0) {
+          // Chime only: the row already appeared in the bell, so an OS
+          // banner here would double up.
+          useDesktopNotify.getState().chime();
+        }
+      }
+
       set({ items: data.notifications, unread: data.unread, loading: false });
       void get().refreshPoller();
     } catch (err) {

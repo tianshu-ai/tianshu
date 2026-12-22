@@ -12,7 +12,7 @@
 //   fg-*        — text ladder
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, BellOff, BellRing, Kanban, MessageSquare } from "lucide-react";
+import { Bell, BellOff, BellRing, Kanban, MessageSquare, Volume2, VolumeX } from "lucide-react";
 import { useNotificationStore as useDesktopNotify } from "../stores/notification-store";
 import { ICONS_BY_NAME } from "../lib/plugin-icons";
 import { usePluginStore } from "../stores/plugin-store";
@@ -110,6 +110,8 @@ export default function NotificationBell({
   // Browser/desktop pop-up toggle (distinct from this menu's contents).
   const popupsEnabled = useDesktopNotify((s) => s.enabled);
   const setPopupsEnabled = useDesktopNotify((s) => s.setEnabled);
+  const soundEnabled = useDesktopNotify((s) => s.soundEnabled);
+  const setSoundEnabled = useDesktopNotify((s) => s.setSoundEnabled);
 
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -194,8 +196,17 @@ export default function NotificationBell({
               >
                 全部已读
               </button>
-              {/* Popup toggle moved here from the old sidebar bell, which
-                  this menu replaced. */}
+              {/* Sound and pop-ups are separate preferences: muting the
+                  chime should not stop the OS banner. */}
+              <button
+                type="button"
+                onClick={() => setSoundEnabled(!soundEnabled)}
+                className="rounded p-1 text-fg-fainter transition-colors hover:bg-bg-raised hover:text-fg-muted"
+                title={soundEnabled ? "静音提醒" : "开启提醒音"}
+                aria-label="Toggle notification sound"
+              >
+                {soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
+              </button>
               <button
                 type="button"
                 onClick={() => setPopupsEnabled(!popupsEnabled)}

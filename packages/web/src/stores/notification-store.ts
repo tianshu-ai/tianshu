@@ -105,6 +105,7 @@ interface NotificationState {
 
   /** Toggle the notification sound. */
   setSoundEnabled: (on: boolean) => void;
+  chime: () => void;
 
   /** Refresh the cached permission (call after the user interacts
    *  with the browser prompt outside our UI). */
@@ -135,6 +136,12 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     return perm;
   },
 
+  /** Play just the chime — the notification center uses this so an
+   *  in-app row does not also fire an OS banner. */
+  chime: () => {
+    if (get().soundEnabled) playNotificationSound();
+  },
+
   setSoundEnabled: (on) => {
     storeSoundEnabled(on);
     set({ soundEnabled: on });
@@ -144,13 +151,15 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   notify: (title, body, flashTitle) => {
     const { enabled, soundEnabled, permission } = get();
-    if (!enabled) return;
+
+    // Sound and desktop pop-ups are independent: muting the chime must not
+    // silence the OS notification, and vice versa.
+    if (soundEnabled) playNotificationSound();
 
     // Tab title flash (works regardless of notification permission).
     if (document.hidden) startTitleFlash(flashTitle);
 
-    // Notification sound.
-    if (soundEnabled) playNotificationSound();
+    if (!enabled) return;
 
     // Desktop notification.
     if (permission === "granted") {
