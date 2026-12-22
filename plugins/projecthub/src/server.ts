@@ -207,7 +207,7 @@ const plugin: PluginServerModule = {
               status: q.status || "open",
               // "me" resolves to the calling user's id inside the driver.
               assignee: q.assignee || undefined,
-              limit: q.limit ? Number(q.limit) : 25,
+              limit: q.limit ? Number(q.limit) : 100,
             });
             res.json({ issues, total });
           } catch (err: any) {

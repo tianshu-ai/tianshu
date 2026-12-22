@@ -346,7 +346,7 @@ function ProjectHubPanel(_props: PanelProps) {
       list.map(async (p) => {
         try {
           const res = await fetch(
-            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*`,
+            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*&limit=200`,
             { credentials: "include" },
           );
           const data = await res.json();
@@ -1441,7 +1441,7 @@ async function refreshTopBarBadge(): Promise<void> {
       list.map(async (p) => {
         try {
           const r = await fetch(
-            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*`,
+            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*&limit=200`,
             { credentials: "include" },
           );
           const d = await r.json();
