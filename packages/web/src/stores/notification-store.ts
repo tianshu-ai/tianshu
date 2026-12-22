@@ -159,9 +159,12 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     // Tab title flash (works regardless of notification permission).
     if (document.hidden) startTitleFlash(flashTitle);
 
-    if (!enabled) return;
+    // Pop-ups are always attempted; the only switch is the chime.
+    // `enabled` is kept so the preference survives, but the bell no longer
+    // exposes it — a desktop banner that can be turned off was just one
+    // more thing to forget to turn back on.
+    void enabled;
 
-    // Desktop notification.
     if (permission === "granted") {
       try {
         const n = new Notification(title, { body, icon: "/favicon.ico" });

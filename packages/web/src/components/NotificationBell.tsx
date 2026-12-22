@@ -12,7 +12,7 @@
 //   fg-*        — text ladder
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, BellOff, BellRing, Kanban, MessageSquare, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+import { Bell, BellRing, Kanban, MessageSquare, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 import { useNotificationStore as useDesktopNotify } from "../stores/notification-store";
 import { ICONS_BY_NAME } from "../lib/plugin-icons";
 import { usePluginStore } from "../stores/plugin-store";
@@ -109,8 +109,6 @@ export default function NotificationBell({
   const markAllRead = useNotificationStore((s) => s.markAllRead);
   const poller = useNotificationStore((s) => s.poller);
   // Browser/desktop pop-up toggle (distinct from this menu's contents).
-  const popupsEnabled = useDesktopNotify((s) => s.enabled);
-  const setPopupsEnabled = useDesktopNotify((s) => s.setEnabled);
   const soundEnabled = useDesktopNotify((s) => s.soundEnabled);
   const setSoundEnabled = useDesktopNotify((s) => s.setSoundEnabled);
   const prefs = useNotificationStore((s) => s.prefs);
@@ -216,15 +214,6 @@ export default function NotificationBell({
                 aria-label="Toggle notification sound"
               >
                 {soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setPopupsEnabled(!popupsEnabled)}
-                className="rounded p-1 text-fg-fainter transition-colors hover:bg-bg-raised hover:text-fg-muted"
-                title={popupsEnabled ? t("nc.popupsOn") : t("nc.popupsOff")}
-                aria-label="Toggle system notifications"
-              >
-                {popupsEnabled ? <Bell size={12} /> : <BellOff size={12} />}
               </button>
               <button
                 type="button"
