@@ -22,6 +22,19 @@ export interface AppNotification {
   readAt: number | null;
 }
 
+/** Which notification kinds this user wants. Persisted server-side. */
+export interface NotificationPrefs {
+  taskDone: boolean;
+  issueChanged: boolean;
+  turnEnded: boolean;
+}
+
+const DEFAULT_PREFS: NotificationPrefs = {
+  taskDone: true,
+  issueChanged: true,
+  turnEnded: true,
+};
+
 export interface PollerStatus {
   cursors: number;
   intervalSec: number;
@@ -38,6 +51,11 @@ interface NotificationState {
   error: string | null;
   /** Issue poller state: has the first baseline sweep run yet? */
   poller: PollerStatus | null;
+  /** Per-kind delivery preferences. */
+  prefs: NotificationPrefs;
+
+  loadPrefs: () => Promise<void>;
+  setPref: (key: keyof NotificationPrefs, on: boolean) => Promise<void>;
 
   refresh: () => Promise<void>;
   refreshPoller: () => Promise<void>;
@@ -63,6 +81,32 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   loading: false,
   error: null,
   poller: null,
+  prefs: DEFAULT_PREFS,
+
+  loadPrefs: async () => {
+    try {
+      const data = await api<{ value: string | null }>(
+        "/api/preferences/notification.prefs",
+      );
+      const parsed = data.value ? JSON.parse(data.value) : {};
+      set({ prefs: { ...DEFAULT_PREFS, ...parsed } });
+    } catch {
+      /* keep defaults */
+    }
+  },
+
+  setPref: async (key, on) => {
+    const next = { ...get().prefs, [key]: on };
+    set({ prefs: next });
+    try {
+      await api("/api/preferences/notification.prefs", {
+        method: "POST",
+        body: JSON.stringify({ value: JSON.stringify(next) }),
+      });
+    } catch {
+      /* the toggle still applies locally */
+    }
+  },
 
   refreshPoller: async () => {
     try {

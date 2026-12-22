@@ -12,7 +12,7 @@
 //   fg-*        — text ladder
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, BellOff, BellRing, Kanban, MessageSquare, Volume2, VolumeX } from "lucide-react";
+import { Bell, BellOff, BellRing, Kanban, MessageSquare, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 import { useNotificationStore as useDesktopNotify } from "../stores/notification-store";
 import { ICONS_BY_NAME } from "../lib/plugin-icons";
 import { usePluginStore } from "../stores/plugin-store";
@@ -112,6 +112,14 @@ export default function NotificationBell({
   const setPopupsEnabled = useDesktopNotify((s) => s.setEnabled);
   const soundEnabled = useDesktopNotify((s) => s.soundEnabled);
   const setSoundEnabled = useDesktopNotify((s) => s.setSoundEnabled);
+  const prefs = useNotificationStore((s) => s.prefs);
+  const setPref = useNotificationStore((s) => s.setPref);
+  const loadPrefs = useNotificationStore((s) => s.loadPrefs);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+
+  useEffect(() => {
+    void loadPrefs();
+  }, [loadPrefs]);
 
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -216,6 +224,15 @@ export default function NotificationBell({
               >
                 {popupsEnabled ? <Bell size={12} /> : <BellOff size={12} />}
               </button>
+              <button
+                type="button"
+                onClick={() => setPrefsOpen((v) => !v)}
+                className="rounded p-1 text-fg-fainter transition-colors hover:bg-bg-raised hover:text-fg-muted"
+                title="通知类型"
+                aria-label="Notification types"
+              >
+                <SlidersHorizontal size={12} />
+              </button>
             </div>
           </div>
 
@@ -223,6 +240,36 @@ export default function NotificationBell({
             className="h-px w-full"
             style={{ background: "var(--color-border-subtle)" }}
           />
+
+          {/* Which kinds to deliver. Saved to user preferences so the
+              choice follows the account across devices. */}
+          {prefsOpen && (
+            <div
+              className="flex flex-col gap-1.5 border-b px-3.5 py-2.5"
+              style={{ borderColor: "var(--color-border-subtle)" }}
+            >
+              {(
+                [
+                  ["taskDone", "任务结束"],
+                  ["issueChanged", "项目更新"],
+                  ["turnEnded", "轮次结束"],
+                ] as Array<[keyof typeof prefs, string]>
+              ).map(([key, label]) => (
+                <label
+                  key={key}
+                  className="flex cursor-pointer items-center justify-between text-[12px] text-fg-default"
+                >
+                  <span>{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={prefs[key]}
+                    onChange={(e) => void setPref(key, e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--color-accent)]"
+                  />
+                </label>
+              ))}
+            </div>
+          )}
 
           {/* Rows */}
           <div className="max-h-[400px] overflow-y-auto">

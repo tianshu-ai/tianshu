@@ -11,7 +11,8 @@ export type NotificationKind =
   | "task_done"
   | "task_failed"
   | "ask_user"
-  | "issue_changed";
+  | "issue_changed"
+  | "turn_ended";
 
 export interface NotificationRow {
   id: string;
@@ -44,8 +45,65 @@ export interface CreateNotificationInput {
  * Record a notification. Returns the id, or null when the write failed
  * (callers treat this as non-fatal).
  */
+/**
+ * Per-user notification preferences, stored in user_preferences under
+ * "notification.prefs". Missing keys default to enabled, so a user who
+ * never opened Settings still gets everything.
+ */
+export interface NotificationPrefs {
+  taskDone: boolean;
+  issueChanged: boolean;
+  turnEnded: boolean;
+}
+
+const PREFS_KEY = "notification.prefs";
+
+const DEFAULT_PREFS: NotificationPrefs = {
+  taskDone: true,
+  issueChanged: true,
+  turnEnded: true,
+};
+
+export function readPrefs(tenantId: string, userId: string): NotificationPrefs {
+  try {
+    const db = getDefaultPool().get(tenantId);
+    const row = db
+      .prepare(
+        "SELECT value FROM user_preferences WHERE user_id = ? AND key = ?",
+      )
+      .get(userId, PREFS_KEY) as { value: string } | undefined;
+    if (!row?.value) return { ...DEFAULT_PREFS };
+    const parsed = JSON.parse(row.value) as Partial<NotificationPrefs>;
+    return { ...DEFAULT_PREFS, ...parsed };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+/** Which preference governs a kind. Unknown kinds are always delivered. */
+function prefKeyForKind(kind: string): keyof NotificationPrefs | null {
+  switch (kind) {
+    case "task_done":
+    case "task_failed":
+      return "taskDone";
+    case "issue_changed":
+      return "issueChanged";
+    case "turn_ended":
+      return "turnEnded";
+    default:
+      return null;
+  }
+}
+
 export function createNotification(input: CreateNotificationInput): string | null {
   try {
+    // Respect the user's opt-outs before touching the table.
+    const gate = prefKeyForKind(input.kind);
+    if (gate) {
+      const prefs = readPrefs(input.tenantId, input.userId);
+      if (!prefs[gate]) return null;
+    }
+
     const db = getDefaultPool().get(input.tenantId);
     const id = `ntf_${randomUUID()}`;
     db.prepare(
