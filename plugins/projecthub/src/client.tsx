@@ -632,16 +632,17 @@ function ProjectHubPanel(_props: PanelProps) {
         <FolderKanban size={14} className="text-accent" />
         <span className="font-medium text-fg-default">{t("projects")}</span>
         {/* Open work across every project — same rule as the mobile badge
-            and the poller: dedupe by issue id, drop closed/resolved. */}
+            and the poller: dedupe by issue id, drop closed/resolved. Plain
+            faint digits, matching the kanban column headers. */}
         {openIssueTotal > 0 && (
           <span
-            className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"
+            className="text-xs text-fg-faint"
             title={`未完成 ${openIssueTotal}`}
           >
             {openIssueTotal}
           </span>
         )}
-        <span className="ml-auto text-[10px] text-fg-fainter">{projects.length}</span>
+        <span className="ml-auto text-xs text-fg-faint">{projects.length}</span>
         <button
           onClick={() => loadProjects()}
           className="p-1 rounded hover:bg-bg-raised transition-colors"
