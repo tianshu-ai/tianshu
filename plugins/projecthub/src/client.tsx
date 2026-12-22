@@ -369,6 +369,18 @@ function ProjectHubPanel(_props: PanelProps) {
     if (projects.length > 0) void loadOpenTotal(projects);
   }, [projects, loadOpenTotal]);
 
+  // Someone can assign work to me directly in Redmine, and that produces
+  // no projecthub:changed event. Poll the total while the panel is on
+  // screen — cheap (one sweep per minute), and stops when it unmounts.
+  useEffect(() => {
+    if (projects.length === 0) return;
+    const id = window.setInterval(() => {
+      // Skip when the tab is hidden: no one is looking at the number.
+      if (!document.hidden) void loadOpenTotal(projects);
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [projects, loadOpenTotal]);
+
   const loadIssues = useCallback(async (projectId: string, status: string) => {
     setIssuesLoading(true);
     try {
