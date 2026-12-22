@@ -6,6 +6,56 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.161.0](https://github.com/tianshu-ai/tianshu/compare/v0.160.0...v0.161.0) (2026-12-22)
+
+
+### Features
+
+* **notifications:** bell lives in the sidebar agent row ([581a3ae](https://github.com/tianshu-ai/tianshu/commit/581a3ae5114999e94919eeb287ddd7a37c47b466))
+* **notifications:** clicking a row opens its panel and highlights the item ([09dbe05](https://github.com/tianshu-ai/tianshu/commit/09dbe05b912d6693131a1f7406aafddf407fe975))
+* **notifications:** keep the menu open after picking a row ([2014106](https://github.com/tianshu-ai/tianshu/commit/2014106be0616293533539f77ab0d6b8f1e4bee5))
+* **notifications:** mute toggle and a chime for new rows ([9d080bc](https://github.com/tianshu-ai/tianshu/commit/9d080bc35188ee31ff2b140e2f61f8b03a084aaf))
+* **notifications:** per-kind preferences saved to user settings ([a6d8afa](https://github.com/tianshu-ai/tianshu/commit/a6d8afa062d67641ae878c7fdb4da6f92228f55b))
+* **notifications:** rows carry their source plugin's icon ([f845afd](https://github.com/tianshu-ai/tianshu/commit/f845afd3e21fbdab6d0bb022833754a51de5c9b2))
+* **notifications:** server-backed notification center (web) ([4ac8332](https://github.com/tianshu-ai/tianshu/commit/4ac83323956502a8f2b198390067683ebb60d659))
+* **ontology-erp:** depth badge on cards in focus mode ([bc65c2b](https://github.com/tianshu-ai/tianshu/commit/bc65c2beb341ade966249fa50aa26b5da7169be7))
+* **ontology-erp:** focus mode — re-layout highlighted subgraph ([dccf944](https://github.com/tianshu-ai/tianshu/commit/dccf944846efc9d783cd893fccec7c101aca1b4c))
+* **ontology-erp:** ontology ERP plugin + host.toolInvoke generic tool invocation ([d5a09c2](https://github.com/tianshu-ai/tianshu/commit/d5a09c2583e3b5ccd7e081f9b5428f329025ab29))
+* **ontology-erp:** ontology ERP plugin + host.toolInvoke generic tool invocation ([#812](https://github.com/tianshu-ai/tianshu/issues/812)) ([46988dd](https://github.com/tianshu-ai/tianshu/commit/46988dd0d449d26512dcb95e603bdb43cdb8ff39))
+* **ontology-erp:** schema graph interaction — selection highlight + depth slider ([e9b8062](https://github.com/tianshu-ai/tianshu/commit/e9b80625af18dd04553c28867133c0a58637312d))
+* **ontology-erp:** upper ontology, operations, action execution, param templates ([a5a5e24](https://github.com/tianshu-ai/tianshu/commit/a5a5e24dfdffe06deacb6fe8928bee2f74c3b71d))
+* **projecthub-poller:** make the baseline observable ([e72b467](https://github.com/tianshu-ai/tianshu/commit/e72b46730fa3a8d033b158fe63d6c1c0a2f1a10c))
+* **projecthub-poller:** persist the watermark per (tenant, user) ([9c45e98](https://github.com/tianshu-ai/tianshu/commit/9c45e980bcf6f6d1d69541e3cc03028c2baec0e8))
+* **projecthub:** count every open issue, not just my assignments ([862c224](https://github.com/tianshu-ai/tianshu/commit/862c2248c11509834b1d36d96594421b84a4e93a))
+* **projecthub:** issue changes raise notifications ([0434a6b](https://github.com/tianshu-ai/tianshu/commit/0434a6bfbf42cdf24a110e45e8b2932d5da246b6))
+* **projecthub:** keep the open total fresh against outside edits ([3dda822](https://github.com/tianshu-ai/tianshu/commit/3dda822be7085e352ee6ee0284e3cf8e57745736))
+* **projecthub:** open an issue to see its Redmine detail ([95b6cda](https://github.com/tianshu-ai/tianshu/commit/95b6cda207ca12737896fa0b64bd710e44991521))
+* **projecthub:** open count per project in the list ([4fbea11](https://github.com/tianshu-ai/tianshu/commit/4fbea11bb881f4c49a284dfef2b8ca3ba55b759d))
+* **projecthub:** open-issue total in the panel header ([2fcd6b5](https://github.com/tianshu-ai/tianshu/commit/2fcd6b51635a1261ee340f0023c9eae6562c30db))
+* **projecthub:** poll Redmine for issue changes ([4240b41](https://github.com/tianshu-ai/tianshu/commit/4240b41edbb836e2e42bb0e3e7fa9680345f96d1))
+* **projecthub:** show my open count on the top-bar button ([67f2fca](https://github.com/tianshu-ai/tianshu/commit/67f2fca422545cd0d4740c650cbe92f4c4660244))
+* **workboard:** a task notification opens and highlights that task ([d78a062](https://github.com/tianshu-ai/tianshu/commit/d78a062a152ecd5fc3f98d2dd935084908e7b570))
+* **workboard:** highlight the task card on the kanban board too ([4b6af85](https://github.com/tianshu-ai/tianshu/commit/4b6af85e308604764a88d71061b75f2641bf768c))
+
+
+### Bug Fixes
+
+* **notifications:** every row resolves to a source icon ([43f8b51](https://github.com/tianshu-ai/tianshu/commit/43f8b511a520d92caa48790396ca74d7b38f33ce))
+* **notifications:** strip markdown from titles and bodies ([cbf2ceb](https://github.com/tianshu-ai/tianshu/commit/cbf2cebd49eff9dbf27beb14c67f55b68412d01b))
+* **ontology-erp:** draft cache invalidation + improved agent prompts ([eeaa994](https://github.com/tianshu-ai/tianshu/commit/eeaa99455a18d88a60b9bca5f314dfcb7db98771))
+* **projecthub-poller:** honour the 项目更新 preference ([c0fd831](https://github.com/tianshu-ai/tianshu/commit/c0fd831795440184a9d42a476eaa9fc50daa13e6))
+* **projecthub-poller:** skip unpollable targets, never repeat an issue version ([077d3aa](https://github.com/tianshu-ai/tianshu/commit/077d3aa5f4a62a6ff4c9f51bdfdd6d528fab19f9))
+* **projecthub:** notification used the wrong parameter name ([59aa17e](https://github.com/tianshu-ai/tianshu/commit/59aa17e51baa7fc2c4d34aad7c5b6a766b5e2049))
+* **projecthub:** raise the issue-list limit above 25 ([26a03d1](https://github.com/tianshu-ai/tianshu/commit/26a03d13db223bbdf9cec8eee92dbf7402e2fc88))
+* **projecthub:** the header number is my open to-do, not the tracker total ([f7b64ec](https://github.com/tianshu-ai/tianshu/commit/f7b64ec62cf3b5e739dbf7e99a6407bd06b6a327))
+* queued messages never drained when a run was superseded ([7a0caf1](https://github.com/tianshu-ai/tianshu/commit/7a0caf1ce2c6a96112266483bc9f1e253dd54a05))
+* **workboard:** show the highlight instead of opening the detail ([d41bcb6](https://github.com/tianshu-ai/tianshu/commit/d41bcb697eb53c188650ae8bff76a1e63a82aff1))
+
+
+### Reverts
+
+* **notifications:** drop 轮次结束 alerts ([e72ac88](https://github.com/tianshu-ai/tianshu/commit/e72ac88def0549f39db31fc3370b49981037d876))
+
 ## [0.160.0](https://github.com/tianshu-ai/tianshu/compare/v0.159.1...v0.160.0) (2026-12-17)
 
 
