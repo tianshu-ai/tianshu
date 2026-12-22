@@ -76,6 +76,8 @@ export function readPrefs(tenantId: string, userId: string): NotificationPrefs {
     const parsed = JSON.parse(row.value) as Partial<NotificationPrefs>;
     return { ...DEFAULT_PREFS, ...parsed };
   } catch {
+    // Prefer delivering over silently dropping: a broken prefs read must
+    // not look like "everything disabled".
     return { ...DEFAULT_PREFS };
   }
 }

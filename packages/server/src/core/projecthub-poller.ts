@@ -19,7 +19,7 @@
 // instead of replaying days of history.
 
 import type { Database } from "better-sqlite3";
-import { createNotification } from "./notifications-store.js";
+import { createNotification, readPrefs } from "./notifications-store.js";
 import { createLogger } from "../setup/logger.js";
 
 const PREF_KEY = "projecthub.connection";
@@ -398,6 +398,9 @@ export function collectPollTargets(
           baseUrl?: string;
         };
         if (!cfg.apiKey) continue;
+        // A user who turned 项目更新 off costs nothing: no request, no
+        // cursor row, no notification.
+        if (!readPrefs(t.tenantId, row.user_id).issueChanged) continue;
         const baseUrl = cfg.baseUrl ?? t.baseUrl ?? "";
         // No reachable tracker for this tenant → nothing to poll.
         if (!baseUrl) continue;
