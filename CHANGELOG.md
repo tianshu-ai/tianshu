@@ -6,6 +6,14 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.163.0](https://github.com/tianshu-ai/tianshu/compare/v0.162.0...v0.163.0) (2026-12-22)
+
+
+### Features
+
+* **loop-guard:** default off, opt in with enabled:true ([895a193](https://github.com/tianshu-ai/tianshu/commit/895a193a2c45dbb1bc1e027ac07f3d83ba001fa6))
+* **loop-guard:** make the repetitive-tool-call guard configurable ([7c813e2](https://github.com/tianshu-ai/tianshu/commit/7c813e295c94a48c9525e691ea59fef8b8fafafa))
+
 ## [0.162.0](https://github.com/tianshu-ai/tianshu/compare/v0.161.0...v0.162.0) (2026-12-22)
 
 
