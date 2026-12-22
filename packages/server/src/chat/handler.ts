@@ -3666,33 +3666,6 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
   const lastWire = lastAssistantRow ? toWire(lastAssistantRow, wireOpts) : null;
   const lastIsEmpty = !!lastWire && !hasVisibleAssistantText(lastWire);
 
-  // A finished turn is worth a bell row when the reader has scrolled away.
-  // Gated by the user's notification prefs inside createNotification, so
-  // people who only want task/issue alerts opt out in Settings.
-  if (!streamErrorSent && lastWire && !lastIsEmpty) {
-    try {
-      const preview = String((lastWire as { text?: string }).text ?? "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 90);
-      if (preview) {
-        createNotification({
-          tenantId: ctx.tenantId,
-          userId,
-          kind: "turn_ended",
-          title: "回复完成",
-          body: preview,
-          targetTab: "chat",
-          source: "chat",
-          refId: session.id,
-          sessionId: session.id,
-        });
-      }
-    } catch {
-      /* advisory */
-    }
-  }
-
   if (!streamErrorSent) {
     if (lastWire && !lastIsEmpty) {
       send({ type: "stream_end", message: lastWire });

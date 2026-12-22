@@ -26,13 +26,11 @@ export interface AppNotification {
 export interface NotificationPrefs {
   taskDone: boolean;
   issueChanged: boolean;
-  turnEnded: boolean;
 }
 
 const DEFAULT_PREFS: NotificationPrefs = {
   taskDone: true,
   issueChanged: true,
-  turnEnded: true,
 };
 
 export interface PollerStatus {

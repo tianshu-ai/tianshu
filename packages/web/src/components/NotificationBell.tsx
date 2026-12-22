@@ -252,7 +252,6 @@ export default function NotificationBell({
                 [
                   ["taskDone", "任务结束"],
                   ["issueChanged", "项目更新"],
-                  ["turnEnded", "轮次结束"],
                 ] as Array<[keyof typeof prefs, string]>
               ).map(([key, label]) => (
                 <label

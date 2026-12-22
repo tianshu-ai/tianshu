@@ -11,8 +11,7 @@ export type NotificationKind =
   | "task_done"
   | "task_failed"
   | "ask_user"
-  | "issue_changed"
-  | "turn_ended";
+  | "issue_changed";
 
 export interface NotificationRow {
   id: string;
@@ -53,7 +52,6 @@ export interface CreateNotificationInput {
 export interface NotificationPrefs {
   taskDone: boolean;
   issueChanged: boolean;
-  turnEnded: boolean;
 }
 
 const PREFS_KEY = "notification.prefs";
@@ -61,7 +59,6 @@ const PREFS_KEY = "notification.prefs";
 const DEFAULT_PREFS: NotificationPrefs = {
   taskDone: true,
   issueChanged: true,
-  turnEnded: true,
 };
 
 export function readPrefs(tenantId: string, userId: string): NotificationPrefs {
@@ -90,8 +87,6 @@ function prefKeyForKind(kind: string): keyof NotificationPrefs | null {
       return "taskDone";
     case "issue_changed":
       return "issueChanged";
-    case "turn_ended":
-      return "turnEnded";
     default:
       return null;
   }
