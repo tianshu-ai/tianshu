@@ -164,7 +164,10 @@ export default function NotificationBell({
 
       {open && (
         <div
-          className="absolute right-0 top-9 z-50 w-[360px] overflow-hidden rounded-xl border shadow-2xl"
+          // The bell sits in the sidebar, which is too narrow to contain a
+          // 340px panel. Anchor the panel's left edge to the bell's left
+          // edge so it opens rightwards over the chat area.
+          className="absolute left-0 top-8 z-50 w-[340px] overflow-hidden rounded-xl border shadow-2xl"
           style={{
             background: "var(--color-bg-surface)",
             borderColor: "var(--color-border-default)",
