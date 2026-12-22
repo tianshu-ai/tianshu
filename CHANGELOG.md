@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.162.0](https://github.com/tianshu-ai/tianshu/compare/v0.161.0...v0.162.0) (2026-12-22)
+
+
+### Features
+
+* **notifications:** one switch — the chime ([5173816](https://github.com/tianshu-ai/tianshu/commit/517381633b03f4df9cb0d6463e05f80f79c67826))
+
 ## [0.161.0](https://github.com/tianshu-ai/tianshu/compare/v0.160.0...v0.161.0) (2026-12-22)
 
 
