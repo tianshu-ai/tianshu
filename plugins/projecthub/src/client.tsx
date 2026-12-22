@@ -707,8 +707,21 @@ function ProjectHubPanel(_props: PanelProps) {
             >
               <FolderKanban size={14} className="text-fg-faint shrink-0 mt-0.5" />
               <div className="flex-1 min-w-0">
-                <div className="text-[13px] font-medium text-fg-default leading-snug truncate">
-                  {p.name}
+                {/* Count rides next to the name, not flushed right — a
+                    number at the far edge is easy to miss when scanning
+                    the list. */}
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-[13px] font-medium text-fg-default leading-snug truncate">
+                    {p.name}
+                  </span>
+                  {(openIssueByProject[String(p.identifier || p.id)] ?? 0) > 0 && (
+                    <span
+                      className="shrink-0 text-[11px] tabular-nums text-fg-faint"
+                      title={`未完成 ${openIssueByProject[String(p.identifier || p.id)]}`}
+                    >
+                      {openIssueByProject[String(p.identifier || p.id)]}
+                    </span>
+                  )}
                 </div>
                 {p.description && (
                   <div className="text-[11px] text-fg-faint leading-snug mt-0.5 line-clamp-2">
@@ -716,16 +729,6 @@ function ProjectHubPanel(_props: PanelProps) {
                   </div>
                 )}
               </div>
-              {/* Open work in this project. Hidden at zero so an empty
-                  board does not read as a "0" badge. */}
-              {(openIssueByProject[String(p.identifier || p.id)] ?? 0) > 0 && (
-                <span
-                  className="shrink-0 mt-0.5 text-[11px] tabular-nums text-fg-faint"
-                  title={`未完成 ${openIssueByProject[String(p.identifier || p.id)]}`}
-                >
-                  {openIssueByProject[String(p.identifier || p.id)]}
-                </span>
-              )}
             </button>
           ))
         )}
