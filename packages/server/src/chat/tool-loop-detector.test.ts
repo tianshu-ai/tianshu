@@ -30,8 +30,13 @@ function firstSignal(actions: string[]): number {
 }
 
 describe("ToolLoopDetector configuration", () => {
+  it("is off unless explicitly enabled", () => {
+    const actions = hammer(new ToolLoopDetector(), 200);
+    expect(actions.every((a) => a === "ok")).toBe(true);
+  });
+
   it("default profile hints at the 30th call", () => {
-    const actions = hammer(new ToolLoopDetector(), 30);
+    const actions = hammer(new ToolLoopDetector({ enabled: true }), 30);
     // TOOL_FREQ_HINT = 30 → the 30th call returns "hint".
     expect(firstSignal(actions)).toBe(29);
   });
@@ -42,23 +47,32 @@ describe("ToolLoopDetector configuration", () => {
   });
 
   it("never stops the run when stopOnLoop is false", () => {
-    const actions = hammer(new ToolLoopDetector({ stopOnLoop: false }), 200);
+    const actions = hammer(
+      new ToolLoopDetector({ enabled: true, stopOnLoop: false }),
+      200,
+    );
     expect(actions).not.toContain("stop");
     expect(actions).toContain("hint");
   });
 
   it("strict fires earlier (30 × 0.6 = 18)", () => {
-    const actions = hammer(new ToolLoopDetector({ profile: "strict" }), 20);
+    const actions = hammer(
+      new ToolLoopDetector({ enabled: true, profile: "strict" }),
+      20,
+    );
     expect(firstSignal(actions)).toBe(17);
   });
 
   it("lenient fires later (30 × 2 = 60)", () => {
-    const actions = hammer(new ToolLoopDetector({ profile: "lenient" }), 65);
+    const actions = hammer(
+      new ToolLoopDetector({ enabled: true, profile: "lenient" }),
+      65,
+    );
     expect(firstSignal(actions)).toBe(59);
   });
 
   it("still catches exact repeats", () => {
-    const d = new ToolLoopDetector();
+    const d = new ToolLoopDetector({ enabled: true });
     const args = { cmd: "same" };
     const result = { ok: true };
     const actions: string[] = [];

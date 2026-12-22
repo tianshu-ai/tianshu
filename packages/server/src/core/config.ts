@@ -258,7 +258,7 @@ export interface ModelsCatalog {
   compaction?: CompactionConfig;
   /** Repetitive-tool-call guard. Detects a model calling the same tool
    *  over and over, nudges it, and can end the run when it will not stop.
-   *  Absent = enabled with the built-in thresholds. */
+   *  Absent = disabled; set `enabled: true` to turn it on. */
   loopGuard?: LoopGuardConfig;
   /** Tool-result truncation & aging settings. Controls how large tool
    *  results are handled to reduce context bloat. */
@@ -328,10 +328,12 @@ export interface CompactionConfig {
 }
 
 export interface LoopGuardConfig {
-  /** Master switch. Default: true. Set false to disable all loop
-   *  detection — the run continues however many times the model repeats
-   *  a tool. Useful for one-off bulk jobs where repetition is expected
-   *  and the thresholds keep cutting the run short. */
+  /** Master switch. Default: false — detection is opt-in.
+   *
+   *  It used to default to on, which cut legitimate bulk work short
+   *  (a diagram job that legitimately renders a hundred shapes reads as
+   *  a loop at the frequency threshold). Enable it for interactive
+   *  sessions where a stuck model is worse than a truncated batch job. */
   enabled?: boolean;
   /**
    * How aggressive the guard is:

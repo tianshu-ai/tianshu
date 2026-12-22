@@ -64,7 +64,7 @@ const PROFILE_SCALE: Record<"strict" | "default" | "lenient", number> = {
 };
 
 export interface ToolLoopDetectorOptions {
-  /** Master switch. Default: true. */
+  /** Master switch. Default: false — the guard is opt-in. */
   enabled?: boolean;
   /** Threshold aggressiveness. Default: "default". */
   profile?: "strict" | "default" | "lenient";
@@ -80,7 +80,7 @@ export class ToolLoopDetector {
   private readonly scale: number;
 
   constructor(opts: ToolLoopDetectorOptions = {}) {
-    this.enabled = opts.enabled !== false;
+    this.enabled = opts.enabled === true;
     this.stopOnLoop = opts.stopOnLoop !== false;
     this.scale = PROFILE_SCALE[opts.profile ?? "default"];
   }
