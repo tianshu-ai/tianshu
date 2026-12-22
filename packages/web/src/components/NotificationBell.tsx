@@ -16,6 +16,7 @@ import { Bell, BellOff, BellRing, Kanban, MessageSquare, SlidersHorizontal, Volu
 import { useNotificationStore as useDesktopNotify } from "../stores/notification-store";
 import { ICONS_BY_NAME } from "../lib/plugin-icons";
 import { usePluginStore } from "../stores/plugin-store";
+import { useT } from "../hooks/useT";
 import {
   useNotificationStore,
   type AppNotification,
@@ -121,6 +122,7 @@ export default function NotificationBell({
     void loadPrefs();
   }, [loadPrefs]);
 
+  const t = useT();
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
 
@@ -158,8 +160,8 @@ export default function NotificationBell({
           if (!open) void refresh();
         }}
         className="relative rounded-lg p-1.5 text-fg-muted transition-colors hover:bg-bg-raised hover:text-fg-default"
-        aria-label="通知"
-        title="通知"
+        aria-label={t("nc.title")}
+        title={t("nc.title")}
       >
         {unread > 0 ? <BellRing size={16} /> : <Bell size={16} />}
         {unread > 0 && (
@@ -187,10 +189,10 @@ export default function NotificationBell({
           {/* Header */}
           <div className="flex items-center justify-between px-3.5 py-2.5">
             <span className="text-[12.5px] font-medium text-fg-default">
-              通知
+              {t("nc.title")}
               {unread > 0 && (
                 <span className="ml-1.5 text-[11px] font-normal text-fg-faint">
-                  {unread} 条未读
+                  {t("nc.unread", { count: unread })}
                 </span>
               )}
             </span>
@@ -202,7 +204,7 @@ export default function NotificationBell({
                 className="rounded px-1.5 py-0.5 text-[11.5px] transition-colors hover:bg-bg-raised disabled:opacity-40"
                 style={{ color: "var(--color-accent)" }}
               >
-                全部已读
+                {t("nc.markAllRead")}
               </button>
               {/* Sound and pop-ups are separate preferences: muting the
                   chime should not stop the OS banner. */}
@@ -210,7 +212,7 @@ export default function NotificationBell({
                 type="button"
                 onClick={() => setSoundEnabled(!soundEnabled)}
                 className="rounded p-1 text-fg-fainter transition-colors hover:bg-bg-raised hover:text-fg-muted"
-                title={soundEnabled ? "静音提醒" : "开启提醒音"}
+                title={soundEnabled ? t("nc.soundOn") : t("nc.soundOff")}
                 aria-label="Toggle notification sound"
               >
                 {soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
@@ -219,7 +221,7 @@ export default function NotificationBell({
                 type="button"
                 onClick={() => setPopupsEnabled(!popupsEnabled)}
                 className="rounded p-1 text-fg-fainter transition-colors hover:bg-bg-raised hover:text-fg-muted"
-                title={popupsEnabled ? "关闭系统通知" : "开启系统通知"}
+                title={popupsEnabled ? t("nc.popupsOn") : t("nc.popupsOff")}
                 aria-label="Toggle system notifications"
               >
                 {popupsEnabled ? <Bell size={12} /> : <BellOff size={12} />}
@@ -228,7 +230,7 @@ export default function NotificationBell({
                 type="button"
                 onClick={() => setPrefsOpen((v) => !v)}
                 className="rounded p-1 text-fg-fainter transition-colors hover:bg-bg-raised hover:text-fg-muted"
-                title="通知类型"
+                title={t("nc.types")}
                 aria-label="Notification types"
               >
                 <SlidersHorizontal size={12} />
@@ -250,8 +252,8 @@ export default function NotificationBell({
             >
               {(
                 [
-                  ["taskDone", "任务结束"],
-                  ["issueChanged", "项目更新"],
+                  ["taskDone", t("nc.type.taskDone")],
+                  ["issueChanged", t("nc.type.issueChanged")],
                 ] as Array<[keyof typeof prefs, string]>
               ).map(([key, label]) => (
                 <label
@@ -274,18 +276,18 @@ export default function NotificationBell({
           <div className="max-h-[400px] overflow-y-auto">
             {loading && items.length === 0 && (
               <div className="px-3 py-8 text-center text-[11.5px] text-fg-faint">
-                加载中…
+                {t("nc.loading")}
               </div>
             )}
             {!loading && items.length === 0 && (
               <div className="flex flex-col items-center gap-2 px-3 py-9">
                 <Bell size={20} className="text-fg-fainter opacity-50" />
-                <span className="text-[11.5px] text-fg-faint">暂无通知</span>
+                <span className="text-[11.5px] text-fg-faint">{t("nc.empty")}</span>
                 {poller && poller.cursors === 0 && (
                   <span className="text-center text-[10px] leading-[1.5] text-fg-fainter">
-                    首次扫描尚未完成
+                    {t("nc.baselinePending")}
                     <br />
-                    完成后才会开始推送变更
+                    {t("nc.baselineHint")}
                   </span>
                 )}
               </div>
@@ -321,13 +323,13 @@ export default function NotificationBell({
                       {n.targetTab === "tasks" && (
                         <>
                           <span className="opacity-40">·</span>
-                          <span>任务</span>
+                          <span>{t("nc.section.tasks")}</span>
                         </>
                       )}
                       {n.targetTab === "projects" && (
                         <>
                           <span className="opacity-40">·</span>
-                          <span>项目坊</span>
+                          <span>{t("nc.section.projects")}</span>
                         </>
                       )}
                     </span>
@@ -348,7 +350,7 @@ export default function NotificationBell({
                           }
                     }
                   >
-                    {n.readAt ? "已读" : "未读"}
+                    {n.readAt ? t("nc.read") : t("nc.unreadBadge")}
                   </span>
                 </button>
               </div>
