@@ -264,6 +264,8 @@ function ProjectHubPanel(_props: PanelProps) {
   const [openIssueId, setOpenIssueId] = useState<string | null>(null);
   /** Open issues across all projects — the count shown in the header. */
   const [openIssueTotal, setOpenIssueTotal] = useState(0);
+  /** Per-project open counts, keyed by project identifier. */
+  const [openIssueByProject, setOpenIssueByProject] = useState<Record<string, number>>({});
   const [issues, setIssues] = useState<Issue[]>([]);
   const [issuesTotal, setIssuesTotal] = useState(0);
   const [issuesLoading, setIssuesLoading] = useState(false);
@@ -342,27 +344,34 @@ function ProjectHubPanel(_props: PanelProps) {
       return;
     }
     const ids = new Set<string>();
+    const perProject: Record<string, number> = {};
     await Promise.all(
       list.map(async (p) => {
+        const key = String(p.identifier || p.id);
         try {
           const res = await fetch(
-            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&status=*&limit=200`,
+            `${API}/issues?projectId=${encodeURIComponent(key)}&status=*&limit=200`,
             { credentials: "include" },
           );
           const data = await res.json();
+          let n = 0;
           for (const i of (data.issues ?? []) as Array<{ id: string | number; status?: string }>) {
             const st = i.status ?? "";
             if (st === "已关闭" || st === "已解决" || st === "完成" || st === "Closed" || st === "Resolved") {
               continue;
             }
             ids.add(String(i.id));
+            n += 1;
           }
+          perProject[key] = n;
         } catch {
           /* a failing project must not break the total */
+          perProject[key] = 0;
         }
       }),
     );
     setOpenIssueTotal(ids.size);
+    setOpenIssueByProject(perProject);
     // Mirror the number onto the top-bar button so it is visible without
     // opening the panel.
     window.dispatchEvent(
@@ -707,6 +716,16 @@ function ProjectHubPanel(_props: PanelProps) {
                   </div>
                 )}
               </div>
+              {/* Open work in this project. Hidden at zero so an empty
+                  board does not read as a "0" badge. */}
+              {(openIssueByProject[String(p.identifier || p.id)] ?? 0) > 0 && (
+                <span
+                  className="shrink-0 mt-0.5 text-[11px] tabular-nums text-fg-faint"
+                  title={`未完成 ${openIssueByProject[String(p.identifier || p.id)]}`}
+                >
+                  {openIssueByProject[String(p.identifier || p.id)]}
+                </span>
+              )}
             </button>
           ))
         )}
