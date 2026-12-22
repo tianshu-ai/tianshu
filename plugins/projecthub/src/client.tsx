@@ -363,6 +363,13 @@ function ProjectHubPanel(_props: PanelProps) {
       }),
     );
     setOpenIssueTotal(ids.size);
+    // Mirror the number onto the top-bar button so it is visible without
+    // opening the panel.
+    window.dispatchEvent(
+      new CustomEvent("tianshu:topbar:badge", {
+        detail: { buttonId: "projecthub.toggle", count: ids.size },
+      }),
+    );
   }, []);
 
   useEffect(() => {
@@ -1405,6 +1412,71 @@ function IssueCalendar({
 
     </div>
   );
+}
+
+// ── Background badge ──
+//
+// The top-bar badge must be right even when the panel has never been
+// opened, so the count runs here at module load rather than inside the
+// panel component. 60s cadence, skipped while the tab is hidden.
+let badgeTimer: number | null = null;
+
+async function refreshTopBarBadge(): Promise<void> {
+  try {
+    const res = await fetch(`${API}/projects`, { credentials: "include" });
+    const data = await res.json();
+    if (data.error) return;
+    const list = (data.projects ?? []) as Project[];
+    if (list.length === 0) {
+      window.dispatchEvent(
+        new CustomEvent("tianshu:topbar:badge", {
+          detail: { buttonId: "projecthub.toggle", count: 0 },
+        }),
+      );
+      return;
+    }
+
+    const ids = new Set<string>();
+    await Promise.all(
+      list.map(async (p) => {
+        try {
+          const r = await fetch(
+            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*`,
+            { credentials: "include" },
+          );
+          const d = await r.json();
+          for (const i of (d.issues ?? []) as Array<{ id: string | number; status?: string }>) {
+            const st = i.status ?? "";
+            if (st === "已关闭" || st === "已解决" || st === "完成" || st === "Closed" || st === "Resolved") continue;
+            ids.add(String(i.id));
+          }
+        } catch {
+          /* one bad project must not zero the badge */
+        }
+      }),
+    );
+
+    window.dispatchEvent(
+      new CustomEvent("tianshu:topbar:badge", {
+        detail: { buttonId: "projecthub.toggle", count: ids.size },
+      }),
+    );
+  } catch {
+    /* leave the last known value alone */
+  }
+}
+
+function startBadgeLoop(): void {
+  if (badgeTimer !== null) return;
+  void refreshTopBarBadge();
+  badgeTimer = window.setInterval(() => {
+    if (!document.hidden) void refreshTopBarBadge();
+  }, 60_000);
+}
+
+if (typeof window !== "undefined") {
+  // Defer one tick so the plugin registry has mounted its buttons.
+  window.setTimeout(startBadgeLoop, 0);
 }
 
 // ── Plugin exports ──
