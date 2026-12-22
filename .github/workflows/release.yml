@@ -74,7 +74,8 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: "22.x"
+          # Node 24 ships an npm new enough for OIDC trusted publishing.
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
           cache: "npm"
 
@@ -93,11 +94,12 @@ jobs:
           echo "Publishing @tianshu-ai/tianshu@$VERSION to next"
 
       - name: Set version and publish
+        # OIDC trusted publishing, same as the stable job: no long-lived
+        # NPM_TOKEN, npm exchanges the workflow's id-token for a
+        # short-lived scoped credential.
         run: |
           npm version "${{ steps.ver.outputs.version }}" --no-git-tag-version
           npm publish --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Summary
         run: |
