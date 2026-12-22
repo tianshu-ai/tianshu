@@ -332,10 +332,10 @@ function ProjectHubPanel(_props: PanelProps) {
 
   useEffect(() => { loadProjects(); }, [loadProjects]);
 
-  // How much work is assigned to *me* and still open — not the whole
-  // tracker. Deduped by issue id (an issue can surface through more than
-  // one project link) and filtered to assigned_to_id=me, so the number is
-  // "my to-do", which is what the header is for.
+  // Every open issue across every project — the team's remaining work,
+  // not just what is assigned to the caller. Deduped by issue id (an
+  // issue can surface through more than one project link); closed,
+  // resolved and 完成 are excluded.
   const loadOpenTotal = useCallback(async (list: Project[]) => {
     if (list.length === 0) {
       setOpenIssueTotal(0);
@@ -346,7 +346,7 @@ function ProjectHubPanel(_props: PanelProps) {
       list.map(async (p) => {
         try {
           const res = await fetch(
-            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*&limit=200`,
+            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&status=*&limit=200`,
             { credentials: "include" },
           );
           const data = await res.json();
@@ -1441,7 +1441,7 @@ async function refreshTopBarBadge(): Promise<void> {
       list.map(async (p) => {
         try {
           const r = await fetch(
-            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*&limit=200`,
+            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&status=*&limit=200`,
             { credentials: "include" },
           );
           const d = await r.json();
