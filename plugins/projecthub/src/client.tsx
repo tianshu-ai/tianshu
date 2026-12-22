@@ -262,6 +262,8 @@ function ProjectHubPanel(_props: PanelProps) {
   const [focusIssueId, setFocusIssueId] = useState<string | null>(null);
   /** Issue opened in the detail drawer (null = closed). */
   const [openIssueId, setOpenIssueId] = useState<string | null>(null);
+  /** Open issues across all projects — the count shown in the header. */
+  const [openIssueTotal, setOpenIssueTotal] = useState(0);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [issuesTotal, setIssuesTotal] = useState(0);
   const [issuesLoading, setIssuesLoading] = useState(false);
@@ -330,6 +332,43 @@ function ProjectHubPanel(_props: PanelProps) {
 
   useEffect(() => { loadProjects(); }, [loadProjects]);
 
+  // One sweep of every project to total the open issues. Deduped by issue
+  // id because an issue can surface through more than one project link,
+  // and closed/resolved are excluded so the number matches the mobile
+  // badge. Recomputes when the project list changes and on WS updates.
+  const loadOpenTotal = useCallback(async (list: Project[]) => {
+    if (list.length === 0) {
+      setOpenIssueTotal(0);
+      return;
+    }
+    const ids = new Set<string>();
+    await Promise.all(
+      list.map(async (p) => {
+        try {
+          const res = await fetch(
+            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}`,
+            { credentials: "include" },
+          );
+          const data = await res.json();
+          for (const i of (data.issues ?? []) as Array<{ id: string | number; status?: string }>) {
+            const st = i.status ?? "";
+            if (st === "已关闭" || st === "已解决" || st === "完成" || st === "Closed" || st === "Resolved") {
+              continue;
+            }
+            ids.add(String(i.id));
+          }
+        } catch {
+          /* a failing project must not break the total */
+        }
+      }),
+    );
+    setOpenIssueTotal(ids.size);
+  }, []);
+
+  useEffect(() => {
+    if (projects.length > 0) void loadOpenTotal(projects);
+  }, [projects, loadOpenTotal]);
+
   const loadIssues = useCallback(async (projectId: string, status: string) => {
     setIssuesLoading(true);
     try {
@@ -360,6 +399,7 @@ function ProjectHubPanel(_props: PanelProps) {
       } else {
         loadProjects();
       }
+      void loadOpenTotal(projects);
     });
     return unsub;
   }, [selectedProject, statusFilter, loadIssues, loadProjects]);
@@ -579,6 +619,16 @@ function ProjectHubPanel(_props: PanelProps) {
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border-subtle">
         <FolderKanban size={14} className="text-accent" />
         <span className="font-medium text-fg-default">{t("projects")}</span>
+        {/* Open work across every project — same rule as the mobile badge
+            and the poller: dedupe by issue id, drop closed/resolved. */}
+        {openIssueTotal > 0 && (
+          <span
+            className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"
+            title={`未完成 ${openIssueTotal}`}
+          >
+            {openIssueTotal}
+          </span>
+        )}
         <span className="ml-auto text-[10px] text-fg-fainter">{projects.length}</span>
         <button
           onClick={() => loadProjects()}
