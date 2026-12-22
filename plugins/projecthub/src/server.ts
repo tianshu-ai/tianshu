@@ -205,6 +205,8 @@ const plugin: PluginServerModule = {
             const { issues, total } = await drv.listIssues({
               projectId: q.projectId || undefined,
               status: q.status || "open",
+              // "me" resolves to the calling user's id inside the driver.
+              assignee: q.assignee || undefined,
               limit: q.limit ? Number(q.limit) : 25,
             });
             res.json({ issues, total });

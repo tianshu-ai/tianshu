@@ -332,10 +332,10 @@ function ProjectHubPanel(_props: PanelProps) {
 
   useEffect(() => { loadProjects(); }, [loadProjects]);
 
-  // One sweep of every project to total the open issues. Deduped by issue
-  // id because an issue can surface through more than one project link,
-  // and closed/resolved are excluded so the number matches the mobile
-  // badge. Recomputes when the project list changes and on WS updates.
+  // How much work is assigned to *me* and still open — not the whole
+  // tracker. Deduped by issue id (an issue can surface through more than
+  // one project link) and filtered to assigned_to_id=me, so the number is
+  // "my to-do", which is what the header is for.
   const loadOpenTotal = useCallback(async (list: Project[]) => {
     if (list.length === 0) {
       setOpenIssueTotal(0);
@@ -346,7 +346,7 @@ function ProjectHubPanel(_props: PanelProps) {
       list.map(async (p) => {
         try {
           const res = await fetch(
-            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}`,
+            `${API}/issues?projectId=${encodeURIComponent(String(p.identifier || p.id))}&assignee=me&status=*`,
             { credentials: "include" },
           );
           const data = await res.json();
@@ -642,7 +642,6 @@ function ProjectHubPanel(_props: PanelProps) {
             {openIssueTotal}
           </span>
         )}
-        <span className="ml-auto text-xs text-fg-faint">{projects.length}</span>
         <button
           onClick={() => loadProjects()}
           className="p-1 rounded hover:bg-bg-raised transition-colors"
