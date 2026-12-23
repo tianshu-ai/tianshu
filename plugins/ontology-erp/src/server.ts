@@ -1129,12 +1129,26 @@ const plugin: PluginServerModule = {
           return;
         }
 
-        // Operation metadata
+        // Operation metadata.
+        //
+        // The select used to match on rdfs:label alone, so every class
+        // with a label — 公司, 客户, anything — came back as an "action"
+        // and the detail pane rendered an execution flow for a business
+        // object. An entity is an operation only if it is an instance of
+        // erp:Operation, or a class under upper:BusinessAction.
         const opRows = selectAll(`
           PREFIX erp: <http://tianshu.local/erp#>
           PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+          PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          PREFIX upper: <http://tianshu.local/upper#>
           SELECT ?label ?comment ?input ?output WHERE {
             <${iri}> rdfs:label ?label .
+            {
+              <${iri}> a erp:Operation .
+            } UNION {
+              <${iri}> a owl:Class ;
+                       rdfs:subClassOf* upper:BusinessAction .
+            }
             OPTIONAL { <${iri}> rdfs:comment ?comment }
             OPTIONAL { <${iri}> erp:operatesOn ?input }
             OPTIONAL { <${iri}> erp:produces ?output }
