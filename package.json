@@ -54,12 +54,13 @@
     "test:plugins": "node scripts/run-builtin-script.mjs test",
     "typecheck": "tsc -p packages/plugin-sdk/tsconfig.json --noEmit && node scripts/typecheck-plugins.mjs && tsc -p packages/server/tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
     "typecheck:plugins": "node scripts/typecheck-plugins.mjs",
-    "sync:plugins": "node scripts/sync-builtin-plugins.mjs",
+    "sync:plugins": "node scripts/validate-manifests.mjs && node scripts/sync-builtin-plugins.mjs",
     "doctor": "node bin/tianshu.mjs doctor",
     "setup": "node bin/tianshu.mjs setup",
     "prepublishOnly": "npm run build",
     "serve": "node bin/serve.mjs",
-    "postinstall": "node scripts/postinstall.js"
+    "postinstall": "node scripts/postinstall.js",
+    "validate:manifests": "node scripts/validate-manifests.mjs"
   },
   "publishConfig": {
     "access": "public",
