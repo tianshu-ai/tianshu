@@ -13,12 +13,15 @@ import type { AgentTool, AgentToolContext } from "@tianshu-ai/plugin-sdk";
 
 export interface InvokeActionDeps {
   /** Run the named action and return the step-by-step receipt. */
-  run(input: {
-    actionIri: string;
-    inputs: Record<string, string>;
-    inputIri: string;
-    params: Record<string, string>;
-  }): Promise<Record<string, unknown>>;
+  run(
+    input: {
+      actionIri: string;
+      inputs: Record<string, string>;
+      inputIri: string;
+      params: Record<string, string>;
+    },
+    ctx: AgentToolContext,
+  ): Promise<Record<string, unknown>>;
   /**
    * Whether the caller has confirmed — a write runs only when this says
    * so. Absent means the surface has no confirmation flow and the tool
@@ -118,12 +121,15 @@ export function createOntologyInvokeActionTool(deps: InvokeActionDeps): AgentToo
       }
 
       try {
-        const receipt = await deps.run({
-          actionIri: normaliseIri(actionRaw),
-          inputs,
-          inputIri: Object.values(inputs)[0] ?? "",
-          params,
-        });
+        const receipt = await deps.run(
+          {
+            actionIri: normaliseIri(actionRaw),
+            inputs,
+            inputIri: Object.values(inputs)[0] ?? "",
+            params,
+          },
+          ctx,
+        );
         return receipt;
       } catch (err) {
         return {

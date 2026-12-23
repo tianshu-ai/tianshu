@@ -2102,9 +2102,19 @@ const plugin: PluginServerModule = {
           // outcomes are stored, never just the successes.
           let runId: string | undefined;
           try {
+            // A run belongs to the tenant AND the user who triggered it.
+            // Recording it under a placeholder would make "my history"
+            // wrong for everyone; the action still runs, it just is not
+            // attributed when the caller is anonymous.
+            if (!userId) {
+              ctx.log.warn(
+                `ontology-erp: action ${actionIri} ran without a user id; not recording history`,
+              );
+              throw new Error("no user id for run attribution");
+            }
             const stored = recordRun(ctx.db, {
               tenantId,
-              userId: userId ?? "unknown",
+              userId,
               actionIri,
               actionLabel: String(receipt.workflowLabel ?? "") || undefined,
               workflowIri: receipt.workflow ? String(receipt.workflow) : undefined,
@@ -2291,15 +2301,56 @@ const plugin: PluginServerModule = {
     };
 
     const invokeActionTool = createOntologyInvokeActionTool({
-      run: async (input) =>
-        runAction({
+      run: async (input, ctxTool) => {
+        const receipt = await runAction({
           selectAll,
           invokeTool: getToolInvoke(),
           actionIri: input.actionIri,
           inputs: input.inputs,
           inputIri: input.inputIri,
           params: input.params,
-        }),
+        });
+
+        // The panel records its own runs; the agent path needs the same.
+        // Attribution is the tool caller's user id, so "mine" is honest
+        // for runs started from a conversation.
+        const toolUserId = ctxTool?.userId;
+        if (toolUserId) {
+          try {
+            const stored = recordRun(ctx.db, {
+              tenantId,
+              userId: toolUserId,
+              actionIri: input.actionIri,
+              workflowIri: receipt.workflow ? String(receipt.workflow) : undefined,
+              workflowLabel: receipt.workflowLabel
+                ? String(receipt.workflowLabel)
+                : undefined,
+              inputs: input.inputs,
+              params: input.params,
+              steps: (receipt.steps ?? []) as StepRecord[],
+              status: receipt.status === "completed" ? "completed" : "failed",
+              executed: Number(receipt.executed ?? 0),
+              failed: Number(receipt.failed ?? 0),
+              errorMessage:
+                receipt.status === "completed"
+                  ? undefined
+                  : ((receipt.steps as StepRecord[] | undefined) ?? [])
+                      .filter((st) => st.status === "failed" || st.status === "missing-input")
+                      .map((st) => st.detail)
+                      .filter(Boolean)
+                      .join("; ") || "workflow did not complete",
+            });
+            return { ...receipt, runId: stored.id };
+          } catch (err) {
+            ctx.log.warn(
+              `ontology-erp: could not record agent action run: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+        }
+        return receipt;
+      },
       // A business action writes data, so the tool is gated by a
       // per-tenant switch that defaults to closed. The agent surface has
       // no interactive confirmation yet; until it does, enabling

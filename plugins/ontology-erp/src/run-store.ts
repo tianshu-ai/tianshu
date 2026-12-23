@@ -193,7 +193,7 @@ export function listRuns(db: TenantDbHandle, opts: ListRunsOptions): ActionRunRo
     .prepare(
       `SELECT * FROM ontology_action_runs
        WHERE ${where.join(" AND ")}
-       ORDER BY started_at DESC
+       ORDER BY started_at DESC, rowid DESC
        LIMIT ? OFFSET ?`,
     )
     .all(...args, limit, offset) as Array<Record<string, unknown>>;
