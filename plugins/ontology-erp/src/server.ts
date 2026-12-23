@@ -952,6 +952,11 @@ const plugin: PluginServerModule = {
           SELECT DISTINCT ?class ?subClassOf ?label ?comment WHERE {
             ?class a owl:Class ;
                    rdfs:subClassOf ?subClassOf .
+            # The upper ontology itself is loaded into every tenant graph,
+            # and upper:BusinessObject / upper:BusinessAction match the
+            # closure below (zero-length path). Without this guard they
+            # appear as regular nodes in the schema diagram.
+            FILTER(!STRSTARTS(STR(?class), "http://tianshu.local/upper#"))
             FILTER(?subClassOf = upper:BusinessObject || ?subClassOf = upper:BusinessAction
                    || EXISTS {
                      ?class rdfs:subClassOf* ?root .
