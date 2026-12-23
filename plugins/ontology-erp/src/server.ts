@@ -846,7 +846,10 @@ const plugin: PluginServerModule = {
             try {
               cap.notify({
                 userId,
-                kind: report.errors.length > 0 ? "task_failed" : "task_done",
+                // plugin_action, not task_done/task_failed: this answers
+                // a button the user pressed, so it must not be silenced
+                // by a preference meant for background agent work.
+                kind: "plugin_action",
                 title:
                   report.errors.length > 0
                     ? `Ontology lint: ${report.errors.length} error(s)`
