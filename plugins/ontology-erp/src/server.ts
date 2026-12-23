@@ -1140,6 +1140,31 @@ const plugin: PluginServerModule = {
         const op = opRows[0] || {};
         const binding = bindingRows[0] || {};
 
+        // The action's declared parameters. Inputs only name classes to
+        // pick an instance of; they do not cover scalar arguments like
+        // an address or a list of line items, so reading inputClasses
+        // alone showed two of seven parameters.
+        const paramRows = selectAll(`
+          PREFIX erp: <http://tianshu.local/erp#>
+          PREFIX step: <http://tianshu.local/step#>
+          SELECT ?method ?name ?desc ?required ?sourceType WHERE {
+            <${iri}> erp:hasMethod ?method .
+            ?method step:hasParamBinding ?pb .
+            ?pb step:paramName ?name .
+            OPTIONAL { ?pb step:paramDescription ?desc }
+            OPTIONAL { ?pb step:paramRequired ?required }
+            OPTIONAL { ?pb step:paramSourceType ?sourceType }
+          }
+        `);
+        const params = paramRows
+          .filter((r) => r.name)
+          .map((r) => ({
+            name: r.name,
+            description: r.desc,
+            required: r.required === "true",
+            sourceType: r.sourceType,
+          }));
+
         // One row per (input, output) combination, so collapse to
         // distinct lists. An action with three inputs and two outputs
         // otherwise came back as a single input and a single output.
@@ -1157,6 +1182,7 @@ const plugin: PluginServerModule = {
           outputClasses: outputs,
           binding: binding.binding,
           workflow: binding.workflow,
+          params,
         });
       },
 
@@ -1175,6 +1201,16 @@ const plugin: PluginServerModule = {
         if (rawInputs && typeof rawInputs === "object") {
           for (const [k, v] of Object.entries(rawInputs)) {
             if (typeof v === "string" && v) inputs[k] = v;
+          }
+        }
+        // Scalar arguments (address, delivery date, line items). They are
+        // declared on the step, not on the class, so they travel as their
+        // own map rather than being folded into the input instance map.
+        const rawParams = body.params as Record<string, unknown> | undefined;
+        const params: Record<string, string> = {};
+        if (rawParams && typeof rawParams === "object") {
+          for (const [k, v] of Object.entries(rawParams)) {
+            if (typeof v === "string" && v) params[k] = v;
           }
         }
         const inputIri = String(body.inputIri ?? Object.values(inputs)[0] ?? "");
@@ -1216,6 +1252,7 @@ const plugin: PluginServerModule = {
             action: actionIri,
             input: inputIri,
             inputs,
+            params,
             workflow,
             executedAt: new Date().toISOString(),
             status: "queued",

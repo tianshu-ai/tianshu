@@ -437,6 +437,13 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
     inputClasses?: string[];
     /** Every declared output. */
     outputClasses?: string[];
+    /** Scalar arguments declared with step:hasParamBinding. */
+    params?: Array<{
+      name: string;
+      description?: string;
+      required?: boolean;
+      sourceType?: string;
+    }>;
     workflow?: string;
   } | null>(null);
   /**
@@ -446,6 +453,8 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
    * bound the first class.
    */
   const [inputSelections, setInputSelections] = useState<Record<string, unknown>>({});
+  /** Free-form values for declared parameters that are not instance picks. */
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [inputInstancesByClass, setInputInstancesByClass] = useState<Record<string, unknown[]>>({});
   const [executionResult, setExecutionResult] = useState<{ ok: boolean; message?: string; error?: string } | null>(null);
   const [executing, setExecuting] = useState(false);
@@ -1083,6 +1092,59 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                       );
                     })()}
 
+                    {(() => {
+                      // Parameters declared with step:hasParamBinding. The
+                      // input selectors above cover only the classes the
+                      // action consumes; an address or a line-item list
+                      // never appears there, so without this block the
+                      // panel showed two fields for a seven-parameter action.
+                      const params = actionDetail.params ?? [];
+                      const pickedNames = new Set(
+                        (() => {
+                          const ins = actionDetail.inputClasses?.length
+                            ? actionDetail.inputClasses
+                            : actionDetail.inputClass
+                              ? [actionDetail.inputClass]
+                              : [];
+                          return ins.map((c) => (c.split("#").pop() || "").toLowerCase());
+                        })(),
+                      );
+                      // An input's instance pick already supplies
+                      // salesRepId / customerId; asking for them again as
+                      // free text would duplicate the same argument.
+                      const remaining = params.filter(
+                        (p) => !pickedNames.has(p.name.toLowerCase()),
+                      );
+                      if (remaining.length === 0) return null;
+                      return (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="text-[10px] text-fg-muted font-medium">
+                            Parameters
+                          </div>
+                          {remaining.map((p) => (
+                            <div key={p.name} className="space-y-0.5">
+                              <label className="text-[9px] uppercase tracking-wide text-fg-fainter flex items-center gap-1">
+                                {p.name}
+                                {p.required && (
+                                  <span className="text-red-500/70">*</span>
+                                )}
+                              </label>
+                              <input
+                                value={paramValues[p.name] ?? ""}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setParamValues((prev) => ({ ...prev, [p.name]: v }));
+                                  setExecutionResult(null);
+                                }}
+                                placeholder={p.description || p.name}
+                                className="w-full text-[10px] px-2 py-1.5 rounded border border-border-default bg-bg-surface text-fg-default"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+
                     <button
                       disabled={
                         executing ||
@@ -1092,8 +1154,18 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                             : actionDetail.inputClass
                               ? [actionDetail.inputClass]
                               : [];
-                          // Every declared input needs a pick.
-                          return ins.some((c) => !inputSelections[c]);
+                          if (ins.some((c) => !inputSelections[c])) return true;
+                          // Then every required parameter that is not
+                          // already satisfied by an instance pick.
+                          const picked = new Set(
+                            ins.map((c) => (c.split("#").pop() || "").toLowerCase()),
+                          );
+                          return (actionDetail.params ?? []).some(
+                            (p) =>
+                              p.required &&
+                              !picked.has(p.name.toLowerCase()) &&
+                              !(paramValues[p.name] ?? "").trim(),
+                          );
                         })()
                       }
                       onClick={async () => {
@@ -1119,6 +1191,9 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                                   ? inputSelections[ins[0]]
                                   : JSON.stringify(inputSelections[ins[0]])
                                 : undefined,
+                              params: Object.fromEntries(
+                                Object.entries(paramValues).filter(([, v]) => v.trim()),
+                              ),
                               inputs: Object.fromEntries(
                                 ins
                                   .filter((c) => inputSelections[c])
