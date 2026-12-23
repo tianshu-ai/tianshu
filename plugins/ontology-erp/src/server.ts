@@ -842,7 +842,11 @@ const plugin: PluginServerModule = {
         // pressed Lint to have the ontology checked *and* to have the
         // agent know what came back — a badge in a corner is the wrong
         // channel for that.
-        if (notify && userId) {
+        // Only a run with findings is worth interrupting the agent for.
+        // A clean draft needs no action, and a message that says "all
+        // good" trains the agent to ignore the channel.
+        const hasFindings = report.errors.length > 0 || report.warnings.length > 0;
+        if (notify && userId && hasFindings) {
           const cap = ctx.capabilities.get<{
             enqueue: (
               userId: string,
