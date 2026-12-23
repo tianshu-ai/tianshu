@@ -997,17 +997,37 @@ const plugin: PluginServerModule = {
         const userId = (req as any).ctx?.userId;
         const typeFilter = url.searchParams.get("type");
 
-        // Business Objects (classes) + Business Actions (operation instances)
+        // Business Objects and Business Actions, classified by where they
+        // sit under the upper ontology — not by "is it an owl:Class".
+        //
+        // The class branch used to label every owl:Class as an object, so
+        // erp:Operation (which is itself a class, and a subclass of
+        // upper:BusinessAction) came back tagged OBJECT. Anything the
+        // model declared as an action therefore read as an object in the
+        // explorer.
         let sparql = `
           PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
           PREFIX owl: <http://www.w3.org/2002/07/owl#>
           PREFIX erp: <http://tianshu.local/erp#>
-          SELECT ?class ?label ?comment ?subClassOf ?entityType WHERE {
+          PREFIX upper: <http://tianshu.local/upper#>
+          SELECT DISTINCT ?class ?label ?comment ?subClassOf ?entityType WHERE {
             {
+              # A class under upper:BusinessObject is an object.
               ?class a owl:Class .
               FILTER(STRSTARTS(STR(?class), "http://tianshu.local/erp#"))
+              FILTER NOT EXISTS {
+                ?class rdfs:subClassOf* upper:BusinessAction .
+              }
               BIND("object" AS ?entityType)
             } UNION {
+              # A class under upper:BusinessAction is an action.
+              ?class a owl:Class .
+              FILTER(STRSTARTS(STR(?class), "http://tianshu.local/erp#"))
+              ?class rdfs:subClassOf* upper:BusinessAction .
+              BIND("action" AS ?entityType)
+            } UNION {
+              # Operation instances (erp:salesOutbound a erp:Operation) are
+              # actions even though they are not classes.
               ?class a erp:Operation .
               FILTER(STRSTARTS(STR(?class), "http://tianshu.local/erp#"))
               BIND("action" AS ?entityType)
