@@ -35,6 +35,11 @@
     ],
     "apiRoutes": [
       {
+        "method": "POST",
+        "path": "/lint",
+        "handler": "runLint"
+      },
+      {
         "method": "GET",
         "path": "/status",
         "handler": "getStatus"
@@ -205,6 +210,7 @@
     ]
   },
   "requires": [
-    "host.toolInvoke"
+    "host.toolInvoke",
+    "host.notifications"
   ]
 }

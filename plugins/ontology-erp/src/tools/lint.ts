@@ -12,16 +12,14 @@
  * never writes files, so it is safe to call as often as the agent likes.
  */
 
-import fs from "node:fs";
-import path from "node:path";
-import { Store } from "oxigraph";
 import type { AgentTool, AgentToolContext } from "@tianshu-ai/plugin-sdk";
-import { validate, type ValidationIssue } from "../validators.js";
-import { UPPER_TTL } from "../upper.js";
+import type { ValidationIssue } from "../validators.js";
 
 export interface LintDeps {
   /** The user's draft directory (`.../users/<id>/ontology-erp`). */
   resolveDraftDir(userId?: string): string | undefined;
+  /** Shared implementation — the panel's lint button uses the same one. */
+  lint(dir: string): LintReport;
 }
 
 export interface LintReport {
@@ -30,7 +28,8 @@ export interface LintReport {
   totalTriples: number;
   errors: Array<{ code: string; message: string; iri?: string }>;
   warnings: Array<{ code: string; message: string; iri?: string }>;
-  infos: Array<{ code: string; message: string; iri?: string }>;
+  /** Info-level notes; omitted by the shared implementation. */
+  infos?: Array<{ code: string; message: string; iri?: string }>;
   /** One line the agent can act on, or a confirmation everything passed. */
   summary: string;
 }
@@ -78,91 +77,12 @@ export function createOntologyLintTool(deps: LintDeps): AgentTool {
       if (!draftDir) {
         return { error: "no draft directory for this user" };
       }
-      if (!fs.existsSync(draftDir)) {
-        return {
-          error: `draft directory does not exist: ${draftDir}`,
-          hint: "write schema.ttl there first",
-        };
+      const report = deps.lint(draftDir);
+      if (!includeInfos) {
+        // The shared report carries no info-level notes; that is fine —
+        // they are noise for an agent deciding whether to publish.
+        return report;
       }
-
-      // The runtime injects the upper ontology into every tenant graph,
-      // so a draft must be checked in the same context. Without it every
-      // rdfs:subClassOf upper:* would look like a dangling reference.
-      const store = new Store();
-      try {
-        store.load(UPPER_TTL, { format: "text/turtle" });
-      } catch (err) {
-        return { error: `internal: upper ontology failed to load: ${String(err)}` };
-      }
-
-      const files: Array<{ name: string; triples: number }> = [];
-      const parseErrors: Array<{ code: string; message: string; iri?: string }> = [];
-
-      const entries = fs
-        .readdirSync(draftDir)
-        .filter((name) => name.endsWith(".ttl"))
-        .sort();
-
-      if (entries.length === 0) {
-        return {
-          ok: false,
-          files: [],
-          totalTriples: 0,
-          errors: [
-            {
-              code: "NO_DRAFT_FILES",
-              message: `No .ttl files in the draft directory (${draftDir})`,
-            },
-          ],
-          warnings: [],
-          infos: [],
-          summary: "Nothing to lint — the draft directory has no TTL files.",
-        };
-      }
-
-      for (const name of entries) {
-        const filePath = path.join(draftDir, name);
-        const before = store.size;
-        try {
-          store.load(fs.readFileSync(filePath, "utf-8"), {
-            format: "text/turtle",
-          });
-          files.push({ name, triples: store.size - before });
-        } catch (err) {
-          // A file that will not parse is the first thing to fix; report
-          // it alongside the semantic findings rather than bailing out, so
-          // the agent sees the whole picture in one round.
-          const message = err instanceof Error ? err.message : String(err);
-          parseErrors.push({
-            code: "TTL_SYNTAX",
-            message: `${name}: ${message}`,
-          });
-          files.push({ name, triples: 0 });
-        }
-      }
-
-      const result = validate(store);
-      const errors = parseErrors.concat(result.errors.map(shape));
-      const warnings = result.warnings.map(shape);
-      const infos = includeInfos ? result.infos.map(shape) : [];
-
-      const ok = errors.length === 0;
-      const summary = ok
-        ? warnings.length > 0
-          ? `Lint passed with ${warnings.length} warning(s) — safe to publish, but review them.`
-          : "Lint passed — safe to publish."
-        : `${errors.length} error(s) block publishing: ` +
-          errors.map((e) => `[${e.code}] ${e.message}`).join(" ");
-
-      const report: LintReport = {
-        ok,
-        files,
-        totalTriples: store.size,
-        errors,
-        warnings,
-        infos,
-        summary,
-      };
       return report;
     },
   };

@@ -58,6 +58,84 @@ export type ToolInvokeFn = (
  * instead of a direct HTTP fetch.
  */
 /**
+ * Lint a draft directory and return a report.
+ *
+ * Shared by the API route and the agent tool so both report the same
+ * thing: every error at once, not the first one a publish would hit.
+ */
+function lintDraftDir(draftDir: string): {
+  ok: boolean;
+  files: Array<{ name: string; triples: number }>;
+  totalTriples: number;
+  errors: Array<{ code: string; message: string; iri?: string }>;
+  warnings: Array<{ code: string; message: string; iri?: string }>;
+  summary: string;
+} {
+  const store = new Store();
+  store.load(UPPER_TTL, { format: "text/turtle" });
+
+  const files: Array<{ name: string; triples: number }> = [];
+  const parseErrors: Array<{ code: string; message: string; iri?: string }> = [];
+
+  if (!fs.existsSync(draftDir)) {
+    return {
+      ok: false,
+      files: [],
+      totalTriples: 0,
+      errors: [
+        {
+          code: "NO_DRAFT_FILES",
+          message: `No draft directory at ${draftDir}`,
+        },
+      ],
+      warnings: [],
+      summary: "Nothing to lint — the draft directory does not exist.",
+    };
+  }
+
+  for (const name of fs.readdirSync(draftDir).filter((f) => f.endsWith(".ttl")).sort()) {
+    const before = store.size;
+    try {
+      store.load(fs.readFileSync(path.join(draftDir, name), "utf-8"), {
+        format: "text/turtle",
+      });
+      files.push({ name, triples: store.size - before });
+    } catch (err) {
+      parseErrors.push({
+        code: "TTL_SYNTAX",
+        message: `${name}: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      files.push({ name, triples: 0 });
+    }
+  }
+
+  const v = validate(store);
+  const errors = parseErrors.concat(
+    v.errors.map((e) => ({ code: e.code, message: e.message, iri: e.iri })),
+  );
+  const warnings = v.warnings.map((w) => ({
+    code: w.code,
+    message: w.message,
+    iri: w.iri,
+  }));
+
+  return {
+    ok: errors.length === 0,
+    files,
+    totalTriples: store.size,
+    errors,
+    warnings,
+    summary:
+      errors.length > 0
+        ? `${errors.length} error(s): ` +
+          errors.map((e) => `[${e.code}] ${e.message}`).join(" ")
+        : warnings.length > 0
+          ? `Clean, ${warnings.length} warning(s).`
+          : "Clean.",
+  };
+}
+
+/**
  * Work out a parameter's value type.
  *
  * `step:paramType` wins when present (an IRI like
@@ -744,6 +822,52 @@ const plugin: PluginServerModule = {
           res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       },
+      // Lint the draft and, when asked, push the outcome to the user's
+      // notification feed so the agent in the main session sees it.
+      runLint: async (req, res) => {
+        if (req.method !== "POST") {
+          res.status(405).json({ error: "method not allowed" });
+          return;
+        }
+        const body = (req as unknown as { body?: Record<string, unknown> }).body ?? {};
+        const userId = (req as any).ctx?.userId;
+        const draftDir = userId
+          ? path.join(ctx.workspaceDir, "users", userId, "ontology-erp")
+          : path.join(ctx.workspaceDir, "ontology-drafts");
+
+        const report = lintDraftDir(draftDir);
+        const notify = body.notify !== false;
+
+        if (notify && userId) {
+          const cap = ctx.capabilities.get<{
+            notify: (input: Record<string, unknown>) => void;
+          }>("host.notifications");
+          if (cap) {
+            try {
+              cap.notify({
+                userId,
+                kind: report.errors.length > 0 ? "task_failed" : "task_done",
+                title:
+                  report.errors.length > 0
+                    ? `Ontology lint: ${report.errors.length} error(s)`
+                    : report.warnings.length > 0
+                      ? `Ontology lint: ${report.warnings.length} warning(s)`
+                      : "Ontology lint: clean",
+                body: report.summary,
+                source: "ontology-erp",
+                targetTab: "ontology-erp",
+              });
+            } catch (err) {
+              ctx.log.warn(
+                `ontology-erp: lint notify failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
+        }
+
+        res.json(report);
+      },
+
       getStatus: async (req, res) => {
         const url = new URL(req.url, `http://${req.headers.host}`);
         const version = url.searchParams.get("version") || undefined;
@@ -1598,6 +1722,7 @@ const plugin: PluginServerModule = {
         userId
           ? path.join(ctx.workspaceDir, "users", userId, "ontology-erp")
           : undefined,
+      lint: (dir: string) => lintDraftDir(dir),
     });
 
     return {

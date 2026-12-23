@@ -1103,6 +1103,40 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
     }
   };
 
+  const [linting, setLinting] = useState(false);
+  /**
+   * Lint the draft and keep the result on screen. The same call also
+   * notifies the main session, so an agent working elsewhere sees the
+   * verdict without polling this panel.
+   */
+  const handleLint = async () => {
+    setLinting(true);
+    try {
+      const res = await fetch(`${API}/lint`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notify: true }),
+      });
+      const data = await res.json();
+      const problems = [
+        ...(data.errors ?? []).map((e: { code: string; message: string }) => ({
+          ...e,
+          severity: "error" as const,
+        })),
+        ...(data.warnings ?? []).map((w: { code: string; message: string }) => ({
+          ...w,
+          severity: "warning" as const,
+        })),
+      ];
+      setGraphProblems(problems);
+      setLoadError(data.ok === false && problems.length === 0 ? data.summary : null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLinting(false);
+    }
+  };
+
   const handlePull = async () => {
     try {
       setLoading(true);
@@ -1152,6 +1186,14 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
           </div>
         </div>
         <div className="flex items-center gap-1">
+          <button
+            onClick={handleLint}
+            disabled={linting || loading}
+            className="px-2 py-1 text-xs rounded border border-border-default text-fg-default hover:bg-bg-hover disabled:opacity-50"
+            title="Check the draft for structural problems and notify the main session"
+          >
+            {linting ? "Linting…" : "Lint"}
+          </button>
           <button
             onClick={handlePull}
             disabled={loading}
