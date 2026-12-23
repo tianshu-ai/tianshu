@@ -629,17 +629,26 @@ const plugin: PluginServerModule = {
         );
       }
 
-      // ── Phase 3: validate bindings ──
+      // ── Phase 3: validate ──
+      //
+      // Two kinds of failure, two responses. A file that will not parse
+      // means there is no graph to show, so that throws (Phase 1 already
+      // handles it). A semantic error means the graph is real but
+      // incomplete: an action without a binding is still an action, and
+      // the user needs to see it in the panel to understand what is
+      // missing. Throwing here turned every such report into a 500 on
+      // /status and a blank panel, so the errors are kept on the state
+      // and surfaced to the client instead.
       const validation = validate(store);
-      if (validation.errors.length > 0) {
-        const msg = validation.errors.map((e) => e.message).join("; ");
-        ctx.log.error(`ontology-erp: validation failed: ${msg}`);
-        throw new Error(`Binding validation failed: ${msg}`);
+      for (const e of validation.errors) {
+        ctx.log.error(`ontology-erp: ${e.code}: ${e.message}`);
       }
       if (validation.warnings.length > 0) {
         ctx.log.warn(`ontology-erp: ${validation.warnings.length} validation warning(s)`);
       }
 
+      // Publishing is what should refuse an invalid draft — that path
+      // still checks errors and will not copy it to the published dir.
       return { store, sources, loadedAt: Date.now(), validation };
     }
 
@@ -739,14 +748,45 @@ const plugin: PluginServerModule = {
         const url = new URL(req.url, `http://${req.headers.host}`);
         const version = url.searchParams.get("version") || undefined;
         const userId = (req as any).ctx?.userId;
-        const g = resolveGraph(version, userId);
-        res.json({
-          tenantId,
-          version: version || "published",
-          triples: g.store.size,
-          sources: [...g.sources.values()],
-          loadedAt: g.loadedAt,
-        });
+        // /status is the first request the panel makes. A load failure
+        // here used to return 500 and leave a blank screen; the panel
+        // could not even say why. Report the failure in the body instead
+        // so it can render an explanation next to the rest of the UI.
+        try {
+          const g = resolveGraph(version, userId);
+          res.json({
+            tenantId,
+            version: version || "published",
+            triples: g.store.size,
+            sources: [...g.sources.values()],
+            loadedAt: g.loadedAt,
+            validation: {
+              errors: g.validation?.errors.map((e) => ({
+                code: e.code,
+                message: e.message,
+              })) ?? [],
+              warnings:
+                g.validation?.warnings.map((w) => ({
+                  code: w.code,
+                  message: w.message,
+                })) ?? [],
+            },
+          });
+        } catch (err) {
+          ctx.log.error(
+            `ontology-erp: /status could not load graph: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          res.json({
+            tenantId,
+            version: version || "published",
+            triples: 0,
+            sources: [],
+            loadedAt: 0,
+            loadError: err instanceof Error ? err.message : String(err),
+          });
+        }
       },
 
       listSources: async (req, res) => {
@@ -1484,6 +1524,35 @@ const plugin: PluginServerModule = {
         userId
           ? path.join(ctx.workspaceDir, "users", userId, "ontology-erp")
           : path.join(ctx.workspaceDir, "ontology-drafts"),
+      validateDraft: (dir: string) => {
+        // Build a throwaway graph from the draft and run the same
+        // validator the panel's lint tool uses.
+        const store = new Store();
+        store.load(UPPER_TTL, { format: "text/turtle" });
+        const syntaxErrors: Array<{ code: string; message: string }> = [];
+        if (fs.existsSync(dir)) {
+          for (const file of fs.readdirSync(dir)) {
+            if (!file.endsWith(".ttl")) continue;
+            try {
+              store.load(fs.readFileSync(path.join(dir, file), "utf-8"), {
+                format: "text/turtle",
+              });
+            } catch (err) {
+              syntaxErrors.push({
+                code: "TTL_SYNTAX",
+                message: `${file}: ${err instanceof Error ? err.message : String(err)}`,
+              });
+            }
+          }
+        }
+        const v = validate(store);
+        return {
+          errors: syntaxErrors.concat(
+            v.errors.map((e) => ({ code: e.code, message: e.message })),
+          ),
+          warnings: v.warnings.map((w) => ({ code: w.code, message: w.message })),
+        };
+      },
       reload: () => {
         try {
           state = loadGraph();

@@ -801,6 +801,11 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   const [executionResult, setExecutionResult] = useState<{ ok: boolean; message?: string; error?: string } | null>(null);
   const [executing, setExecuting] = useState(false);
   const [sources, setSources] = useState<SourceEntry[]>([]);
+  /** Validation problems reported by /status, shown as a banner. */
+  const [graphProblems, setGraphProblems] = useState<
+    Array<{ code: string; message: string; severity: "error" | "warning" }>
+  >([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [triples, setTriples] = useState(0);
   const [searchType, setSearchType] = useState("");
   const [loading, setLoading] = useState(false);
@@ -830,7 +835,17 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       const data = await res.json();
       setTriples(data.triples ?? 0);
       setSources(data.sources ?? []);
-    } catch { /* ignore */ }
+      setLoadError(data.loadError ?? null);
+      const errs = (data.validation?.errors ?? []).map(
+        (e: { code: string; message: string }) => ({ ...e, severity: "error" as const }),
+      );
+      const warns = (data.validation?.warnings ?? []).map(
+        (w: { code: string; message: string }) => ({ ...w, severity: "warning" as const }),
+      );
+      setGraphProblems([...errs, ...warns]);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
   }, [version]);
 
   const fetchDrafts = useCallback(async () => {
@@ -1158,6 +1173,35 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
           </button>
         </div>
       </div>
+      {/* Validation banner — errors block publishing, warnings do not.
+          Shown inline so the panel stays usable while the ontology is
+          incomplete: an action missing its binding is still worth seeing. */}
+      {(loadError || graphProblems.length > 0) && (
+        <div className="px-4 py-2 border-b border-border-default space-y-1">
+          {loadError && (
+            <div className="text-[10px] px-2 py-1.5 rounded bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30">
+              Graph could not be loaded: {loadError}
+            </div>
+          )}
+          {graphProblems.slice(0, 6).map((p, i) => (
+            <div
+              key={i}
+              className={`text-[10px] px-2 py-1.5 rounded border ${
+                p.severity === "error"
+                  ? "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30"
+                  : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30"
+              }`}
+            >
+              <span className="font-mono opacity-70">{p.code}</span> {p.message}
+            </div>
+          ))}
+          {graphProblems.length > 6 && (
+            <div className="text-[10px] text-fg-muted px-2">
+              +{graphProblems.length - 6} more — run ontology_lint() for the full list
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex border-b border-border-default">

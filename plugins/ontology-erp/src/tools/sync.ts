@@ -19,6 +19,15 @@ export interface SyncDeps {
   reload(): { triples: number; sources: Array<{ filePath: string; tripleCount: number }> };
   /** Dump the live graph; returns the serialized content + format. */
   dumpGraph(): { content: string; format: "turtle" | "nquads" };
+  /**
+   * Check a draft directory before it is promoted. Publishing used to
+   * copy the files straight over, so a draft that failed validation
+   * became the live graph and took the panel down with it.
+   */
+  validateDraft(draftDir: string): {
+    errors: Array<{ code: string; message: string }>;
+    warnings: Array<{ code: string; message: string }>;
+  };
 }
 
 /** Recursively copy .ttl files from src to dest, removing stale .ttl
@@ -185,6 +194,19 @@ export function createOntologySyncTools(deps: SyncDeps): Record<string, AgentToo
               : "Create workspace/ontology-drafts/ and add .ttl files first.",
           };
         }
+        // Refuse to publish a draft that would not load. Warnings do not
+        // block — a model can be useful while still incomplete.
+        const check = deps.validateDraft(draftDir);
+        if (check.errors.length > 0) {
+          return {
+            ok: false,
+            error: `draft failed validation (${check.errors.length} error(s)); nothing was published`,
+            errors: check.errors,
+            warnings: check.warnings,
+            hint: "Fix these, then run ontology_lint() to confirm before publishing again.",
+          };
+        }
+
         fs.mkdirSync(deps.publishedDir, { recursive: true });
         const { copied, removed } = syncTtlTree(draftDir, deps.publishedDir);
 
@@ -204,7 +226,7 @@ export function createOntologySyncTools(deps: SyncDeps): Record<string, AgentToo
           published: copied,
           removed,
           triples: result.triples,
-          validation: undefined, // reload() already threw on validation errors
+          warnings: check.warnings,
         };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
