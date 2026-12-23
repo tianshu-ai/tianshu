@@ -408,43 +408,50 @@ function RowEditor({
   value: string;
   onChange: (v: string) => void;
 }): React.ReactNode {
-  // Parse defensively: the value may be empty, or hand-edited JSON from
-  // before this editor existed.
-  let rows: Array<Record<string, string>> = [];
-  if (value.trim()) {
+  // The editor keeps its own rows, because the serialised value drops
+  // empty rows: an empty row is a row the user is about to fill in, not
+  // data. Deriving rows from `value` on every render meant "+ Add row"
+  // produced a row that was filtered out before it could be drawn, so
+  // the button appeared to do nothing.
+  const [rows, setRows] = useState<Array<Record<string, string>>>(() => {
+    if (!value.trim()) return [];
     try {
       const parsed = JSON.parse(value);
-      if (Array.isArray(parsed)) {
-        rows = parsed.map((r) => {
-          const out: Record<string, string> = {};
-          for (const f of fields) {
-            out[f.name] = r?.[f.name] === undefined ? "" : String(r[f.name]);
-          }
-          return out;
-        });
-      }
-    } catch { /* start empty; the user will fill it in */ }
-  }
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map((r) => {
+        const out: Record<string, string> = {};
+        for (const f of fields) {
+          out[f.name] = r?.[f.name] === undefined ? "" : String(r[f.name]);
+        }
+        return out;
+      });
+    } catch {
+      return [];
+    }
+  });
 
+  // Serialise only the rows that carry a value; keep the rest on screen.
   const commit = (next: Array<Record<string, string>>) => {
-    const clean = next.filter((r) => fields.some((f) => (r[f.name] ?? "").trim()));
-    const payload = clean.map((r) => {
-      const obj: Record<string, unknown> = {};
-      for (const f of fields) {
-        const raw = (r[f.name] ?? "").trim();
-        if (raw === "") continue;
-        obj[f.name] =
-          f.type === "integer"
-            ? parseInt(raw, 10)
-            : f.type === "decimal"
-              ? parseFloat(raw)
-              : f.type === "boolean"
-                ? raw === "true"
-                : raw;
-      }
-      return obj;
-    });
-    onChange(clean.length === 0 ? "" : JSON.stringify(payload));
+    setRows(next);
+    const payload = next
+      .filter((r) => fields.some((f) => (r[f.name] ?? "").trim() !== ""))
+      .map((r) => {
+        const obj: Record<string, unknown> = {};
+        for (const f of fields) {
+          const raw = (r[f.name] ?? "").trim();
+          if (raw === "") continue;
+          obj[f.name] =
+            f.type === "integer"
+              ? parseInt(raw, 10)
+              : f.type === "decimal"
+                ? parseFloat(raw)
+                : f.type === "boolean"
+                  ? raw === "true"
+                  : raw;
+        }
+        return obj;
+      });
+    onChange(payload.length === 0 ? "" : JSON.stringify(payload));
   };
 
   return (
