@@ -199,6 +199,79 @@ export function validate(store: Store): ValidationResult {
     }
   }
 
+  // ── Pass 3b-ii: every action must be executable ──
+  //
+  // Pass 3b validates the bindings that exist. It says nothing about an
+  // action that has none, and that is the more common failure: the model
+  // declares CreateSalesOrder with inputs, outputs and a step, publishes
+  // cleanly, and the panel only discovers the gap when Execute reports
+  // "No operation binding found for this action".
+  //
+  // An action needs an erp:OperationBinding with erp:bindsOperation
+  // <action> and erp:executedByWorkflow <workflow>. Anything less is not
+  // executable.
+  const declaredActions = rowsOf(
+    store,
+    `PREFIX erp: <${ERP_NS}>
+     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+     PREFIX owl: <http://www.w3.org/2002/07/owl#>
+     PREFIX upper: <http://tianshu.local/upper#>
+     SELECT ?a WHERE {
+       ?a a owl:Class ;
+          rdfs:subClassOf* upper:BusinessAction .
+       # Only an action that declares an implementation is expected to
+       # run. An abstract grouping — erp:Operation in older models — has
+       # no hasMethod and is never executed directly.
+       ?a erp:hasMethod ?m .
+       FILTER(!STRSTARTS(STR(?a), "http://tianshu.local/upper#"))
+     }`,
+  );
+  // A class that other actions inherit from is a grouping, not an action
+  // in its own right — erp:Operation is the abstract root and is never
+  // meant to be executed directly.
+  const abstractActions = new Set(
+    rowsOf(
+      store,
+      `PREFIX owl: <http://www.w3.org/2002/07/owl#>
+       PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+       SELECT DISTINCT ?parent WHERE {
+         ?child rdfs:subClassOf ?parent .
+         ?parent a owl:Class .
+         FILTER(?child != ?parent)
+       }`,
+    ).map((r) => r.parent),
+  );
+
+  const executableActions = new Set(
+    rowsOf(
+      store,
+      `PREFIX erp: <${ERP_NS}>
+       SELECT ?a ?wf WHERE {
+         ?b a erp:OperationBinding ;
+            erp:bindsOperation ?a ;
+            erp:executedByWorkflow ?wf .
+       }`,
+    )
+      .filter((r) => r.a && r.wf)
+      .map((r) => r.a),
+  );
+  for (const row of declaredActions) {
+    if (!row.a) continue;
+    if (abstractActions.has(row.a)) continue;
+    if (!executableActions.has(row.a)) {
+      errors.push({
+        severity: "error",
+        code: "ACTION_NOT_EXECUTABLE",
+        message:
+          `${shortIri(row.a)} is a business action with no executable binding. ` +
+          `Add an erp:OperationBinding with erp:bindsOperation <${shortIri(row.a)}> ` +
+          `and erp:executedByWorkflow <a wf:Workflow>; without it Execute fails ` +
+          `with "No operation binding found".`,
+        iri: row.a,
+      });
+    }
+  }
+
   // ── Pass 3c: Action parameters must not leak into datatype domains ──
   //
   // An action takes parameters; the record it produces carries fields.
