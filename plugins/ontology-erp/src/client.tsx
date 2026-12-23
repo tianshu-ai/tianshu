@@ -393,6 +393,31 @@ function validateParamValue(type: string, value: string, required?: boolean): st
 }
 
 /**
+ * The identifier to send for a picked instance.
+ *
+ * Picks are stored as the full row because the UI needs a label too, but
+ * the request and the workflow trace only need the id.
+ */
+function instanceIdOf(pick: unknown): string {
+  if (pick === null || pick === undefined) return "";
+  if (typeof pick === "string") return pick;
+  if (typeof pick === "number") return String(pick);
+  const o = pick as Record<string, unknown>;
+  const id = o.id ?? o.iri ?? o.code ?? o.sku ?? o.orderNo ?? o.name ?? o.label;
+  return id === undefined ? "" : String(id);
+}
+
+/** A readable label for an instance: its name, falling back to its id. */
+function instanceLabelOf(pick: unknown): string {
+  if (pick === null || pick === undefined) return "";
+  if (typeof pick === "string") return pick;
+  if (typeof pick === "number") return String(pick);
+  const o = pick as Record<string, unknown>;
+  const label = o.name ?? o.label ?? o.code ?? o.sku ?? o.orderNo;
+  return label === undefined ? instanceIdOf(pick) : String(label);
+}
+
+/**
  * Normalise an identifier for comparison: class names and parameter names
  * refer to the same thing in different shapes — `SalesRep` (a class) and
  * `salesRepId` (its id parameter) are one fact, not two.
@@ -1690,10 +1715,12 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                               // First input stays in inputIri for the
                               // existing single-input handler; the full
                               // map travels alongside for multi-input.
+                              // Send the identifier, not the whole row. The
+                              // server prints this value in the workflow
+                              // trace; a serialised instance filled the
+                              // panel with JSON.
                               inputIri: ins[0]
-                                ? typeof inputSelections[ins[0]] === "string"
-                                  ? inputSelections[ins[0]]
-                                  : JSON.stringify(inputSelections[ins[0]])
+                                ? instanceIdOf(inputSelections[ins[0]])
                                 : undefined,
                               params: Object.fromEntries(
                                 Object.entries(paramValues).filter(([, v]) => v.trim()),
@@ -1703,9 +1730,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                                   .filter((c) => inputSelections[c])
                                   .map((c) => [
                                     c,
-                                    typeof inputSelections[c] === "string"
-                                      ? inputSelections[c]
-                                      : JSON.stringify(inputSelections[c]),
+                                    instanceIdOf(inputSelections[c]),
                                   ]),
                               ),
                             }),

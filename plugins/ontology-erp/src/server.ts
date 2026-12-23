@@ -1745,13 +1745,48 @@ const plugin: PluginServerModule = {
             if (firstClass) inputByClass.set(short(firstClass).toLowerCase(), inputIri);
           }
 
+          // Values carried by array parameters are bindings too: an
+          // items row with productId 7 is the Product instance step 2
+          // consumes. Without this the panel reported "no instance bound
+          // for Product" even though the user had picked one.
+          for (const [pname, pvalue] of Object.entries(params)) {
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(pvalue);
+            } catch {
+              continue; // scalar parameter, nothing to bind
+            }
+            if (!Array.isArray(parsed) || parsed.length === 0) continue;
+            const first = parsed[0];
+            if (!first || typeof first !== "object") continue;
+            for (const [field, value] of Object.entries(
+              first as Record<string, unknown>,
+            )) {
+              // productId → product; customer_id → customer
+              // Only an id-shaped field names an instance. `quantity` and
+              // other scalars in the same row are values, not bindings.
+              if (!/id$/i.test(field)) continue;
+              const refName = field
+                .toLowerCase()
+                .replace(/_/g, "")
+                .replace(/id$/, "");
+              if (!refName || inputByClass.has(refName)) continue;
+              if (value === null || value === undefined || value === "") continue;
+              const text = String(value);
+              inputByClass.set(
+                refName,
+                parsed.length > 1 ? `${text} (+${parsed.length - 1} more)` : text,
+              );
+            }
+          }
+
           for (const st of steps) {
             const needed = st.consumes.map((c) => short(c));
             const bound: string[] = [];
             const missing: string[] = [];
             for (const cls of st.consumes) {
               const hit = inputByClass.get(short(cls).toLowerCase());
-              if (hit) bound.push(`${short(cls)}=${short(hit)}`);
+              if (hit) bound.push(`${short(cls)}=${hit}`);
               else missing.push(short(cls));
             }
 
