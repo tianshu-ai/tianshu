@@ -225,7 +225,38 @@ async function runAction(opts: {
         failed++;
         break;
       }
-      const resultObj = res.result as { rows?: unknown[]; affected?: number } | undefined;
+      // A tool can report failure inside a successful call. ds_execute
+      // does exactly that: host.toolInvoke resolves ok:true while the
+      // result carries { isError: true, content: [{ text: "Execute
+      // error: ..." }] }. Reading only res.ok marked a failed INSERT as
+      // "ok" and the workflow carried on.
+      const resultObj = res.result as
+        | {
+            rows?: unknown[];
+            affected?: number;
+            isError?: boolean;
+            content?: Array<{ type?: string; text?: string }>;
+          }
+        | undefined;
+
+      if (resultObj?.isError) {
+        const detail =
+          resultObj.content
+            ?.filter((c) => c.type === "text" && typeof c.text === "string")
+            .map((c) => c.text)
+            .join(" ") ?? "tool reported isError";
+        trace.push({
+          step: short(st.iri),
+          label: st.label,
+          consumes: needed,
+          produces: st.produces.map(short),
+          status: "failed",
+          detail: `${st.tool}: ${detail}`,
+          durationMs: Date.now() - started,
+        });
+        failed++;
+        break;
+      }
       const rows = resultObj?.rows ?? [];
       const affected = resultObj?.affected;
       const summary =
