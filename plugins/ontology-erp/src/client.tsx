@@ -342,6 +342,149 @@ interface ParamInfo {
   paramRequired?: string;
 }
 
+/**
+ * Check a parameter value against its declared type.
+ *
+ * Returns an error string to show under the field, or null when the
+ * value is acceptable. An empty optional field is always acceptable;
+ * an empty required field is reported here so the form explains itself
+ * instead of just leaving Execute greyed out.
+ */
+function validateParamValue(type: string, value: string, required?: boolean): string | null {
+  const v = value.trim();
+  if (v === "") return required ? "Required" : null;
+
+  switch (type) {
+    case "integer":
+      return /^-?\d+$/.test(v) ? null : "Must be a whole number";
+    case "decimal":
+      return /^-?\d+(\.\d+)?$/.test(v) ? null : "Must be a number";
+    case "boolean":
+      return /^(true|false)$/i.test(v) ? null : "Must be true or false";
+    case "date":
+      return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v))
+        ? null
+        : "Must be YYYY-MM-DD";
+    case "datetime": {
+      if (isNaN(Date.parse(v))) return "Must be a date and time";
+      return null;
+    }
+    case "json-array": {
+      try {
+        const parsed = JSON.parse(v);
+        return Array.isArray(parsed) ? null : "Must be a JSON array";
+      } catch {
+        return "Must be valid JSON, e.g. [{\"productId\":1,\"quantity\":2}]";
+      }
+    }
+    case "json-object": {
+      try {
+        const parsed = JSON.parse(v);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? null
+          : "Must be a JSON object";
+      } catch {
+        return "Must be valid JSON";
+      }
+    }
+    default:
+      return null;
+  }
+}
+
+/** The control a parameter type deserves. */
+function renderParamControl({
+  param,
+  type,
+  value,
+  inputClass,
+  onChange,
+}: {
+  param: { name: string; description?: string };
+  type: string;
+  value: string;
+  inputClass: string;
+  onChange: (v: string) => void;
+}): React.ReactNode {
+  const placeholder = param.description || param.name;
+
+  if (type === "boolean") {
+    return (
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={inputClass}
+      >
+        <option value="">— Select —</option>
+        <option value="true">true</option>
+        <option value="false">false</option>
+      </select>
+    );
+  }
+
+  if (type === "date") {
+    return (
+      <input
+        type="date"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={inputClass}
+      />
+    );
+  }
+
+  if (type === "datetime") {
+    return (
+      <input
+        type="datetime-local"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={inputClass}
+      />
+    );
+  }
+
+  if (type === "integer" || type === "decimal") {
+    return (
+      <input
+        type="number"
+        step={type === "integer" ? "1" : "any"}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={inputClass}
+      />
+    );
+  }
+
+  if (type === "json-array" || type === "json-object") {
+    return (
+      <textarea
+        rows={3}
+        spellCheck={false}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={
+          type === "json-array"
+            ? '[{"productId": 1, "quantity": 2}]'
+            : '{"key": "value"}'
+        }
+        className={`${inputClass} font-mono resize-y`}
+      />
+    );
+  }
+
+  return (
+    <input
+      type="text"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      className={inputClass}
+    />
+  );
+}
+
 function MethodsSection({ methods, entityParams, onParamChange, onFetch }: {
   methods?: Array<{ method: string; label?: string; endpoint?: string; paramName?: string; paramDesc?: string; paramRequired?: string }>;
   entityParams: Record<string, string>;
@@ -443,6 +586,10 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       description?: string;
       required?: boolean;
       sourceType?: string;
+      /** string | integer | decimal | boolean | date | datetime |
+       *  json-array — decides the control and the validation. */
+      type?: string;
+      typeInferred?: boolean;
     }>;
     workflow?: string;
   } | null>(null);
@@ -1121,26 +1268,42 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                           <div className="text-[10px] text-fg-muted font-medium">
                             Parameters
                           </div>
-                          {remaining.map((p) => (
-                            <div key={p.name} className="space-y-0.5">
-                              <label className="text-[9px] uppercase tracking-wide text-fg-fainter flex items-center gap-1">
-                                {p.name}
-                                {p.required && (
-                                  <span className="text-red-500/70">*</span>
+                          {remaining.map((p) => {
+                            const type = p.type ?? "string";
+                            const value = paramValues[p.name] ?? "";
+                            const invalid = validateParamValue(type, value, p.required);
+                            const inputClass = `w-full text-[10px] px-2 py-1.5 rounded border bg-bg-surface text-fg-default ${
+                              invalid
+                                ? "border-red-500/60"
+                                : "border-border-default"
+                            }`;
+                            return (
+                              <div key={p.name} className="space-y-0.5">
+                                <label className="text-[9px] uppercase tracking-wide text-fg-fainter flex items-center gap-1">
+                                  {p.name}
+                                  {p.required && <span className="text-red-500/70">*</span>}
+                                  <span className="ml-auto normal-case tracking-normal opacity-60">
+                                    {type}
+                                  </span>
+                                </label>
+                                {renderParamControl({
+                                  param: p,
+                                  type,
+                                  value,
+                                  inputClass,
+                                  onChange: (v) => {
+                                    setParamValues((prev) => ({ ...prev, [p.name]: v }));
+                                    setExecutionResult(null);
+                                  },
+                                })}
+                                {invalid && (
+                                  <div className="text-[9px] text-red-500/80">
+                                    {invalid}
+                                  </div>
                                 )}
-                              </label>
-                              <input
-                                value={paramValues[p.name] ?? ""}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  setParamValues((prev) => ({ ...prev, [p.name]: v }));
-                                  setExecutionResult(null);
-                                }}
-                                placeholder={p.description || p.name}
-                                className="w-full text-[10px] px-2 py-1.5 rounded border border-border-default bg-bg-surface text-fg-default"
-                              />
-                            </div>
-                          ))}
+                              </div>
+                            );
+                          })}
                         </div>
                       );
                     })()}
@@ -1160,12 +1323,19 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                           const picked = new Set(
                             ins.map((c) => (c.split("#").pop() || "").toLowerCase()),
                           );
-                          return (actionDetail.params ?? []).some(
-                            (p) =>
-                              p.required &&
-                              !picked.has(p.name.toLowerCase()) &&
-                              !(paramValues[p.name] ?? "").trim(),
-                          );
+                          // Any remaining parameter that is missing or
+                          // malformed blocks Execute — the same rule the
+                          // field-level message uses.
+                          return (actionDetail.params ?? []).some((p) => {
+                            if (picked.has(p.name.toLowerCase())) return false;
+                            return (
+                              validateParamValue(
+                                p.type ?? "string",
+                                paramValues[p.name] ?? "",
+                                p.required,
+                              ) !== null
+                            );
+                          });
                         })()
                       }
                       onClick={async () => {

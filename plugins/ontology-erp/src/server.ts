@@ -57,6 +57,68 @@ export type ToolInvokeFn = (
  * datasource plugin's ds_query tool via host.toolInvoke (toolInvokeFn)
  * instead of a direct HTTP fetch.
  */
+/**
+ * Work out a parameter's value type.
+ *
+ * `step:paramType` wins when present (an IRI like
+ * http://www.w3.org/2001/XMLSchema#date, or a bare name like "date").
+ * Otherwise the name and description are inspected: an ontology author
+ * who writes `requestedDeliveryDate` and describes it as YYYY-MM-DD
+ * means a date even if they never said so. Inference is a convenience,
+ * never a contract — the panel flags inferred types so they can be made
+ * explicit.
+ */
+function resolveParamType(name: string, declared?: string): string {
+  const KEYWORDS: Record<string, string> = {
+    string: "string",
+    integer: "integer",
+    int: "integer",
+    number: "decimal",
+    decimal: "decimal",
+    float: "decimal",
+    double: "decimal",
+    boolean: "boolean",
+    bool: "boolean",
+    date: "date",
+    datetime: "datetime",
+    "date-time": "datetime",
+    array: "json-array",
+    json: "json-array",
+    object: "json-object",
+  };
+
+  if (declared) {
+    const tail = declared.includes("#") || declared.includes("/")
+      ? declared.split(/[#/]/).pop() || declared
+      : declared;
+    // xsd:dateTime normalises the same way.
+    const hit = KEYWORDS[tail.toLowerCase()];
+    if (hit) return hit;
+  }
+
+  const n = name.toLowerCase();
+  const d = (declared ?? "").toLowerCase();
+  if (n.endsWith("items") || n === "items" || d.includes("[{") || d.includes("集合")) {
+    return "json-array";
+  }
+  if (n.endsWith("date") || n.includes("deliverydate")) return "date";
+  if (n.endsWith("at") || n.includes("timestamp") || n.includes("datetime")) {
+    return "datetime";
+  }
+  if (n.endsWith("id") || n.endsWith("count") || n.endsWith("qty")) return "integer";
+  if (
+    n.includes("price") ||
+    n.includes("amount") ||
+    n.includes("total") ||
+    n.includes("rate") ||
+    n.startsWith("is") ||
+    n.startsWith("has")
+  ) {
+    return n.startsWith("is") || n.startsWith("has") ? "boolean" : "decimal";
+  }
+  return "string";
+}
+
 async function fetchInstancesForClass(
   selectAll: (sparql: string) => Array<Record<string, string>>,
   classIri: string,
@@ -1147,23 +1209,34 @@ const plugin: PluginServerModule = {
         const paramRows = selectAll(`
           PREFIX erp: <http://tianshu.local/erp#>
           PREFIX step: <http://tianshu.local/step#>
-          SELECT ?method ?name ?desc ?required ?sourceType WHERE {
+          SELECT ?method ?name ?desc ?required ?sourceType ?paramType WHERE {
             <${iri}> erp:hasMethod ?method .
             ?method step:hasParamBinding ?pb .
             ?pb step:paramName ?name .
             OPTIONAL { ?pb step:paramDescription ?desc }
             OPTIONAL { ?pb step:paramRequired ?required }
             OPTIONAL { ?pb step:paramSourceType ?sourceType }
+            OPTIONAL { ?pb step:paramType ?paramType }
           }
         `);
         const params = paramRows
           .filter((r) => r.name)
-          .map((r) => ({
-            name: r.name,
-            description: r.desc,
-            required: r.required === "true",
-            sourceType: r.sourceType,
-          }));
+          .map((r) => {
+            const type = resolveParamType(r.name, r.paramType);
+            return {
+              name: r.name,
+              description: r.desc,
+              required: r.required === "true",
+              sourceType: r.sourceType,
+              /** One of: string | integer | decimal | boolean | date |
+               *  datetime | json-array. Drives the input control and the
+               *  client-side check. */
+              type,
+              /** True when the type was inferred rather than declared, so
+               *  the panel can hint at adding step:paramType. */
+              typeInferred: !r.paramType,
+            };
+          });
 
         // One row per (input, output) combination, so collapse to
         // distinct lists. An action with three inputs and two outputs
