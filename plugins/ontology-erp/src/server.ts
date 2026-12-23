@@ -937,18 +937,28 @@ const plugin: PluginServerModule = {
         const version = url.searchParams.get("version") || undefined;
         const userId = (req as any).ctx?.userId;
         // Extract classes and properties from the graph.
-        // Only show domain classes that are subclasses of upper:BusinessObject or upper:BusinessAction.
+        //
+        // Only domain classes under upper:BusinessObject /
+        // upper:BusinessAction, found through the *transitive* subclass
+        // closure. The previous version compared the class's direct
+        // parent to upper:*, which dropped every level below an
+        // intermediate class — erp:Person, erp:Order and friends all
+        // hang off erp:Party / erp:Document, so the schema panel
+        // rendered empty even though the graph was loaded.
         const classes = selectAll(`
           PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
           PREFIX owl: <http://www.w3.org/2002/07/owl#>
           PREFIX upper: <http://tianshu.local/upper#>
-          SELECT ?class ?label ?comment ?subClassOf WHERE {
+          SELECT DISTINCT ?class ?subClassOf ?label ?comment WHERE {
             ?class a owl:Class ;
-                   rdfs:subClassOf ?parent .
-            FILTER(?parent = upper:BusinessObject || ?parent = upper:BusinessAction)
+                   rdfs:subClassOf ?subClassOf .
+            FILTER(?subClassOf = upper:BusinessObject || ?subClassOf = upper:BusinessAction
+                   || EXISTS {
+                     ?class rdfs:subClassOf* ?root .
+                     FILTER(?root = upper:BusinessObject || ?root = upper:BusinessAction)
+                   })
             OPTIONAL { ?class rdfs:label ?label }
             OPTIONAL { ?class rdfs:comment ?comment }
-            OPTIONAL { ?class rdfs:subClassOf ?subClassOf }
           }
         `, version, userId);
 
