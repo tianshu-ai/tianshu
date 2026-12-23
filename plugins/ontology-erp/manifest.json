@@ -152,6 +152,13 @@
         "group": "ontology"
       },
       {
+        "id": "ontology_lint",
+        "module": "OntologyLintTool",
+        "since": "0.1.0",
+        "tier": "ondemand",
+        "group": "ontology"
+      },
+      {
         "id": "ontology_fetch_instances",
         "module": "OntologyFetchInstancesTool",
         "since": "0.1.0",
