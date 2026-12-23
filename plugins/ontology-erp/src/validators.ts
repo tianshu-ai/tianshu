@@ -33,6 +33,30 @@ const WORKFLOW_NS = "http://tianshu.local/workflow#";
  * erp:produces both do, meaning "this points at some class". Treating
  * that as an undefined reference failed the whole graph load.
  */
+/**
+ * The type a parameter will carry at substitution time.
+ *
+ * Only the distinction lint needs is made: a structured value (array or
+ * object) breaks quoted placeholders, a scalar does not. Mirrors the
+ * panel's inference so the two never disagree.
+ */
+function inferParamType(name: string, declared?: string): string {
+  if (declared) {
+    const tail = declared.includes("#") || declared.includes("/")
+      ? declared.split(/[#/]/).pop() || declared
+      : declared;
+    const t = tail.toLowerCase();
+    if (t === "array" || t === "json") return "json-array";
+    if (t === "object") return "json-object";
+    if (["string", "integer", "int", "number", "decimal", "float", "double", "boolean", "bool", "date", "datetime"].includes(t)) {
+      return "scalar";
+    }
+  }
+  const n = name.toLowerCase();
+  if (n === "items" || n.endsWith("items")) return "json-array";
+  return "scalar";
+}
+
 const META_CLASSES = new Set([
   "http://www.w3.org/2002/07/owl#Class",
   "http://www.w3.org/1999/02/22-rdf-syntax-ns#Class",
@@ -420,6 +444,57 @@ export function validate(store: Store): ValidationResult {
           `filled: ${err instanceof Error ? err.message : String(err)}`,
         iri: row.s,
       });
+    }
+  }
+
+  // ── Pass 3d-iii: Structured values must not be quoted placeholders ──
+  //
+  // {{items}} inside "...'{{items}}'..." is substituted as raw text. A
+  // string or number survives that; an array or object does not, because
+  // its own quotes close the surrounding JSON string early:
+  //   {"query":"CALL sp('[{"productId": 1}]')"}   → parse error
+  // STEP_ARGS_NOT_JSON cannot see this: it substitutes a plain token, so
+  // the template parses fine and only the real run fails.
+  //
+  // The type is known when the parameter is declared with step:paramType,
+  // or by the name heuristics the panel uses. Only flag a placeholder
+  // that sits inside quotes — outside them it is a legitimate value.
+  const paramTypes = new Map<string, string>();
+  for (const row of rowsOf(
+    store,
+    `PREFIX step: <http://tianshu.local/step#>
+     SELECT ?name ?type WHERE {
+       ?pb step:paramName ?name .
+       OPTIONAL { ?pb step:paramType ?type }
+     }`,
+  )) {
+    if (!row.name) continue;
+    const t = inferParamType(row.name, row.type);
+    paramTypes.set(row.name.toLowerCase(), t);
+  }
+
+  for (const row of wfSteps) {
+    if (!row.args) continue;
+    // A placeholder sitting inside a quoted literal. The brackets in
+    // '[{{items}}]' are common too, so anything short and non-quote may
+    // sit between the quotes and the placeholder.
+    const quoted = /["'][^"']{0,4}\{\{\s*([\w.]+)\s*\}\}[^"']{0,4}["']/g;
+    let hit: RegExpExecArray | null;
+    while ((hit = quoted.exec(row.args)) !== null) {
+      const name = hit[1]!.toLowerCase();
+      const type = paramTypes.get(name);
+      if (type !== "json-array" && type !== "json-object") continue;
+      warnings.push({
+        severity: "warning",
+        code: "STEP_STRUCTURED_IN_STRING",
+        message:
+          `${shortIri(row.s!)} step:invokeArgs wraps {{${hit[1]}}} in quotes, and ` +
+          `${hit[1]} is ${type}. Substitution is plain text, so its quotes will ` +
+          `close the surrounding JSON early. Put it in a "params" field outside ` +
+          `the string: {"params":{"${hit[1]}":{{${hit[1]}}}}}`,
+        iri: row.s!,
+      });
+      break; // one report per step is enough
     }
   }
 
