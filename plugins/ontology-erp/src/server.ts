@@ -838,31 +838,65 @@ const plugin: PluginServerModule = {
         const report = lintDraftDir(draftDir);
         const notify = body.notify !== false;
 
+        // Deliver the result to the agent, not to the bell. The user
+        // pressed Lint to have the ontology checked *and* to have the
+        // agent know what came back — a badge in a corner is the wrong
+        // channel for that.
         if (notify && userId) {
           const cap = ctx.capabilities.get<{
-            notify: (input: Record<string, unknown>) => void;
-          }>("host.notifications");
+            enqueue: (
+              userId: string,
+              message: {
+                content: string;
+                source?: { type: string; contactName?: string; instruction?: string };
+              },
+            ) => Promise<string>;
+          }>("host.messageQueue");
           if (cap) {
             try {
-              cap.notify({
-                userId,
-                // plugin_action, not task_done/task_failed: this answers
-                // a button the user pressed, so it must not be silenced
-                // by a preference meant for background agent work.
-                kind: "plugin_action",
-                title:
-                  report.errors.length > 0
-                    ? `Ontology lint: ${report.errors.length} error(s)`
-                    : report.warnings.length > 0
-                      ? `Ontology lint: ${report.warnings.length} warning(s)`
-                      : "Ontology lint: clean",
-                body: report.summary,
-                source: "ontology-erp",
-                targetTab: "ontology-erp",
+              const lines: string[] = [];
+              lines.push(
+                report.errors.length > 0 || report.warnings.length > 0
+                  ? "Ontology lint finished with findings."
+                  : "Ontology lint finished clean.",
+              );
+              lines.push("");
+              lines.push(`Draft: ${draftDir}`);
+              lines.push(
+                `Files: ${report.files.map((f) => `${f.name} (${f.triples})`).join(", ")}`,
+              );
+              lines.push(`Triples: ${report.totalTriples}`);
+              if (report.errors.length > 0) {
+                lines.push("");
+                lines.push(`Errors (${report.errors.length}):`);
+                for (const e of report.errors) {
+                  lines.push(`- [${e.code}] ${e.message}`);
+                }
+              }
+              if (report.warnings.length > 0) {
+                lines.push("");
+                lines.push(`Warnings (${report.warnings.length}):`);
+                for (const w of report.warnings.slice(0, 20)) {
+                  lines.push(`- [${w.code}] ${w.message}`);
+                }
+              }
+              lines.push("");
+              lines.push(
+                "Fix what is reported above, then run ontology_lint() to confirm before publishing.",
+              );
+
+              await cap.enqueue(userId, {
+                content: lines.join("\n"),
+                source: {
+                  type: "system",
+                  contactName: "Ontology ERP",
+                  instruction:
+                    "The user ran lint from the Ontology ERP panel. Review these findings and act on them.",
+                },
               });
             } catch (err) {
               ctx.log.warn(
-                `ontology-erp: lint notify failed: ${err instanceof Error ? err.message : String(err)}`,
+                `ontology-erp: lint enqueue failed: ${err instanceof Error ? err.message : String(err)}`,
               );
             }
           }

@@ -211,6 +211,6 @@
   },
   "requires": [
     "host.toolInvoke",
-    "host.notifications"
+    "host.messageQueue"
   ]
 }

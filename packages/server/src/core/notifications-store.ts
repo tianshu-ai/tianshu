@@ -11,9 +11,7 @@ export type NotificationKind =
   | "task_done"
   | "task_failed"
   | "ask_user"
-  | "issue_changed"
-  /** A result of something the user just asked for in the UI. */
-  | "plugin_action";
+  | "issue_changed";
 
 export interface NotificationRow {
   id: string;
@@ -87,11 +85,6 @@ function prefKeyForKind(kind: string): keyof NotificationPrefs | null {
     case "task_done":
     case "task_failed":
       return "taskDone";
-    // plugin_action is a direct response to something the user just did
-    // in the UI; muting background task notifications must not swallow
-    // the answer to a button they pressed.
-    case "plugin_action":
-      return null;
     case "issue_changed":
       return "issueChanged";
     default:

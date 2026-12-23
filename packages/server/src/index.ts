@@ -308,15 +308,7 @@ pluginRegistry = new PluginRegistry({
     "host.notifications": (ctx) => ({
       notify: (input: {
         userId: string;
-        kind:
-          | "task_done"
-          | "task_failed"
-          | "ask_user"
-          | "issue_changed"
-          // Requested explicitly by a plugin action (e.g. a lint run the
-          // user triggered). Not a background agent outcome, so it is not
-          // governed by the taskDone preference.
-          | "plugin_action";
+        kind: "task_done" | "task_failed" | "ask_user" | "issue_changed";
         title: string;
         body?: string;
         targetTab?: string;
