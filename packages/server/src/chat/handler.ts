@@ -2445,7 +2445,37 @@ export async function runPrompt(args: RunPromptArgs): Promise<void> {
     for (const m of stubbed) {
       const msg = m as Record<string, unknown>;
       if (!Array.isArray(msg.content)) continue;
-      const parts = msg.content as Array<Record<string, unknown>>;
+      // Drop content blocks that carry no payload.
+      //
+      // A message with an empty image (upload interrupted, attachment
+      // never downloaded from a channel, a file cleaned up after the row
+      // was written) is harmless in storage and fatal at the provider:
+      // Gemini rejects the whole request with
+      //   parts[0].data: required oneof field 'data' must have a value
+      // and the conversation can never continue. Removing the empty
+      // block costs a picture nobody could see; leaving it costs the
+      // session. If everything is dropped, keep a placeholder so the
+      // message is not empty.
+      let parts = msg.content as Array<Record<string, unknown>>;
+      const before = parts.length;
+      parts = parts.filter((part) => {
+        if (part.type === "image") {
+          return typeof part.data === "string" && part.data.length > 0;
+        }
+        if (part.type === "text") {
+          return typeof part.text === "string" && part.text.length > 0;
+        }
+        return true;
+      });
+      if (parts.length !== before) {
+        if (parts.length === 0) {
+          parts = [{ type: "text", text: "[attachment unavailable]" }];
+        }
+        msg.content = parts;
+        turnLog.warn(
+          `[handler] dropped ${before - parts.length} empty content block(s) session=${session.id} msgIndex=${stubbed.indexOf(m)}`,
+        );
+      }
       for (let i = 0; i < parts.length; i++) {
         const part = parts[i]!;
         if (part.type !== "image" || typeof part.data !== "string") continue;
