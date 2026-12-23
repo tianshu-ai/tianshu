@@ -102,6 +102,16 @@ export function loadTenantSkills(args: {
       });
     }
     for (const skill of result.skills) {
+      // A skill that loaded with ignored frontmatter lines is usable,
+      // so it stays; the author is told what was dropped. Silence here
+      // made a typo look like a working skill with missing settings.
+      for (const w of skill.warnings ?? []) {
+        onFailure?.({
+          filePath: skill.filePath,
+          reason: w,
+          scope: layer.pluginId,
+        });
+      }
       merged.set(skill.source.contributionId, skill);
     }
   }

@@ -35,6 +35,9 @@ export interface LoadedSkill {
   source: { pluginId: string; contributionId: string };
   /** Absolute path to the skill file, for hot-reload diagnostics. */
   filePath: string;
+  /** Frontmatter lines that were ignored because they did not parse.
+   *  The skill still loads; these are for the author to fix. */
+  warnings?: string[];
   /** From frontmatter \u2014 unique across all enabled skills. Used
    *  in the `<available_skills>` block injected into the system
    *  prompt; the agent reads the body via the corresponding file
@@ -161,6 +164,8 @@ export function loadDirectorySkills(args: {
 
 interface LoadedSkillResult {
   ok: true;
+  /** Non-fatal frontmatter problems, already survived. */
+  warnings?: string[];
   skill: LoadedSkill;
 }
 interface LoadedSkillError {
@@ -210,6 +215,7 @@ function loadSkillFromFile(args: {
     skill: {
       source: args.source,
       filePath: args.filePath,
+      ...(parsed.warnings ? { warnings: parsed.warnings } : {}),
       name,
       description,
       when: extractWhen(frontmatter),
@@ -227,6 +233,9 @@ interface ParseOk {
   ok: true;
   frontmatter: Frontmatter;
   body: string;
+  /** Frontmatter lines that were skipped rather than parsed. The file is
+   *  still usable; the caller logs these so an author can fix them. */
+  warnings?: string[];
 }
 interface ParseErr {
   ok: false;
@@ -251,6 +260,8 @@ function parseFrontmatter(src: string): ParseOk | ParseErr {
   else if (body.startsWith("\n")) body = body.slice(1);
 
   const fm: Frontmatter = {};
+  /** Lines the parser could not use; reported, never fatal. */
+  const skipped: string[] = [];
   let currentBlock: { key: string; map: Record<string, string> } | null = null;
 
   const lines = fmText.split(/\r?\n/);
@@ -262,7 +273,13 @@ function parseFrontmatter(src: string): ParseOk | ParseErr {
       // top-level "key:" or "key: value"
       const m = /^([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.*)$/.exec(line);
       if (!m) {
-        return { ok: false, reason: `bad frontmatter line: "${line}"` };
+        // A line that is not `key: value` neither parses nor helps.
+        // Dropping it keeps the rest of the frontmatter — and the skill —
+        // alive. Rejecting the whole file over one stray line turned a
+        // typo into a missing skill, which is a much worse outcome than
+        // an ignored field.
+        skipped.push(`ignored frontmatter line: "${line}"`);
+        continue;
       }
       const key = m[1]!;
       const value = m[2]!;
@@ -277,19 +294,26 @@ function parseFrontmatter(src: string): ParseOk | ParseErr {
       }
     } else {
       if (!currentBlock) {
-        return {
-          ok: false,
-          reason: `indented line "${line.trim()}" without an enclosing block`,
-        };
+        // An indented line before any `key:` block is usually prose that
+        // was meant to be part of the body, or a continuation of the
+        // previous value. Either way it carries no key, so skip it.
+        skipped.push(`ignored indented line: "${line.trim()}"`);
+        continue;
       }
       const m = /^\s+([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.*)$/.exec(line);
       if (!m) {
-        return { ok: false, reason: `bad sub-block line: "${line}"` };
+        skipped.push(`ignored sub-block line: "${line.trim()}"`);
+        continue;
       }
       currentBlock.map[m[1]!] = unquote(m[2]!);
     }
   }
-  return { ok: true, frontmatter: fm, body };
+  return {
+    ok: true,
+    frontmatter: fm,
+    body,
+    ...(skipped.length > 0 ? { warnings: skipped } : {}),
+  };
 }
 
 function unquote(s: string): string {
