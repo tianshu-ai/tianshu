@@ -6,6 +6,14 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.163.1](https://github.com/tianshu-ai/tianshu/compare/v0.163.0...v0.163.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** declare oxigraph at the root ([f377428](https://github.com/tianshu-ai/tianshu/commit/f37742885d2bf5b32ffcd1715057b69fbf513612))
+* **ontology-erp:** record the plugin and oxigraph in the lockfile ([4625d4c](https://github.com/tianshu-ai/tianshu/commit/4625d4c293dc4a5d3f863b1ce426384c61a3fc3b))
+
 ## [0.163.0](https://github.com/tianshu-ai/tianshu/compare/v0.162.0...v0.163.0) (2026-12-22)
 
 
