@@ -23,7 +23,6 @@ import { UPPER_TTL } from "./upper.js";
 import { createOntologyQueryTool } from "./tools/query.js";
 import { createOntologyLintTool } from "./tools/lint.js";
 import { createOntologySyncTools } from "./tools/sync.js";
-import { createOntologyCheckBindingsTool } from "./tools/bindings.js";
 import { createOntologyFetchInstancesTool } from "./tools/fetch-instances.js";
 import { checkLiveBindings, matchReported } from "./live.js";
 import { validate, type ValidationResult } from "./validators.js";
@@ -1259,12 +1258,6 @@ const plugin: PluginServerModule = {
 
     const queryTool = createOntologyQueryTool({ selectAll });
 
-    const checkBindingsTool = createOntologyCheckBindingsTool({
-      check: async () => checkLiveBindings(checkAndReload().store),
-      report: async (bindingIri: string, rows: unknown) =>
-        matchReported(checkAndReload().store, bindingIri, rows),
-    });
-
     const fetchInstancesTool = createOntologyFetchInstancesTool({
       fetch: async (classIri: string, params?: Record<string, unknown>) => {
         const result = await fetchInstancesForClass(selectAll, classIri, getToolInvoke(), params);
@@ -1334,7 +1327,6 @@ const plugin: PluginServerModule = {
       tools: {
         OntologyQueryTool: queryTool,
         OntologyLintTool: lintTool,
-        OntologyCheckBindingsTool: checkBindingsTool,
         OntologyFetchInstancesTool: fetchInstancesTool,
         OntologyUpdateFromWorkspaceTool: syncTools.ontology_update_from_workspace,
         OntologyResetWorkspaceTool: syncTools.ontology_reset_workspace,

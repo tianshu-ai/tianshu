@@ -21,6 +21,10 @@ export interface ValidationResult {
 }
 
 const BINDING_NS = "http://tianshu.local/wf#";
+/** Workflow vocabulary. Note this is `workflow#`, not `wf#` — the `wf:`
+ *  prefix in a user's TTL binds here, while condition bindings use
+ *  BINDING_NS above. Both exist and both are load-bearing. */
+const WORKFLOW_NS = "http://tianshu.local/workflow#";
 const ERP_NS = "http://tianshu.local/erp#";
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label";
@@ -302,6 +306,152 @@ export function validate(store: Store): ValidationResult {
         `Actions use upper:hasInput / upper:hasOutput; the schema panel ignores other relations.`,
       iri: row.p,
     });
+  }
+
+  // ── Pass 3f: Cross-file integrity ──
+  //
+  // The draft is several files that only make sense together: schema
+  // declares classes and properties, capabilities declares the steps,
+  // workflows chains them. A reference that points at something no file
+  // defines parses fine and then renders as a hole in the panel.
+  const definedClasses = new Set<string>();
+  for (const row of rowsOf(
+    store,
+    `PREFIX owl: <http://www.w3.org/2002/07/owl#>
+     SELECT ?c WHERE { ?c a owl:Class }`,
+  )) {
+    if (row.c) definedClasses.add(row.c);
+  }
+
+  // Dangling domain / range
+  for (const row of rowsOf(
+    store,
+    `PREFIX owl: <http://www.w3.org/2002/07/owl#>
+     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+     SELECT ?p ?d ?r WHERE {
+       { ?p a owl:ObjectProperty } UNION { ?p a owl:DatatypeProperty }
+       OPTIONAL { ?p rdfs:domain ?d }
+       OPTIONAL { ?p rdfs:range ?r }
+     }`,
+  )) {
+    if (!row.p) continue;
+    for (const [slot, iri] of [["domain", row.d], ["range", row.r]] as const) {
+      // Datatype ranges (xsd:*) are not classes.
+      if (!iri || iri.startsWith("http://www.w3.org/2001/XMLSchema#")) continue;
+      if (!definedClasses.has(iri)) {
+        errors.push({
+          severity: "error",
+          code: "DANGLING_" + slot.toUpperCase(),
+          message:
+            `${shortIri(row.p)} declares ${slot} ${shortIri(iri)}, ` +
+            `which no file defines as an owl:Class.`,
+          iri: row.p,
+        });
+      }
+    }
+  }
+
+  // Dangling upper:hasInput / upper:hasOutput targets
+  for (const row of rowsOf(
+    store,
+    `PREFIX upper: <http://tianshu.local/upper#>
+     SELECT ?a ?rel ?target WHERE {
+       { ?a upper:hasInput ?target . BIND("hasInput" AS ?rel) }
+       UNION { ?a upper:hasOutput ?target . BIND("hasOutput" AS ?rel) }
+     }`,
+  )) {
+    if (!row.target || !row.a) continue;
+    if (!definedClasses.has(row.target)) {
+      errors.push({
+        severity: "error",
+        code: "DANGLING_ACTION_IO",
+        message:
+          `${shortIri(row.a)} names ${shortIri(row.target)} as ${row.rel}, ` +
+          `but that class is not defined.`,
+        iri: row.a,
+      });
+    }
+  }
+
+  // Workflow chain integrity: every nextStep / hasFirstStep must resolve,
+  // and a step reachable from the first step should not be orphaned.
+  // Each relation is queried on its own. A shared pattern with ?step in
+  // both union branches would be fine, but keeping them separate makes
+  // the BIND produce the label the message needs without a join that
+  // could drop rows.
+  type StepTarget = { owner?: string; step?: string; rel: string };
+  const stepTargets: StepTarget[] = [
+    ...rowsOf(
+      store,
+      `PREFIX wf: <${WORKFLOW_NS}>
+       SELECT ?owner ?step WHERE { ?owner wf:hasFirstStep ?step }`,
+    ).map((r): StepTarget => ({ owner: r.owner, step: r.step, rel: "hasFirstStep" })),
+    ...rowsOf(
+      store,
+      `PREFIX wf: <${WORKFLOW_NS}>
+       SELECT ?owner ?step WHERE { ?owner wf:nextStep ?step }`,
+    ).map((r): StepTarget => ({ owner: r.owner, step: r.step, rel: "nextStep" })),
+  ];
+  const definedSteps = new Set<string>();
+  for (const row of rowsOf(
+    store,
+    `PREFIX wf: <${WORKFLOW_NS}>
+     SELECT ?s WHERE { ?s a wf:WorkflowStep }`,
+  )) {
+    if (row.s) definedSteps.add(row.s);
+  }
+  const definedWorkflows = new Set<string>();
+  for (const row of rowsOf(
+    store,
+    `PREFIX wf: <${WORKFLOW_NS}>
+     SELECT ?w WHERE { ?w a wf:Workflow }`,
+  )) {
+    if (row.w) definedWorkflows.add(row.w);
+  }
+  for (const row of stepTargets) {
+    if (!row.step || !row.owner) continue;
+    if (!definedSteps.has(row.step)) {
+      errors.push({
+        severity: "error",
+        code: "DANGLING_STEP",
+        message:
+          `${shortIri(row.owner)} ${row.rel} ${shortIri(row.step)}, ` +
+          `which is not declared a wf:WorkflowStep.`,
+        iri: row.owner,
+      });
+    }
+    // hasFirstStep must hang off a declared workflow.
+    if (row.rel === "hasFirstStep" && row.owner && !definedWorkflows.has(row.owner)) {
+      errors.push({
+        severity: "error",
+        code: "STEP_OWNER_NOT_WORKFLOW",
+        message:
+          `${shortIri(row.owner)} declares wf:hasFirstStep but is not a wf:Workflow.`,
+        iri: row.owner,
+      });
+    }
+  }
+
+  // A workflow step that consumes or produces an undefined class.
+  for (const row of rowsOf(
+    store,
+    `PREFIX wf: <${WORKFLOW_NS}>
+     SELECT ?s ?rel ?c WHERE {
+       { ?s wf:consumesClass ?c . BIND("consumesClass" AS ?rel) }
+       UNION { ?s wf:producesClass ?c . BIND("producesClass" AS ?rel) }
+     }`,
+  )) {
+    if (!row.c || !row.s) continue;
+    if (!definedClasses.has(row.c)) {
+      errors.push({
+        severity: "error",
+        code: "DANGLING_STEP_CLASS",
+        message:
+          `${shortIri(row.s)} ${row.rel} ${shortIri(row.c)}, ` +
+          `which no file defines as an owl:Class.`,
+        iri: row.s,
+      });
+    }
   }
 
   // ── Pass 4: Coverage report (info only) ──
