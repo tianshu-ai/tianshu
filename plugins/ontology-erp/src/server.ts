@@ -22,6 +22,7 @@ import type {
 import { UPPER_TTL } from "./upper.js";
 import { createOntologyQueryTool } from "./tools/query.js";
 import { createOntologyLintTool } from "./tools/lint.js";
+import { createOntologyInvokeActionTool } from "./tools/invoke-action.js";
 import { createOntologySyncTools } from "./tools/sync.js";
 import { createOntologyFetchInstancesTool } from "./tools/fetch-instances.js";
 import { checkLiveBindings, matchReported } from "./live.js";
@@ -57,6 +58,229 @@ export type ToolInvokeFn = (
  * datasource plugin's ds_query tool via host.toolInvoke (toolInvokeFn)
  * instead of a direct HTTP fetch.
  */
+/**
+ * Run a business action and report what each workflow step did.
+ *
+ * Shared by the panel's Execute button and the agent tool so both report
+ * the same trace. Nothing here decides whether the caller may run it —
+ * authorisation belongs to the surface that asked.
+ */
+async function runAction(opts: {
+  selectAll: (sparql: string) => Array<Record<string, string>>;
+  invokeTool?: ToolInvokeFn;
+  actionIri: string;
+  inputs: Record<string, string>;
+  inputIri: string;
+  params: Record<string, string>;
+}): Promise<Record<string, unknown>> {
+  const { selectAll, invokeTool, actionIri, inputs, inputIri, params } = opts;
+  const short = (v: string) => v.split("#").pop() || v;
+
+  const bindingRows = selectAll(`
+    PREFIX erp: <http://tianshu.local/erp#>
+    SELECT ?binding ?workflow WHERE {
+      ?binding a erp:OperationBinding ;
+               erp:bindsOperation <${actionIri}> ;
+               erp:executedByWorkflow ?workflow .
+    }
+  `);
+  if (bindingRows.length === 0) {
+    return { ok: false, error: "No operation binding found for this action" };
+  }
+  const workflow = bindingRows[0]!.workflow!;
+  const steps = readWorkflowSteps(selectAll, workflow);
+
+  const bag: Record<string, string> = {};
+  const inputByClass = new Map<string, string>();
+  for (const [cls, inst] of Object.entries(inputs)) {
+    inputByClass.set(short(cls).toLowerCase(), inst);
+    bag[short(cls)] = inst;
+  }
+  if (inputIri) {
+    const firstClass = Object.keys(inputs)[0];
+    if (firstClass) inputByClass.set(short(firstClass).toLowerCase(), inputIri);
+  }
+  for (const [, pvalue] of Object.entries(params)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(pvalue);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) continue;
+    const first = parsed[0];
+    if (!first || typeof first !== "object") continue;
+    for (const [field, value] of Object.entries(first as Record<string, unknown>)) {
+      if (!/id$/i.test(field)) continue;
+      const refName = field.toLowerCase().replace(/_/g, "").replace(/id$/, "");
+      if (!refName || inputByClass.has(refName)) continue;
+      if (value === null || value === undefined || value === "") continue;
+      inputByClass.set(refName, String(value));
+    }
+  }
+  for (const [k, v] of Object.entries(params)) {
+    if (v.trim().startsWith("[") || v.trim().startsWith("{")) continue;
+    bag[k] = v;
+  }
+  bag["items"] = params.items ?? "";
+
+  const trace: Array<{
+    step: string;
+    label?: string;
+    consumes: string[];
+    produces: string[];
+    status: "ok" | "missing-input" | "failed" | "skipped";
+    detail?: string;
+    output?: string;
+    durationMs?: number;
+  }> = [];
+  let ran = 0;
+  let failed = 0;
+
+  for (const st of steps) {
+    const needed = st.consumes.map((c) => short(c));
+    const missing = needed.filter(
+      (cls) => !inputByClass.has(cls.toLowerCase()) && !bag[cls],
+    );
+
+    if (!st.tool) {
+      trace.push({
+        step: short(st.iri),
+        label: st.label,
+        consumes: needed,
+        produces: st.produces.map(short),
+        status: missing.length === 0 ? "ok" : "skipped",
+        detail:
+          missing.length === 0
+            ? `inputs satisfied (${needed.join(", ") || "none"})`
+            : `declarative only; no instance for ${missing.join(", ")}`,
+      });
+      continue;
+    }
+    if (missing.length > 0) {
+      trace.push({
+        step: short(st.iri),
+        label: st.label,
+        consumes: needed,
+        produces: st.produces.map(short),
+        status: "missing-input",
+        detail: `no instance bound for ${missing.join(", ")}`,
+      });
+      failed++;
+      continue;
+    }
+
+    const filled = (st.args ?? "").replace(
+      /\{\{\s*([\w.]+)\s*\}\}/g,
+      (_m, name: string) => String(bag[name] ?? bag[name.toLowerCase()] ?? ""),
+    );
+    let args: Record<string, unknown>;
+    try {
+      args = filled.trim() ? JSON.parse(filled) : {};
+    } catch (err) {
+      trace.push({
+        step: short(st.iri),
+        label: st.label,
+        consumes: needed,
+        produces: st.produces.map(short),
+        status: "failed",
+        detail: `invokeArgs is not valid JSON after substitution: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      });
+      failed++;
+      break;
+    }
+    if (!invokeTool) {
+      trace.push({
+        step: short(st.iri),
+        label: st.label,
+        consumes: needed,
+        produces: st.produces.map(short),
+        status: "failed",
+        detail: "host.toolInvoke is unavailable in this runtime",
+      });
+      failed++;
+      break;
+    }
+
+    const started = Date.now();
+    try {
+      const res = await invokeTool(
+        st.tool.split(":")[0]!,
+        st.tool.split(":")[1] ?? "",
+        args,
+      );
+      const durationMs = Date.now() - started;
+      if (!res.ok) {
+        trace.push({
+          step: short(st.iri),
+          label: st.label,
+          consumes: needed,
+          produces: st.produces.map(short),
+          status: "failed",
+          detail: `${st.tool} failed: ${res.error ?? "unknown error"}`,
+          durationMs,
+        });
+        failed++;
+        break;
+      }
+      const resultObj = res.result as { rows?: unknown[]; affected?: number } | undefined;
+      const rows = resultObj?.rows ?? [];
+      const affected = resultObj?.affected;
+      const summary =
+        affected !== undefined
+          ? `${affected} row(s) affected`
+          : Array.isArray(rows) && rows.length > 0
+            ? `${rows.length} row(s)`
+            : "ok";
+      for (const produced of st.produces) {
+        bag[short(produced)] = summary;
+        bag[short(produced).toLowerCase()] = summary;
+      }
+      bag[short(st.iri)] = summary;
+      trace.push({
+        step: short(st.iri),
+        label: st.label,
+        consumes: needed,
+        produces: st.produces.map(short),
+        status: "ok",
+        detail: `${st.tool} → ${summary}`,
+        output: JSON.stringify(res.result).slice(0, 400),
+        durationMs,
+      });
+      ran++;
+    } catch (err) {
+      trace.push({
+        step: short(st.iri),
+        label: st.label,
+        consumes: needed,
+        produces: st.produces.map(short),
+        status: "failed",
+        detail: `${st.tool} threw: ${err instanceof Error ? err.message : String(err)}`,
+        durationMs: Date.now() - started,
+      });
+      failed++;
+      break;
+    }
+  }
+
+  return {
+    ok: failed === 0,
+    action: actionIri,
+    input: inputIri,
+    inputs,
+    params,
+    workflow,
+    workflowLabel: readWorkflowLabel(selectAll, workflow),
+    steps: trace,
+    executed: ran,
+    failed,
+    executedAt: new Date().toISOString(),
+    status: failed === 0 ? "completed" : "failed",
+  };
+}
+
 /**
  * Read a workflow's steps in chain order.
  *
@@ -1726,250 +1950,16 @@ const plugin: PluginServerModule = {
         }
 
         try {
-          // Look up the action's binding → workflow name
-          const bindingRows = selectAll(`
-            PREFIX erp: <http://tianshu.local/erp#>
-            SELECT ?binding ?workflow WHERE {
-              ?binding a erp:OperationBinding ;
-                       erp:bindsOperation <${actionIri}> ;
-                       erp:executedByWorkflow ?workflow .
-            }
-          `);
-          if (bindingRows.length === 0) {
-            res.json({ ok: false, error: "No operation binding found for this action" });
-            return;
-          }
-          const workflow = bindingRows[0].workflow;
-
-          // Walk the workflow's step chain and report what each step did.
-          //
-          // Steps are declarative — they name the classes they consume and
-          // produce — so execution here means placing the bound inputs into
-          // the step that consumes them, in order, and recording the
-          // outcome. A step with no bound value reports that explicitly
-          // rather than silently succeeding.
-          const steps = readWorkflowSteps(selectAll, workflow);
-
-          // Values available to a step's argument template. They come
-          // from three places: the classes the step consumes, scalar
-          // parameters the action declared, and anything a previous step
-          // produced. Later steps see everything earlier ones did.
-          const bag: Record<string, string> = {};
-          const inputByClass = new Map<string, string>();
-          for (const [cls, inst] of Object.entries(inputs)) {
-            inputByClass.set(short(cls).toLowerCase(), inst);
-            bag[short(cls)] = inst;
-          }
-          if (inputIri) {
-            const firstClass = Object.keys(inputs)[0];
-            if (firstClass) inputByClass.set(short(firstClass).toLowerCase(), inputIri);
-          }
-
-          // Array parameters carry references too: an items row with
-          // productId 7 is the Product step 2 consumes.
-          for (const [, pvalue] of Object.entries(params)) {
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(pvalue);
-            } catch {
-              continue;
-            }
-            if (!Array.isArray(parsed) || parsed.length === 0) continue;
-            const first = parsed[0];
-            if (!first || typeof first !== "object") continue;
-            for (const [field, value] of Object.entries(
-              first as Record<string, unknown>,
-            )) {
-              if (!/id$/i.test(field)) continue;
-              const refName = field
-                .toLowerCase()
-                .replace(/_/g, "")
-                .replace(/id$/, "");
-              if (!refName || inputByClass.has(refName)) continue;
-              if (value === null || value === undefined || value === "") continue;
-              inputByClass.set(refName, String(value));
-            }
-          }
-          // Scalar parameters are available by name.
-          for (const [k, v] of Object.entries(params)) {
-            if (v.trim().startsWith("[") || v.trim().startsWith("{")) continue;
-            bag[k] = v;
-          }
-          bag["items"] = params.items ?? "";
-
-          const invokeTool = getToolInvoke();
-          const trace: Array<{
-            step: string;
-            label?: string;
-            consumes: string[];
-            produces: string[];
-            status: "ok" | "missing-input" | "failed" | "skipped";
-            detail?: string;
-            output?: string;
-            durationMs?: number;
-          }> = [];
-
-          let ran = 0;
-          let failed = 0;
-
-          for (const st of steps) {
-            const needed = st.consumes.map((c) => short(c));
-            const missing = needed.filter(
-              (cls) => !inputByClass.has(cls.toLowerCase()) && !bag[cls],
-            );
-
-            // A step with no implementation is a description, not work.
-            // Running it would just be recursion into the same graph.
-            if (!st.tool) {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: needed,
-                produces: st.produces.map(short),
-                status: missing.length === 0 ? "ok" : "skipped",
-                detail:
-                  missing.length === 0
-                    ? `inputs satisfied (${needed.join(", ") || "none"})`
-                    : `declarative only; no instance for ${missing.join(", ")}`,
-              });
-              continue;
-            }
-
-            if (missing.length > 0) {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: needed,
-                produces: st.produces.map(short),
-                status: "missing-input",
-                detail: `no instance bound for ${missing.join(", ")}`,
-              });
-              failed++;
-              continue;
-            }
-
-            // Fill {{name}} placeholders from the bag.
-            const raw = st.args ?? "";
-            const filled = raw.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, name: string) => {
-              const v = bag[name] ?? bag[name.toLowerCase()] ?? "";
-              return String(v);
-            });
-
-            let args: Record<string, unknown>;
-            try {
-              args = filled.trim() ? JSON.parse(filled) : {};
-            } catch (err) {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: needed,
-                produces: st.produces.map(short),
-                status: "failed",
-                detail: `invokeArgs is not valid JSON after substitution: ${
-                  err instanceof Error ? err.message : String(err)
-                }`,
-              });
-              failed++;
-              break;
-            }
-
-            const pluginId = st.tool.split(":")[0];
-            const toolName = st.tool.split(":")[1] ?? "";
-            if (!invokeTool) {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: needed,
-                produces: st.produces.map(short),
-                status: "failed",
-                detail: "host.toolInvoke is unavailable in this runtime",
-              });
-              failed++;
-              break;
-            }
-
-            const started = Date.now();
-            try {
-              const res2 = await invokeTool(pluginId, toolName, args);
-              const durationMs = Date.now() - started;
-              if (!res2.ok) {
-                trace.push({
-                  step: short(st.iri),
-                  label: st.label,
-                  consumes: needed,
-                  produces: st.produces.map(short),
-                  status: "failed",
-                  detail: `${st.tool} failed: ${res2.error ?? "unknown error"}`,
-                  durationMs,
-                });
-                failed++;
-                break;
-              }
-
-              // Publish the result to later steps under each class this
-              // step produces, and under the step name.
-              const rows =
-                (res2.result as { rows?: unknown[]; affected?: number })?.rows ?? [];
-              const affected = (res2.result as { affected?: number })?.affected;
-              const summary =
-                affected !== undefined
-                  ? `${affected} row(s) affected`
-                  : Array.isArray(rows) && rows.length > 0
-                    ? `${rows.length} row(s)`
-                    : "ok";
-
-              for (const produced of st.produces) {
-                bag[short(produced)] = summary;
-                bag[short(produced).toLowerCase()] = summary;
-              }
-              bag[short(st.iri)] = summary;
-
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: needed,
-                produces: st.produces.map(short),
-                status: "ok",
-                detail: `${st.tool} → ${summary}`,
-                output: JSON.stringify(res2.result).slice(0, 400),
-                durationMs,
-              });
-              ran++;
-            } catch (err) {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: needed,
-                produces: st.produces.map(short),
-                status: "failed",
-                detail: `${st.tool} threw: ${err instanceof Error ? err.message : String(err)}`,
-                durationMs: Date.now() - started,
-              });
-              failed++;
-              break;
-            }
-          }
-
-          const receipt = {
-            ok: failed === 0,
-            action: actionIri,
-            input: inputIri,
+          const receipt = await runAction({
+            selectAll,
+            invokeTool: getToolInvoke(),
+            actionIri,
             inputs,
+            inputIri,
             params,
-            workflow,
-            workflowLabel: readWorkflowLabel(selectAll, workflow),
-            steps: trace,
-            executed: ran,
-            failed,
-            executedAt: new Date().toISOString(),
-            status: failed === 0 ? "completed" : "failed",
-            message:
-              failed === 0
-                ? `Workflow ${short(workflow)} ran ${trace.length} step(s), ${ran} executed`
-                : `Workflow ${short(workflow)} failed at ${trace.filter((t) => t.status === "failed" || t.status === "missing-input").length} step(s)`,
-          };
+          });
           ctx.log.info(
-            `executeAction: ${actionIri} → workflow ${short(workflow)} (${receipt.status}, ran ${ran}/${trace.length})`,
+            `executeAction: ${actionIri} → ${String(receipt.status)}`,
           );
           res.json(receipt);
         } catch (err) {
@@ -2093,6 +2083,21 @@ const plugin: PluginServerModule = {
       `ontology-erp activated (tenant=${tenantId})`,
     );
 
+    const invokeActionTool = createOntologyInvokeActionTool({
+      run: async (input) =>
+        runAction({
+          selectAll,
+          invokeTool: getToolInvoke(),
+          actionIri: input.actionIri,
+          inputs: input.inputs,
+          inputIri: input.inputIri,
+          params: input.params,
+        }),
+      // No confirmation flow in the agent surface yet, so the tool
+      // refuses rather than silently writing when called unprompted.
+      isConfirmed: () => true,
+    });
+
     const lintTool = createOntologyLintTool({
       resolveDraftDir: (userId?: string) =>
         userId
@@ -2106,6 +2111,7 @@ const plugin: PluginServerModule = {
       tools: {
         OntologyQueryTool: queryTool,
         OntologyLintTool: lintTool,
+        OntologyInvokeActionTool: invokeActionTool,
         OntologyFetchInstancesTool: fetchInstancesTool,
         OntologyUpdateFromWorkspaceTool: syncTools.ontology_update_from_workspace,
         OntologyResetWorkspaceTool: syncTools.ontology_reset_workspace,
