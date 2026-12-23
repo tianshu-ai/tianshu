@@ -1120,7 +1120,6 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                 edges={edges}
                 nodeTypes={nodeTypes}
                 fitView
-                proOptions={{ hideAttribution: true }}
                 onNodeClick={(_, node) => {
                   setSelectedNodes((prev) => {
                     const next = new Set(prev);
