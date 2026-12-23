@@ -1739,6 +1739,73 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                         {executionResult.ok ? "✅ " : "❌ "}{executionResult.message || executionResult.error}
                       </div>
                     )}
+
+                    {/* Step-by-step trace. An action bound to a workflow
+                        reports what each step consumed and whether an
+                        instance was bound — a single "queued" line said
+                        nothing about what actually ran. */}
+                    {Array.isArray(executionResult?.steps) &&
+                      executionResult.steps.length > 0 && (
+                        <div className="rounded border border-border-default overflow-hidden">
+                          <div className="px-2 py-1 bg-bg-surface text-[9px] uppercase tracking-wide text-fg-fainter">
+                            Workflow · {executionResult.workflowLabel ||
+                              (executionResult.workflow?.split("#").pop() ?? "")}
+                          </div>
+                          {executionResult.steps.map(
+                            (
+                              st: {
+                                step: string;
+                                label?: string;
+                                consumes: string[];
+                                produces: string[];
+                                status: string;
+                                detail?: string;
+                              },
+                              i: number,
+                            ) => (
+                              <div
+                                key={i}
+                                className="px-2 py-1.5 border-t border-border-default/50 text-[10px] space-y-0.5"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] ${
+                                      st.status === "ok"
+                                        ? "bg-emerald-500/20 text-emerald-500"
+                                        : st.status === "missing-input"
+                                          ? "bg-red-500/20 text-red-500"
+                                          : "bg-gray-500/20 text-gray-400"
+                                    }`}
+                                  >
+                                    {st.status === "ok" ? "✓" : st.status === "missing-input" ? "!" : "–"}
+                                  </span>
+                                  <span className="text-fg-default font-medium">
+                                    {i + 1}. {st.label || st.step}
+                                  </span>
+                                </div>
+                                {(st.consumes.length > 0 || st.produces.length > 0) && (
+                                  <div className="pl-5 flex flex-wrap items-center gap-1 text-[9px] text-fg-muted">
+                                    {st.consumes.length > 0 && (
+                                      <span>in: {st.consumes.join(", ")}</span>
+                                    )}
+                                    {st.consumes.length > 0 && st.produces.length > 0 && (
+                                      <span>→</span>
+                                    )}
+                                    {st.produces.length > 0 && (
+                                      <span>out: {st.produces.join(", ")}</span>
+                                    )}
+                                  </div>
+                                )}
+                                {st.detail && (
+                                  <div className="pl-5 text-[9px] text-fg-fainter">
+                                    {st.detail}
+                                  </div>
+                                )}
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      )}
                   </div>
                 </div>
               )}

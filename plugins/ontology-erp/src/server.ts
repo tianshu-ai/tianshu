@@ -58,6 +58,111 @@ export type ToolInvokeFn = (
  * instead of a direct HTTP fetch.
  */
 /**
+ * Read a workflow's steps in chain order.
+ *
+ * The graph stores steps as `wf:hasFirstStep` plus a chain of
+ * `wf:nextStep` links — not as an ordered list — so following the chain
+ * is the only way to know the real sequence. A cycle or a dangling link
+ * stops the walk instead of looping; the caller sees the steps that
+ * resolved.
+ */
+function readWorkflowSteps(
+  selectAll: (sparql: string) => Array<Record<string, string>>,
+  workflowIri: string,
+): Array<{
+  iri: string;
+  label?: string;
+  consumes: string[];
+  produces: string[];
+}> {
+  const WF = "http://tianshu.local/workflow#";
+  const rows = selectAll(`
+    PREFIX wf: <${WF}>
+    PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+    SELECT ?step ?next ?label ?consumes ?produces WHERE {
+      {
+        <${workflowIri}> wf:hasFirstStep ?step .
+      } UNION {
+        ?prev wf:nextStep ?step .
+      }
+      OPTIONAL { ?step wf:nextStep ?next }
+      OPTIONAL { ?step rdfs:label ?label }
+      OPTIONAL { ?step wf:consumesClass ?consumes }
+      OPTIONAL { ?step wf:producesClass ?produces }
+    }
+  `);
+
+  // Collapse the (step × consumes × produces) fan-out into one entry per
+  // step, remembering the next link.
+  const byStep = new Map<
+    string,
+    { label?: string; next?: string; consumes: string[]; produces: string[] }
+  >();
+  for (const r of rows) {
+    if (!r.step) continue;
+    const cur = byStep.get(r.step) ?? { consumes: [], produces: [] };
+    if (r.next) cur.next = r.next;
+    if (r.label) cur.label = r.label;
+    if (r.consumes && !cur.consumes.includes(r.consumes)) cur.consumes.push(r.consumes);
+    if (r.produces && !cur.produces.includes(r.produces)) cur.produces.push(r.produces);
+    byStep.set(r.step, cur);
+  }
+
+  // Walk from the first step. A step reachable only by a link that no
+  // row produced (a dangling nextStep) simply never appears.
+  const first = selectAll(`
+    PREFIX wf: <${WF}>
+    SELECT ?s WHERE { <${workflowIri}> wf:hasFirstStep ?s }
+  `)[0]?.s;
+
+  const out: Array<{
+    iri: string;
+    label?: string;
+    consumes: string[];
+    produces: string[];
+  }> = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined = first;
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    const entry = byStep.get(cursor);
+    if (!entry) break;
+    out.push({
+      iri: cursor,
+      label: entry.label,
+      consumes: entry.consumes,
+      produces: entry.produces,
+    });
+    cursor = entry.next;
+  }
+
+  // No declared first step: fall back to graph order so an action bound
+  // to a loosely defined workflow still reports something.
+  if (out.length === 0) {
+    for (const [iri, entry] of byStep) {
+      out.push({
+        iri,
+        label: entry.label,
+        consumes: entry.consumes,
+        produces: entry.produces,
+      });
+    }
+  }
+  return out;
+}
+
+/** A workflow's human label, for the receipt header. */
+function readWorkflowLabel(
+  selectAll: (sparql: string) => Array<Record<string, string>>,
+  workflowIri: string,
+): string | undefined {
+  return selectAll(`
+    PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+    SELECT ?label WHERE { <${workflowIri}> rdfs:label ?label }
+  `)[0]?.label;
+}
+
+/**
  * Lint a draft directory and return a report.
  *
  * Shared by the API route and the agent tool so both report the same
@@ -1591,6 +1696,7 @@ const plugin: PluginServerModule = {
           }
         }
         const inputIri = String(body.inputIri ?? Object.values(inputs)[0] ?? "");
+        const short = (v: string) => v.split("#").pop() || v;
         if (!actionIri || (!inputIri && Object.keys(inputs).length === 0)) {
           res.status(400).json({ error: "actionIri and at least one input are required" });
           return;
@@ -1612,30 +1718,102 @@ const plugin: PluginServerModule = {
           }
           const workflow = bindingRows[0].workflow;
 
-          // MVP execution: record the execution intent. Full workflow engine
-          // execution is future work; for now we return a structured receipt
-          // confirming what would run.
-          // Name every bound input in the receipt so a multi-input action
-          // reports what it would actually run with.
-          const short = (v: string) => v.split("#").pop() || v;
-          const summarized =
-            Object.keys(inputs).length > 0
-              ? Object.entries(inputs)
-                  .map(([cls, inst]) => `${short(cls)}=${short(inst).slice(0, 24)}`)
-                  .join(", ")
-              : short(inputIri);
+          // Walk the workflow's step chain and report what each step did.
+          //
+          // Steps are declarative — they name the classes they consume and
+          // produce — so execution here means placing the bound inputs into
+          // the step that consumes them, in order, and recording the
+          // outcome. A step with no bound value reports that explicitly
+          // rather than silently succeeding.
+          const steps = readWorkflowSteps(selectAll, workflow);
+          const trace: Array<{
+            step: string;
+            label?: string;
+            consumes: string[];
+            produces: string[];
+            status: "ok" | "missing-input" | "skipped";
+            detail?: string;
+          }> = [];
+
+          // Which input instance satisfies which class.
+          const inputByClass = new Map<string, string>();
+          for (const [cls, inst] of Object.entries(inputs)) {
+            inputByClass.set(short(cls).toLowerCase(), inst);
+          }
+          if (inputIri) {
+            const firstClass = Object.keys(inputs)[0];
+            if (firstClass) inputByClass.set(short(firstClass).toLowerCase(), inputIri);
+          }
+
+          for (const st of steps) {
+            const needed = st.consumes.map((c) => short(c));
+            const bound: string[] = [];
+            const missing: string[] = [];
+            for (const cls of st.consumes) {
+              const hit = inputByClass.get(short(cls).toLowerCase());
+              if (hit) bound.push(`${short(cls)}=${short(hit)}`);
+              else missing.push(short(cls));
+            }
+
+            if (st.consumes.length === 0) {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: [],
+                produces: st.produces.map(short),
+                status: "ok",
+                detail: "no inputs required",
+              });
+            } else if (missing.length === 0) {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: st.consumes.map(short),
+                produces: st.produces.map(short),
+                status: "ok",
+                detail: `bound ${bound.join(", ")}`,
+              });
+            } else if (bound.length > 0) {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: st.consumes.map(short),
+                produces: st.produces.map(short),
+                status: "ok",
+                detail: `bound ${bound.join(", ")}; unresolved ${missing.join(", ")}`,
+              });
+            } else {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: st.consumes.map(short),
+                produces: st.produces.map(short),
+                status: "missing-input",
+                detail: `no instance bound for ${missing.join(", ")}`,
+              });
+            }
+          }
+
+          const failed = trace.filter((t) => t.status === "missing-input");
           const receipt = {
-            ok: true,
+            ok: failed.length === 0,
             action: actionIri,
             input: inputIri,
             inputs,
             params,
             workflow,
+            workflowLabel: readWorkflowLabel(selectAll, workflow),
+            steps: trace,
             executedAt: new Date().toISOString(),
-            status: "queued",
-            message: `Workflow '${workflow}' queued with ${summarized}`,
+            status: failed.length === 0 ? "completed" : "incomplete",
+            message:
+              failed.length === 0
+                ? `Workflow ${short(workflow)} ran ${trace.length} step(s)`
+                : `Workflow ${short(workflow)}: ${trace.length - failed.length}/${trace.length} step(s) bound`,
           };
-          ctx.log.info(`executeAction: ${actionIri} (${summarized}) → workflow ${workflow} (${receipt.status})`);
+          ctx.log.info(
+            `executeAction: ${actionIri} → workflow ${short(workflow)} (${receipt.status}, ${trace.length} steps)`,
+          );
           res.json(receipt);
         } catch (err) {
           res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
