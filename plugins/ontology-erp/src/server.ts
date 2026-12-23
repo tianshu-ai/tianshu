@@ -2083,6 +2083,23 @@ const plugin: PluginServerModule = {
       `ontology-erp activated (tenant=${tenantId})`,
     );
 
+    /**
+     * Whether the agent may run business actions in this tenant.
+     *
+     * Read from the plugin config each call so toggling it in settings
+     * takes effect without a restart.
+     */
+    const isAgentActionsAllowed = (): boolean => {
+      try {
+        const cfg = (ctx.pluginConfig ?? {}) as {
+          allowAgentActions?: boolean;
+        };
+        return cfg.allowAgentActions === true;
+      } catch {
+        return false;
+      }
+    };
+
     const invokeActionTool = createOntologyInvokeActionTool({
       run: async (input) =>
         runAction({
@@ -2093,9 +2110,12 @@ const plugin: PluginServerModule = {
           inputIri: input.inputIri,
           params: input.params,
         }),
-      // No confirmation flow in the agent surface yet, so the tool
-      // refuses rather than silently writing when called unprompted.
-      isConfirmed: () => true,
+      // A business action writes data, so the tool is gated by a
+      // per-tenant switch that defaults to closed. The agent surface has
+      // no interactive confirmation yet; until it does, enabling
+      // `allowAgentActions` is itself the user's consent, expressed once
+      // in settings rather than per call.
+      isConfirmed: () => isAgentActionsAllowed(),
     });
 
     const lintTool = createOntologyLintTool({
