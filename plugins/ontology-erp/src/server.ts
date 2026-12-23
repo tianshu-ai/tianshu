@@ -119,6 +119,34 @@ function resolveParamType(name: string, declared?: string): string {
   return "string";
 }
 
+/** Lowercase, drop the namespace and a trailing `_id` / `Id`. */
+function normalizeRefName(raw: string): string {
+  // `http://...#SalesRep`, `erp:SalesRep` and `salesRepId` must all
+  // collapse to `salesrep` — otherwise a parameter never matches the
+  // class it refers to.
+  return raw
+    .split(/[#/:]/)
+    .pop()!
+    .toLowerCase()
+    .replace(/_/g, "")
+    .replace(/id$/, "");
+}
+
+/**
+ * Which ontology class a scalar parameter points at.
+ *
+ * `productId` in an items array, or `customerId` on a step, both name an
+ * entity the ontology already defines. Matching the parameter name
+ * against known classes (Product, Customer) means the panel can offer a
+ * picker and send a real id, instead of trusting the user to type one.
+ */
+function resolveRefClass(
+  name: string,
+  classIndex: Map<string, string>,
+): string | undefined {
+  return classIndex.get(normalizeRefName(name));
+}
+
 /**
  * Work out the shape of a json-array parameter's elements.
  *
@@ -128,11 +156,11 @@ function resolveParamType(name: string, declared?: string): string {
  * unknown falls back to string. An explicit `step:paramItemSchema`
  * (JSON) overrides the guess.
  */
-function resolveItemFields(description?: string, declaredSchema?: string): Array<{
-  name: string;
-  type: string;
-  hint?: string;
-}> | null {
+function resolveItemFields(
+  description?: string,
+  declaredSchema?: string,
+  classIndex?: Map<string, string>,
+): Array<{ name: string; type: string; refClass?: string }> | null {
   if (declaredSchema) {
     try {
       const parsed = JSON.parse(declaredSchema);
@@ -140,12 +168,8 @@ function resolveItemFields(description?: string, declaredSchema?: string): Array
         return Object.entries(parsed[0] as Record<string, unknown>).map(
           ([name, v]) => ({
             name,
-            type:
-              typeof v === "number"
-                ? Number.isInteger(v) ? "integer" : "decimal"
-                : typeof v === "boolean"
-                  ? "boolean"
-                  : "string",
+            type: Number.isInteger(v) ? "integer" : typeof v === "number" ? "decimal" : typeof v === "boolean" ? "boolean" : "string",
+            refClass: classIndex?.get(normalizeRefName(name)),
           }),
         );
       }
@@ -162,12 +186,8 @@ function resolveItemFields(description?: string, declaredSchema?: string): Array
     if (entries.length === 0) return null;
     return entries.map(([name, v]) => ({
       name,
-      type:
-        typeof v === "number"
-          ? Number.isInteger(v) ? "integer" : "decimal"
-          : typeof v === "boolean"
-            ? "boolean"
-            : "string",
+      type: Number.isInteger(v) ? "integer" : typeof v === "number" ? "decimal" : typeof v === "boolean" ? "boolean" : "string",
+      refClass: classIndex?.get(normalizeRefName(name)),
     }));
   } catch {
     return null;
@@ -1261,6 +1281,17 @@ const plugin: PluginServerModule = {
         // pick an instance of; they do not cover scalar arguments like
         // an address or a list of line items, so reading inputClasses
         // alone showed two of seven parameters.
+        // Class names known to the graph, so a parameter called productId
+        // can be recognised as a reference to erp:Product.
+        const classIndex = new Map<string, string>();
+        for (const row of selectAll(`
+          PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          SELECT ?c WHERE { ?c a owl:Class }
+        `)) {
+          if (!row.c) continue;
+          classIndex.set(normalizeRefName(row.c), row.c);
+        }
+
         const paramRows = selectAll(`
           PREFIX erp: <http://tianshu.local/erp#>
           PREFIX step: <http://tianshu.local/step#>
@@ -1296,8 +1327,13 @@ const plugin: PluginServerModule = {
                *  a row editor instead of asking for raw JSON. */
               itemFields:
                 type === "json-array"
-                  ? resolveItemFields(r.desc, r.itemSchema)
+                  ? resolveItemFields(r.desc, r.itemSchema, classIndex)
                   : undefined,
+              /** For a field whose name matches a class in the ontology
+               *  (productId → erp:Product), the class it refers to. The
+               *  panel renders a picker instead of free text: the ontology
+               *  already knows what a product is and how to fetch one. */
+              refClass: resolveRefClass(r.name, classIndex),
             };
           });
 

@@ -393,6 +393,22 @@ function validateParamValue(type: string, value: string, required?: boolean): st
 }
 
 /**
+ * Normalise an identifier for comparison: class names and parameter names
+ * refer to the same thing in different shapes — `SalesRep` (a class) and
+ * `salesRepId` (its id parameter) are one fact, not two.
+ */
+function normalizeName(raw: string): string {
+  // A full IRI splits on # or /; a prefixed name like `erp:SalesRep`
+  // splits on the colon. Both must end up as bare `salesrep`.
+  return raw
+    .split(/[#/:]/)
+    .pop()!
+    .toLowerCase()
+    .replace(/_/g, "")
+    .replace(/id$/, "");
+}
+
+/**
  * Editor for an array parameter whose element fields are known.
  *
  * Serialises to the raw JSON the action expects, so nothing downstream
@@ -403,10 +419,13 @@ function RowEditor({
   fields,
   value,
   onChange,
+  refOptions = {},
 }: {
-  fields: Array<{ name: string; type: string }>;
+  fields: Array<{ name: string; type: string; refClass?: string }>;
   value: string;
   onChange: (v: string) => void;
+  /** classIri → pickable instances, loaded by the panel. */
+  refOptions?: Record<string, Array<{ value: string; label: string }>>;
 }): React.ReactNode {
   // The editor keeps its own rows, because the serialised value drops
   // empty rows: an empty row is a row the user is about to fill in, not
@@ -472,22 +491,52 @@ function RowEditor({
         )}
         {rows.map((row, i) => (
           <div key={i} className="flex items-center gap-1 px-2 py-1 border-t border-border-default/50">
-            {fields.map((f) => (
-              <input
-                key={f.name}
-                type={f.type === "integer" || f.type === "decimal" ? "number" : "text"}
-                step={f.type === "decimal" ? "any" : undefined}
-                value={row[f.name] ?? ""}
-                onChange={(e) => {
-                  const next = rows.map((r, j) =>
-                    j === i ? { ...r, [f.name]: e.target.value } : r,
-                  );
-                  commit(next);
-                }}
-                placeholder={f.name}
-                className="flex-1 min-w-0 text-[10px] px-1.5 py-1 rounded border border-border-default bg-bg-surface text-fg-default"
-              />
-            ))}
+            {fields.map((f) => {
+              // A field that names a class (productId → erp:Product) gets
+              // a picker: the ontology already knows the products and how
+              // to fetch them, so the user should not have to type an id.
+              if (f.refClass) {
+                const opts = refOptions[f.refClass];
+                return (
+                  <select
+                    key={f.name}
+                    value={row[f.name] ?? ""}
+                    onChange={(e) => {
+                      const next = rows.map((r, j) =>
+                        j === i ? { ...r, [f.name]: e.target.value } : r,
+                      );
+                      commit(next);
+                    }}
+                    className="flex-1 min-w-0 text-[10px] px-1 py-1 rounded border border-border-default bg-bg-surface text-fg-default"
+                  >
+                    <option value="">
+                      {opts === undefined ? "loading…" : opts.length === 0 ? "no options" : `— ${f.name} —`}
+                    </option>
+                    {(opts ?? []).map((o, k) => (
+                      <option key={k} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                );
+              }
+              return (
+                <input
+                  key={f.name}
+                  type={f.type === "integer" || f.type === "decimal" ? "number" : "text"}
+                  step={f.type === "decimal" ? "any" : undefined}
+                  value={row[f.name] ?? ""}
+                  onChange={(e) => {
+                    const next = rows.map((r, j) =>
+                      j === i ? { ...r, [f.name]: e.target.value } : r,
+                    );
+                    commit(next);
+                  }}
+                  placeholder={f.name}
+                  className="flex-1 min-w-0 text-[10px] px-1.5 py-1 rounded border border-border-default bg-bg-surface text-fg-default"
+                />
+              );
+            })}
             <button
               onClick={() => commit(rows.filter((_, j) => j !== i))}
               className="w-6 text-[11px] text-fg-muted hover:text-red-500"
@@ -519,12 +568,14 @@ function renderParamControl({
   value,
   inputClass,
   onChange,
+  refOptions,
 }: {
   param: {
     name: string;
     description?: string;
-    itemFields?: Array<{ name: string; type: string }>;
+    itemFields?: Array<{ name: string; type: string; refClass?: string }>;
   };
+  refOptions?: Record<string, Array<{ value: string; label: string }>>;
   type: string;
   value: string;
   inputClass: string;
@@ -589,6 +640,7 @@ function renderParamControl({
         fields={param.itemFields}
         value={value}
         onChange={(v) => onChange(v)}
+        refOptions={refOptions}
       />
     );
   }
@@ -741,6 +793,11 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   /** Free-form values for declared parameters that are not instance picks. */
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [inputInstancesByClass, setInputInstancesByClass] = useState<Record<string, unknown[]>>({});
+  /** Instances for classes referenced by a parameter or row field
+   *  (productId → erp:Product), keyed by class IRI. */
+  const [refOptions, setRefOptions] = useState<
+    Record<string, Array<{ value: string; label: string }>>
+  >({});
   const [executionResult, setExecutionResult] = useState<{ ok: boolean; message?: string; error?: string } | null>(null);
   const [executing, setExecuting] = useState(false);
   const [sources, setSources] = useState<SourceEntry[]>([]);
@@ -831,6 +888,40 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
           );
           setInputInstancesByClass(byClass);
           setInputSelections({});
+
+          // Collect every class referenced by a parameter or a row field
+          // and load its instances once, so pickers are populated before
+          // the user reaches them.
+          const refClasses = new Set<string>();
+          for (const p of (actionData.params ?? []) as Array<{
+            refClass?: string;
+            itemFields?: Array<{ refClass?: string }>;
+          }>) {
+            if (p.refClass) refClasses.add(p.refClass);
+            for (const f of p.itemFields ?? []) {
+              if (f.refClass) refClasses.add(f.refClass);
+            }
+          }
+          const loaded: Record<string, Array<{ value: string; label: string }>> = {};
+          await Promise.all(
+            [...refClasses].map(async (cls) => {
+              try {
+                const res = await fetch(`${API}/instances?class=${encodeURIComponent(cls)}`);
+                const data = await res.json();
+                loaded[cls] = (data.instances ?? []).map((inst: unknown) => {
+                  const o = inst as Record<string, unknown>;
+                  const label =
+                    o.name || o.label || o.code || o.sku || o.orderNo || o.id;
+                  const value =
+                    o.id ?? o.iri ?? label;
+                  return { value: String(value), label: String(label ?? value) };
+                });
+              } catch {
+                loaded[cls] = [];
+              }
+            }),
+          );
+          setRefOptions(loaded);
           // Actions don't have instances/triples in the same way.
           return;
         }
@@ -1390,14 +1481,14 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                             : actionDetail.inputClass
                               ? [actionDetail.inputClass]
                               : [];
-                          return ins.map((c) => (c.split("#").pop() || "").toLowerCase());
+                          return ins.map((c) => normalizeName(c));
                         })(),
                       );
                       // An input's instance pick already supplies
                       // salesRepId / customerId; asking for them again as
                       // free text would duplicate the same argument.
                       const remaining = params.filter(
-                        (p) => !pickedNames.has(p.name.toLowerCase()),
+                        (p) => !pickedNames.has(normalizeName(p.name)),
                       );
                       if (remaining.length === 0) return null;
                       return (
@@ -1427,6 +1518,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                                   param: p,
                                   type,
                                   value,
+                                  refOptions,
                                   inputClass,
                                   onChange: (v) => {
                                     setParamValues((prev) => ({ ...prev, [p.name]: v }));
@@ -1458,13 +1550,13 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                           // Then every required parameter that is not
                           // already satisfied by an instance pick.
                           const picked = new Set(
-                            ins.map((c) => (c.split("#").pop() || "").toLowerCase()),
+                            ins.map((c) => normalizeName(c)),
                           );
                           // Any remaining parameter that is missing or
                           // malformed blocks Execute — the same rule the
                           // field-level message uses.
                           return (actionDetail.params ?? []).some((p) => {
-                            if (picked.has(p.name.toLowerCase())) return false;
+                            if (picked.has(normalizeName(p.name))) return false;
                             return (
                               validateParamValue(
                                 p.type ?? "string",
