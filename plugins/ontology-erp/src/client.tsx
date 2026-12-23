@@ -1785,6 +1785,8 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                                 produces: string[];
                                 status: string;
                                 detail?: string;
+                                output?: string;
+                                durationMs?: number;
                               },
                               i: number,
                             ) => (
@@ -1824,7 +1826,22 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                                 {st.detail && (
                                   <div className="pl-5 text-[9px] text-fg-fainter">
                                     {st.detail}
+                                    {st.durationMs !== undefined && (
+                                      <span className="ml-1 opacity-60">
+                                        · {st.durationMs}ms
+                                      </span>
+                                    )}
                                   </div>
+                                )}
+                                {st.output && st.status === "ok" && (
+                                  <details className="pl-5">
+                                    <summary className="text-[9px] text-fg-fainter cursor-pointer select-none">
+                                      output
+                                    </summary>
+                                    <pre className="mt-1 text-[9px] font-mono whitespace-pre-wrap break-all text-fg-muted bg-bg-surface rounded px-1.5 py-1 max-h-32 overflow-auto">
+                                      {st.output}
+                                    </pre>
+                                  </details>
                                 )}
                               </div>
                             ),

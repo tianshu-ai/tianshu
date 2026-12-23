@@ -74,12 +74,15 @@ function readWorkflowSteps(
   label?: string;
   consumes: string[];
   produces: string[];
+  tool?: string;
+  args?: string;
 }> {
   const WF = "http://tianshu.local/workflow#";
   const rows = selectAll(`
     PREFIX wf: <${WF}>
+    PREFIX step: <http://tianshu.local/step#>
     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-    SELECT ?step ?next ?label ?consumes ?produces WHERE {
+    SELECT ?step ?next ?label ?consumes ?produces ?tool ?args WHERE {
       {
         <${workflowIri}> wf:hasFirstStep ?step .
       } UNION {
@@ -89,6 +92,8 @@ function readWorkflowSteps(
       OPTIONAL { ?step rdfs:label ?label }
       OPTIONAL { ?step wf:consumesClass ?consumes }
       OPTIONAL { ?step wf:producesClass ?produces }
+      OPTIONAL { ?step step:invokeTool ?tool }
+      OPTIONAL { ?step step:invokeArgs ?args }
     }
   `);
 
@@ -96,13 +101,22 @@ function readWorkflowSteps(
   // step, remembering the next link.
   const byStep = new Map<
     string,
-    { label?: string; next?: string; consumes: string[]; produces: string[] }
+    {
+      label?: string;
+      next?: string;
+      consumes: string[];
+      produces: string[];
+      tool?: string;
+      args?: string;
+    }
   >();
   for (const r of rows) {
     if (!r.step) continue;
     const cur = byStep.get(r.step) ?? { consumes: [], produces: [] };
     if (r.next) cur.next = r.next;
     if (r.label) cur.label = r.label;
+    if (r.tool) cur.tool = r.tool;
+    if (r.args) cur.args = r.args;
     if (r.consumes && !cur.consumes.includes(r.consumes)) cur.consumes.push(r.consumes);
     if (r.produces && !cur.produces.includes(r.produces)) cur.produces.push(r.produces);
     byStep.set(r.step, cur);
@@ -120,6 +134,8 @@ function readWorkflowSteps(
     label?: string;
     consumes: string[];
     produces: string[];
+    tool?: string;
+    args?: string;
   }> = [];
   const seen = new Set<string>();
   let cursor: string | undefined = first;
@@ -132,6 +148,8 @@ function readWorkflowSteps(
       label: entry.label,
       consumes: entry.consumes,
       produces: entry.produces,
+      tool: entry.tool,
+      args: entry.args,
     });
     cursor = entry.next;
   }
@@ -145,6 +163,8 @@ function readWorkflowSteps(
         label: entry.label,
         consumes: entry.consumes,
         produces: entry.produces,
+        tool: entry.tool,
+        args: entry.args,
       });
     }
   }
@@ -1726,35 +1746,30 @@ const plugin: PluginServerModule = {
           // outcome. A step with no bound value reports that explicitly
           // rather than silently succeeding.
           const steps = readWorkflowSteps(selectAll, workflow);
-          const trace: Array<{
-            step: string;
-            label?: string;
-            consumes: string[];
-            produces: string[];
-            status: "ok" | "missing-input" | "skipped";
-            detail?: string;
-          }> = [];
 
-          // Which input instance satisfies which class.
+          // Values available to a step's argument template. They come
+          // from three places: the classes the step consumes, scalar
+          // parameters the action declared, and anything a previous step
+          // produced. Later steps see everything earlier ones did.
+          const bag: Record<string, string> = {};
           const inputByClass = new Map<string, string>();
           for (const [cls, inst] of Object.entries(inputs)) {
             inputByClass.set(short(cls).toLowerCase(), inst);
+            bag[short(cls)] = inst;
           }
           if (inputIri) {
             const firstClass = Object.keys(inputs)[0];
             if (firstClass) inputByClass.set(short(firstClass).toLowerCase(), inputIri);
           }
 
-          // Values carried by array parameters are bindings too: an
-          // items row with productId 7 is the Product instance step 2
-          // consumes. Without this the panel reported "no instance bound
-          // for Product" even though the user had picked one.
-          for (const [pname, pvalue] of Object.entries(params)) {
+          // Array parameters carry references too: an items row with
+          // productId 7 is the Product step 2 consumes.
+          for (const [, pvalue] of Object.entries(params)) {
             let parsed: unknown;
             try {
               parsed = JSON.parse(pvalue);
             } catch {
-              continue; // scalar parameter, nothing to bind
+              continue;
             }
             if (!Array.isArray(parsed) || parsed.length === 0) continue;
             const first = parsed[0];
@@ -1762,9 +1777,6 @@ const plugin: PluginServerModule = {
             for (const [field, value] of Object.entries(
               first as Record<string, unknown>,
             )) {
-              // productId → product; customer_id → customer
-              // Only an id-shaped field names an instance. `quantity` and
-              // other scalars in the same row are values, not bindings.
               if (!/id$/i.test(field)) continue;
               const refName = field
                 .toLowerCase()
@@ -1772,66 +1784,171 @@ const plugin: PluginServerModule = {
                 .replace(/id$/, "");
               if (!refName || inputByClass.has(refName)) continue;
               if (value === null || value === undefined || value === "") continue;
-              const text = String(value);
-              inputByClass.set(
-                refName,
-                parsed.length > 1 ? `${text} (+${parsed.length - 1} more)` : text,
-              );
+              inputByClass.set(refName, String(value));
             }
           }
+          // Scalar parameters are available by name.
+          for (const [k, v] of Object.entries(params)) {
+            if (v.trim().startsWith("[") || v.trim().startsWith("{")) continue;
+            bag[k] = v;
+          }
+          bag["items"] = params.items ?? "";
+
+          const invokeTool = getToolInvoke();
+          const trace: Array<{
+            step: string;
+            label?: string;
+            consumes: string[];
+            produces: string[];
+            status: "ok" | "missing-input" | "failed" | "skipped";
+            detail?: string;
+            output?: string;
+            durationMs?: number;
+          }> = [];
+
+          let ran = 0;
+          let failed = 0;
 
           for (const st of steps) {
             const needed = st.consumes.map((c) => short(c));
-            const bound: string[] = [];
-            const missing: string[] = [];
-            for (const cls of st.consumes) {
-              const hit = inputByClass.get(short(cls).toLowerCase());
-              if (hit) bound.push(`${short(cls)}=${hit}`);
-              else missing.push(short(cls));
+            const missing = needed.filter(
+              (cls) => !inputByClass.has(cls.toLowerCase()) && !bag[cls],
+            );
+
+            // A step with no implementation is a description, not work.
+            // Running it would just be recursion into the same graph.
+            if (!st.tool) {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: needed,
+                produces: st.produces.map(short),
+                status: missing.length === 0 ? "ok" : "skipped",
+                detail:
+                  missing.length === 0
+                    ? `inputs satisfied (${needed.join(", ") || "none"})`
+                    : `declarative only; no instance for ${missing.join(", ")}`,
+              });
+              continue;
             }
 
-            if (st.consumes.length === 0) {
+            if (missing.length > 0) {
               trace.push({
                 step: short(st.iri),
                 label: st.label,
-                consumes: [],
-                produces: st.produces.map(short),
-                status: "ok",
-                detail: "no inputs required",
-              });
-            } else if (missing.length === 0) {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: st.consumes.map(short),
-                produces: st.produces.map(short),
-                status: "ok",
-                detail: `bound ${bound.join(", ")}`,
-              });
-            } else if (bound.length > 0) {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: st.consumes.map(short),
-                produces: st.produces.map(short),
-                status: "ok",
-                detail: `bound ${bound.join(", ")}; unresolved ${missing.join(", ")}`,
-              });
-            } else {
-              trace.push({
-                step: short(st.iri),
-                label: st.label,
-                consumes: st.consumes.map(short),
+                consumes: needed,
                 produces: st.produces.map(short),
                 status: "missing-input",
                 detail: `no instance bound for ${missing.join(", ")}`,
               });
+              failed++;
+              continue;
+            }
+
+            // Fill {{name}} placeholders from the bag.
+            const raw = st.args ?? "";
+            const filled = raw.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, name: string) => {
+              const v = bag[name] ?? bag[name.toLowerCase()] ?? "";
+              return String(v);
+            });
+
+            let args: Record<string, unknown>;
+            try {
+              args = filled.trim() ? JSON.parse(filled) : {};
+            } catch (err) {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: needed,
+                produces: st.produces.map(short),
+                status: "failed",
+                detail: `invokeArgs is not valid JSON after substitution: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              });
+              failed++;
+              break;
+            }
+
+            const pluginId = st.tool.split(":")[0];
+            const toolName = st.tool.split(":")[1] ?? "";
+            if (!invokeTool) {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: needed,
+                produces: st.produces.map(short),
+                status: "failed",
+                detail: "host.toolInvoke is unavailable in this runtime",
+              });
+              failed++;
+              break;
+            }
+
+            const started = Date.now();
+            try {
+              const res2 = await invokeTool(pluginId, toolName, args);
+              const durationMs = Date.now() - started;
+              if (!res2.ok) {
+                trace.push({
+                  step: short(st.iri),
+                  label: st.label,
+                  consumes: needed,
+                  produces: st.produces.map(short),
+                  status: "failed",
+                  detail: `${st.tool} failed: ${res2.error ?? "unknown error"}`,
+                  durationMs,
+                });
+                failed++;
+                break;
+              }
+
+              // Publish the result to later steps under each class this
+              // step produces, and under the step name.
+              const rows =
+                (res2.result as { rows?: unknown[]; affected?: number })?.rows ?? [];
+              const affected = (res2.result as { affected?: number })?.affected;
+              const summary =
+                affected !== undefined
+                  ? `${affected} row(s) affected`
+                  : Array.isArray(rows) && rows.length > 0
+                    ? `${rows.length} row(s)`
+                    : "ok";
+
+              for (const produced of st.produces) {
+                bag[short(produced)] = summary;
+                bag[short(produced).toLowerCase()] = summary;
+              }
+              bag[short(st.iri)] = summary;
+
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: needed,
+                produces: st.produces.map(short),
+                status: "ok",
+                detail: `${st.tool} → ${summary}`,
+                output: JSON.stringify(res2.result).slice(0, 400),
+                durationMs,
+              });
+              ran++;
+            } catch (err) {
+              trace.push({
+                step: short(st.iri),
+                label: st.label,
+                consumes: needed,
+                produces: st.produces.map(short),
+                status: "failed",
+                detail: `${st.tool} threw: ${err instanceof Error ? err.message : String(err)}`,
+                durationMs: Date.now() - started,
+              });
+              failed++;
+              break;
             }
           }
 
-          const failed = trace.filter((t) => t.status === "missing-input");
           const receipt = {
-            ok: failed.length === 0,
+            ok: failed === 0,
             action: actionIri,
             input: inputIri,
             inputs,
@@ -1839,15 +1956,17 @@ const plugin: PluginServerModule = {
             workflow,
             workflowLabel: readWorkflowLabel(selectAll, workflow),
             steps: trace,
+            executed: ran,
+            failed,
             executedAt: new Date().toISOString(),
-            status: failed.length === 0 ? "completed" : "incomplete",
+            status: failed === 0 ? "completed" : "failed",
             message:
-              failed.length === 0
-                ? `Workflow ${short(workflow)} ran ${trace.length} step(s)`
-                : `Workflow ${short(workflow)}: ${trace.length - failed.length}/${trace.length} step(s) bound`,
+              failed === 0
+                ? `Workflow ${short(workflow)} ran ${trace.length} step(s), ${ran} executed`
+                : `Workflow ${short(workflow)} failed at ${trace.filter((t) => t.status === "failed" || t.status === "missing-input").length} step(s)`,
           };
           ctx.log.info(
-            `executeAction: ${actionIri} → workflow ${short(workflow)} (${receipt.status}, ${trace.length} steps)`,
+            `executeAction: ${actionIri} → workflow ${short(workflow)} (${receipt.status}, ran ${ran}/${trace.length})`,
           );
           res.json(receipt);
         } catch (err) {
