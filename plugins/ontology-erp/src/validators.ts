@@ -179,6 +179,131 @@ export function validate(store: Store): ValidationResult {
     }
   }
 
+  // ── Pass 3c: Action parameters must not leak into datatype domains ──
+  //
+  // An action takes parameters; the record it produces carries fields.
+  // When a property lists both (rdfs:domain erp:SomeAction AND
+  // rdfs:domain erp:TheRecord), the model is saying the action has a
+  // quantity, which it does not — the line item does. Parameters belong
+  // in step:hasParamBinding, not in a second rdfs:domain.
+  const actionClasses = new Set(
+    rowsOf(
+      store,
+      `PREFIX erp: <${ERP_NS}>
+       PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+       PREFIX upper: <http://tianshu.local/upper#>
+       SELECT ?c WHERE {
+         ?c rdfs:subClassOf* upper:BusinessAction .
+         FILTER(!STRSTARTS(STR(?c), "http://tianshu.local/upper#"))
+       }`,
+    ).map((r) => r.c),
+  );
+
+  const propertyDomains = rowsOf(
+    store,
+    `PREFIX erp: <${ERP_NS}>
+     PREFIX owl: <http://www.w3.org/2002/07/owl#>
+     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+     SELECT ?p ?d ?isData WHERE {
+       { ?p a owl:DatatypeProperty . BIND(true AS ?isData) }
+       UNION { ?p a owl:ObjectProperty . BIND(false AS ?isData) }
+       ?p rdfs:domain ?d
+     }`,
+  );
+  const domainsByProperty = new Map<string, string[]>();
+  const isDataProperty = new Map<string, boolean>();
+  for (const row of propertyDomains) {
+    if (!row.p || !row.d) continue;
+    // Only datatype properties are "parameters". An object property on an
+    // action is a relation, which pass 3e reports separately.
+    if (row.isData !== "true") continue;
+    const list = domainsByProperty.get(row.p) ?? [];
+    list.push(row.d);
+    domainsByProperty.set(row.p, list);
+    isDataProperty.set(row.p, true);
+  }
+  for (const [propIri, domains] of domainsByProperty) {
+    const actionDomains = domains.filter((d) => actionClasses.has(d));
+    if (actionDomains.length === 0) continue;
+    errors.push({
+      severity: "error",
+      code: "ACTION_PARAM_AS_PROPERTY",
+      message:
+        `${shortIri(propIri)} declares ${actionDomains.map(shortIri).join(", ")} as a domain. ` +
+        `An action's parameters belong in step:hasParamBinding, not on a datatype property — ` +
+        `remove the action domain and keep the record class.`,
+      iri: propIri,
+    });
+  }
+
+  // ── Pass 3d: An action step that writes must say what it writes ──
+  //
+  // ds_execute / ds_query with no invokeArgs (and no dsQuery) is
+  // unimplementable: the runtime has a tool name and nothing to run.
+  const stepRows = rowsOf(
+    store,
+    `PREFIX erp: <${ERP_NS}>
+     PREFIX step: <http://tianshu.local/step#>
+     PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+     SELECT ?s ?tool ?args ?query ?endpoint WHERE {
+       ?s a step:ApiStep .
+       OPTIONAL { ?s step:invokeTool ?tool }
+       OPTIONAL { ?s step:invokeArgs ?args }
+       OPTIONAL { ?s step:dsQuery ?query }
+       OPTIONAL { ?s step:apiEndpoint ?endpoint }
+     }`,
+  );
+  for (const row of stepRows) {
+    if (!row.s) continue;
+    const hasBody =
+      (row.args && row.args.trim().length > 0) ||
+      (row.query && row.query.trim().length > 0) ||
+      (row.endpoint && row.endpoint.trim().length > 0);
+    if (!hasBody) {
+      errors.push({
+        severity: "error",
+        code: "STEP_NO_BODY",
+        message:
+          `Step ${shortIri(row.s)}${row.tool ? ` (${row.tool})` : ""} has no step:invokeArgs, ` +
+          `step:dsQuery or step:apiEndpoint — nothing to execute.`,
+        iri: row.s,
+      });
+    }
+  }
+
+  // ── Pass 3e: An action's relations use the upper vocabulary ──
+  //
+  // erp:actionCreatesOrder duplicates upper:hasOutput. The panel only
+  // reads the upper terms, so a model that invents its own relations
+  // sees them silently ignored.
+  const duplicateActionRelations = rowsOf(
+    store,
+    `PREFIX erp: <${ERP_NS}>
+     PREFIX owl: <http://www.w3.org/2002/07/owl#>
+     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+     PREFIX upper: <http://tianshu.local/upper#>
+     SELECT ?p WHERE {
+       { ?p a owl:ObjectProperty } UNION { ?p a owl:DatatypeProperty }
+       ?p rdfs:domain ?d .
+       ?d rdfs:subClassOf* upper:BusinessAction .
+       FILTER(?p != upper:hasInput && ?p != upper:hasOutput)
+       FILTER(!STRSTARTS(STR(?p), "http://tianshu.local/upper#"))
+     }`,
+  );
+  const seenRel = new Set<string>();
+  for (const row of duplicateActionRelations) {
+    if (!row.p || seenRel.has(row.p)) continue;
+    seenRel.add(row.p);
+    warnings.push({
+      severity: "warning",
+      code: "ACTION_RELATION_DUPLICATE",
+      message:
+        `${shortIri(row.p)} is a relation on a business action. ` +
+        `Actions use upper:hasInput / upper:hasOutput; the schema panel ignores other relations.`,
+      iri: row.p,
+    });
+  }
+
   // ── Pass 4: Coverage report (info only) ──
   const boundClasses = new Set(bindings.map((b) => b.conditionClass).filter(Boolean));
   const boundPredicates = new Set(bindings.map((b) => b.conditionPredicate).filter(Boolean));
@@ -287,6 +412,34 @@ interface MethodBinding {
   dsSource?: string;
   dsQuery?: string;
   apiEndpoint?: string;
+}
+
+/**
+ * Run a SELECT and return rows as plain { name: value } maps.
+ *
+ * Every query below needs the same unwrapping dance (oxigraph rows are
+ * iterables of [term, term] pairs), and repeating it inline made the
+ * collectors hard to read.
+ */
+function rowsOf(store: Store, query: string): Array<Record<string, string>> {
+  const out: Array<Record<string, string>> = [];
+  for (const row of store.query(query) as Iterable<unknown>) {
+    if (!row || typeof row !== "object" || !(Symbol.iterator in row)) continue;
+    const rowObj: Record<string, string> = {};
+    for (const [k, v] of row as Iterable<[unknown, { value?: string }]>) {
+      const name =
+        typeof k === "string"
+          ? k
+          : k && typeof k === "object" && "value" in k
+            ? (k as { value?: string }).value
+            : null;
+      if (name && v && typeof v === "object" && typeof v.value === "string") {
+        rowObj[name] = v.value;
+      }
+    }
+    out.push(rowObj);
+  }
+  return out;
 }
 
 function collectMethodBindings(store: Store): MethodBinding[] {
