@@ -961,7 +961,10 @@ const plugin: PluginServerModule = {
           : path.join(ctx.workspaceDir, "ontology-drafts");
 
         const report = lintDraftDir(draftDir);
-        const notify = body.notify !== false;
+        // Off by default. The panel shows the findings first and offers a
+        // separate button to hand them to the agent — the decision to
+        // interrupt a conversation belongs to the person who read them.
+        const notify = body.notify === true;
 
         // Deliver the result to the agent, not to the bell. The user
         // pressed Lint to have the ontology checked *and* to have the

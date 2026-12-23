@@ -1132,6 +1132,14 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   /** Transient result shown next to the button. A clean run has nothing
    *  to put in the error banner, so without this the button looks dead. */
   const [lintResult, setLintResult] = useState<string | null>(null);
+  /** Findings from the last lint, kept so they can be forwarded to the
+   *  agent only if the user asks. */
+  const [lastLint, setLastLint] = useState<{
+    errors: Array<{ code: string; message: string }>;
+    warnings: Array<{ code: string; message: string }>;
+  } | null>(null);
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
   /**
    * Lint the draft and keep the result on screen. The same call also
    * notifies the main session, so an agent working elsewhere sees the
@@ -1143,7 +1151,7 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       const res = await fetch(`${API}/lint`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notify: true }),
+        body: JSON.stringify({ notify: false }),
       });
       const data = await res.json();
       const problems = [
@@ -1158,6 +1166,8 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       ];
       setGraphProblems(problems);
       setLoadError(null);
+      setLastLint({ errors: data.errors ?? [], warnings: data.warnings ?? [] });
+      setSent(false);
       setLintResult(
         problems.length === 0
           ? `Clean — ${data.totalTriples ?? 0} triples`
@@ -1167,6 +1177,35 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
       setLintResult(err instanceof Error ? err.message : String(err));
     } finally {
       setLinting(false);
+    }
+  };
+
+  /**
+   * Hand the last lint report to the agent.
+   *
+   * Deliberately separate from the lint run: a person should read the
+   * findings before deciding the agent needs to act on them.
+   */
+  const handleSendToAgent = async () => {
+    setSending(true);
+    try {
+      const res = await fetch(`${API}/lint`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notify: true }),
+      });
+      const data = await res.json();
+      setLastLint({ errors: data.errors ?? [], warnings: data.warnings ?? [] });
+      setSent(true);
+      setLintResult(
+        data.errors?.length || data.warnings?.length
+          ? `Sent to agent — ${data.errors?.length ?? 0} error(s), ${data.warnings?.length ?? 0} warning(s)`
+          : "Nothing to send",
+      );
+    } catch (err) {
+      setLintResult(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
     }
   };
 
@@ -1227,6 +1266,21 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
           >
             {linting ? "Linting…" : "Lint"}
           </button>
+          {lastLint &&
+            (lastLint.errors.length > 0 || lastLint.warnings.length > 0) && (
+              <button
+                onClick={handleSendToAgent}
+                disabled={sending || sent}
+                className={`px-2 py-1 text-xs rounded border transition-colors ${
+                  sent
+                    ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                    : "border-accent/50 text-accent hover:bg-accent/10"
+                } disabled:opacity-70`}
+                title="Hand these findings to the agent in the main session"
+              >
+                {sent ? "Sent ✓" : sending ? "Sending…" : "Send to agent"}
+              </button>
+            )}
           {lintResult && (
             <span
               className={`text-[10px] px-1.5 py-0.5 rounded ${
