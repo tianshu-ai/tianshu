@@ -239,12 +239,32 @@ async function runAction(opts: {
           }
         | undefined;
 
-      if (resultObj?.isError) {
+      // Two ways a result can say "everything is fine" and mean the
+      // opposite:
+      //   1. isError: true on the payload (ds_execute does this)
+      //   2. a tool that swallows the exception and returns text like
+      //      "Execute error: ..." with no flag at all
+      // The second is the dangerous one: the panel paints the step green
+      // and the operator believes the order was created. Treat the
+      // error-shaped text as a failure too; a false alarm costs a retry,
+      // a missed one costs data.
+      const textOf = (o: typeof resultObj): string =>
+        (o?.content ?? [])
+          .filter((c) => c.type === "text" && typeof c.text === "string")
+          .map((c) => c.text as string)
+          .join(" ")
+          .trim();
+
+      const payloadText = textOf(resultObj);
+      const looksLikeError =
+        /^(error|execute error|failed|failure|exception)\b/i.test(payloadText) ||
+        /\b(error|exception|denied|violation|invalid|truncated)\b/i.test(
+          payloadText.slice(0, 200),
+        );
+
+      if (resultObj?.isError || (payloadText && looksLikeError)) {
         const detail =
-          resultObj.content
-            ?.filter((c) => c.type === "text" && typeof c.text === "string")
-            .map((c) => c.text)
-            .join(" ") ?? "tool reported isError";
+          payloadText || "tool reported isError without a message";
         trace.push({
           step: short(st.iri),
           label: st.label,
