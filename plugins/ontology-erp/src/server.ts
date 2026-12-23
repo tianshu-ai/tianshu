@@ -1227,9 +1227,19 @@ const plugin: PluginServerModule = {
         }
         const body = (req as unknown as { body?: Record<string, unknown> }).body ?? {};
         const actionIri = String(body.actionIri ?? "");
-        const inputIri = String(body.inputIri ?? "");
-        if (!actionIri || !inputIri) {
-          res.status(400).json({ error: "actionIri and inputIri are required" });
+        // An action may take several inputs. `inputs` is a map of
+        // classIri → instanceIri; `inputIri` remains for single-input
+        // callers (and older clients).
+        const rawInputs = body.inputs as Record<string, unknown> | undefined;
+        const inputs: Record<string, string> = {};
+        if (rawInputs && typeof rawInputs === "object") {
+          for (const [k, v] of Object.entries(rawInputs)) {
+            if (typeof v === "string" && v) inputs[k] = v;
+          }
+        }
+        const inputIri = String(body.inputIri ?? Object.values(inputs)[0] ?? "");
+        if (!actionIri || (!inputIri && Object.keys(inputs).length === 0)) {
+          res.status(400).json({ error: "actionIri and at least one input are required" });
           return;
         }
 
@@ -1252,16 +1262,26 @@ const plugin: PluginServerModule = {
           // MVP execution: record the execution intent. Full workflow engine
           // execution is future work; for now we return a structured receipt
           // confirming what would run.
+          // Name every bound input in the receipt so a multi-input action
+          // reports what it would actually run with.
+          const short = (v: string) => v.split("#").pop() || v;
+          const summarized =
+            Object.keys(inputs).length > 0
+              ? Object.entries(inputs)
+                  .map(([cls, inst]) => `${short(cls)}=${short(inst).slice(0, 24)}`)
+                  .join(", ")
+              : short(inputIri);
           const receipt = {
             ok: true,
             action: actionIri,
             input: inputIri,
+            inputs,
             workflow,
             executedAt: new Date().toISOString(),
             status: "queued",
-            message: `Workflow '${workflow}' queued for input ${inputIri.split("#").pop() || inputIri}`,
+            message: `Workflow '${workflow}' queued with ${summarized}`,
           };
-          ctx.log.info(`executeAction: ${actionIri} on ${inputIri} → workflow ${workflow} (${receipt.status})`);
+          ctx.log.info(`executeAction: ${actionIri} (${summarized}) → workflow ${workflow} (${receipt.status})`);
           res.json(receipt);
         } catch (err) {
           res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });

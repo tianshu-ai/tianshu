@@ -439,8 +439,14 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
     outputClasses?: string[];
     workflow?: string;
   } | null>(null);
-  const [selectedInputInstance, setSelectedInputInstance] = useState<unknown>(null);
-  const [inputInstances, setInputInstances] = useState<unknown[]>([]);
+  /**
+   * Per-input-class instance lists and picks. An action can declare
+   * several inputs (CreateSalesOrder takes SalesRep, Customer, Product),
+   * and each needs its own selector — one shared dropdown only ever
+   * bound the first class.
+   */
+  const [inputSelections, setInputSelections] = useState<Record<string, unknown>>({});
+  const [inputInstancesByClass, setInputInstancesByClass] = useState<Record<string, unknown[]>>({});
   const [executionResult, setExecutionResult] = useState<{ ok: boolean; message?: string; error?: string } | null>(null);
   const [executing, setExecuting] = useState(false);
   const [sources, setSources] = useState<SourceEntry[]>([]);
@@ -511,15 +517,28 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
         const actionData = await actionRes.json();
         if (actionData.label) {
           setActionDetail(actionData);
-          // Load input instances for selection
-          if (actionData.inputClass) {
-            try {
-              const instRes = await fetch(`${API}/instances?class=${encodeURIComponent(actionData.inputClass)}`);
-              const instData = await instRes.json();
-              setInputInstances(instData.instances ?? []);
-            } catch { setInputInstances([]); }
-          }
-          return; // Actions don't have instances/triples in the same way
+          // Load instances for every declared input class.
+          const inputClasses: string[] = actionData.inputClasses?.length
+            ? actionData.inputClasses
+            : actionData.inputClass
+              ? [actionData.inputClass]
+              : [];
+          const byClass: Record<string, unknown[]> = {};
+          await Promise.all(
+            inputClasses.map(async (cls) => {
+              try {
+                const instRes = await fetch(`${API}/instances?class=${encodeURIComponent(cls)}`);
+                const instData = await instRes.json();
+                byClass[cls] = instData.instances ?? [];
+              } catch {
+                byClass[cls] = [];
+              }
+            }),
+          );
+          setInputInstancesByClass(byClass);
+          setInputSelections({});
+          // Actions don't have instances/triples in the same way.
+          return;
         }
       }
     } catch { /* not an action, continue */ }
@@ -996,38 +1015,94 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                     )}
                   </div>
 
-                  {/* Input object selector + Execute */}
+                  {/* One selector per input class, then Execute */}
                   <div className="space-y-2">
-                    <div className="text-[10px] text-fg-muted font-medium">Select Input Object</div>
-                    {inputInstances.length === 0 ? (
-                      <div className="text-[10px] text-fg-muted italic">No instances available for {actionDetail.inputClass?.split("#").pop()}</div>
-                    ) : (
-                      <select
-                        value={selectedInputInstance ? JSON.stringify(selectedInputInstance) : ""}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setSelectedInputInstance(val ? JSON.parse(val) : null);
-                          setExecutionResult(null);
-                        }}
-                        className="w-full text-[10px] px-2 py-1.5 rounded border border-border-default bg-bg-surface text-fg-default"
-                      >
-                        <option value="">— Select an instance —</option>
-                        {inputInstances.map((inst: unknown, i: number) => {
-                          const obj = inst as Record<string, unknown>;
-                          const label = obj.orderNo || obj.name || obj.label || obj.sku || obj.id || JSON.stringify(obj).slice(0, 40);
-                          return (
-                            <option key={i} value={JSON.stringify(inst)}>
-                              {String(label)}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    )}
+                    {(() => {
+                      const ins: string[] = actionDetail.inputClasses?.length
+                        ? actionDetail.inputClasses
+                        : actionDetail.inputClass
+                          ? [actionDetail.inputClass]
+                          : [];
+                      if (ins.length === 0) {
+                        return (
+                          <div className="text-[10px] text-fg-muted italic">
+                            This action declares no inputs.
+                          </div>
+                        );
+                      }
+                      return (
+                        <>
+                          <div className="text-[10px] text-fg-muted font-medium">
+                            Select Input Objects
+                          </div>
+                          {ins.map((cls) => {
+                            const short = cls.split("#").pop() || cls;
+                            const list = inputInstancesByClass[cls] ?? [];
+                            const picked = inputSelections[cls];
+                            return (
+                              <div key={cls} className="space-y-1">
+                                <div className="text-[9px] uppercase tracking-wide text-fg-fainter">
+                                  {short}
+                                </div>
+                                {list.length === 0 ? (
+                                  <div className="text-[10px] text-fg-muted italic">
+                                    No instances available for {short}
+                                  </div>
+                                ) : (
+                                  <select
+                                    value={picked ? JSON.stringify(picked) : ""}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setInputSelections((prev) => ({
+                                        ...prev,
+                                        [cls]: val ? JSON.parse(val) : null,
+                                      }));
+                                      setExecutionResult(null);
+                                    }}
+                                    className="w-full text-[10px] px-2 py-1.5 rounded border border-border-default bg-bg-surface text-fg-default"
+                                  >
+                                    <option value="">— Select a {short} —</option>
+                                    {list.map((inst: unknown, i: number) => {
+                                      const obj = inst as Record<string, unknown>;
+                                      const label =
+                                        obj.orderNo || obj.name || obj.label ||
+                                        obj.sku || obj.id ||
+                                        JSON.stringify(obj).slice(0, 40);
+                                      return (
+                                        <option key={i} value={JSON.stringify(inst)}>
+                                          {String(label)}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </>
+                      );
+                    })()}
 
                     <button
-                      disabled={!selectedInputInstance || executing}
+                      disabled={
+                        executing ||
+                        (() => {
+                          const ins = actionDetail.inputClasses?.length
+                            ? actionDetail.inputClasses
+                            : actionDetail.inputClass
+                              ? [actionDetail.inputClass]
+                              : [];
+                          // Every declared input needs a pick.
+                          return ins.some((c) => !inputSelections[c]);
+                        })()
+                      }
                       onClick={async () => {
-                        if (!selectedInputInstance || !actionDetail) return;
+                        if (!actionDetail) return;
+                        const ins = actionDetail.inputClasses?.length
+                          ? actionDetail.inputClasses
+                          : actionDetail.inputClass
+                            ? [actionDetail.inputClass]
+                            : [];
                         setExecuting(true);
                         setExecutionResult(null);
                         try {
@@ -1036,19 +1111,39 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
                               actionIri: actionDetail.iri,
-                              inputIri: typeof selectedInputInstance === "string" ? selectedInputInstance : JSON.stringify(selectedInputInstance),
+                              // First input stays in inputIri for the
+                              // existing single-input handler; the full
+                              // map travels alongside for multi-input.
+                              inputIri: ins[0]
+                                ? typeof inputSelections[ins[0]] === "string"
+                                  ? inputSelections[ins[0]]
+                                  : JSON.stringify(inputSelections[ins[0]])
+                                : undefined,
+                              inputs: Object.fromEntries(
+                                ins
+                                  .filter((c) => inputSelections[c])
+                                  .map((c) => [
+                                    c,
+                                    typeof inputSelections[c] === "string"
+                                      ? inputSelections[c]
+                                      : JSON.stringify(inputSelections[c]),
+                                  ]),
+                              ),
                             }),
                           });
                           const data = await res.json();
                           setExecutionResult(data);
                         } catch (err) {
-                          setExecutionResult({ ok: false, error: err instanceof Error ? err.message : String(err) });
+                          setExecutionResult({
+                            ok: false,
+                            error: err instanceof Error ? err.message : String(err),
+                          });
                         } finally {
                           setExecuting(false);
                         }
                       }}
                       className={`w-full text-[10px] px-3 py-1.5 rounded transition-colors ${
-                        !selectedInputInstance || executing
+                        executing
                           ? "bg-bg-surface text-fg-muted cursor-not-allowed"
                           : "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 font-medium"
                       }`}
