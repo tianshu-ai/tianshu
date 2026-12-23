@@ -364,6 +364,65 @@ export function validate(store: Store): ValidationResult {
     }
   }
 
+  // ── Pass 3d-ii: Workflow steps can actually run ──
+  //
+  // A wf:WorkflowStep that names no implementation is a description, not
+  // work: Execute walks the chain, finds nothing to call, and reports
+  // "declarative only". That is a legitimate intermediate state, but a
+  // warning is the only thing that surfaces it before someone clicks
+  // Execute expecting an order to be created.
+  const wfSteps = rowsOf(
+    store,
+    `PREFIX wf: <${WORKFLOW_NS}>
+     PREFIX step: <http://tianshu.local/step#>
+     PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+     SELECT ?s ?tool ?args WHERE {
+       ?s a wf:WorkflowStep .
+       OPTIONAL { ?s step:invokeTool ?tool }
+       OPTIONAL { ?s step:invokeArgs ?args }
+     }`,
+  );
+  for (const row of wfSteps) {
+    if (!row.s) continue;
+    if (!row.tool) {
+      warnings.push({
+        severity: "warning",
+        code: "STEP_NOT_EXECUTABLE",
+        message:
+          `${shortIri(row.s)} has no step:invokeTool — Execute will report it as ` +
+          `declarative only. Add step:invokeTool + step:invokeArgs to run it.`,
+        iri: row.s,
+      });
+      continue;
+    }
+    if (!row.args || row.args.trim() === "") {
+      errors.push({
+        severity: "error",
+        code: "STEP_NO_ARGS",
+        message:
+          `${shortIri(row.s)} declares step:invokeTool "${row.tool}" but no ` +
+          `step:invokeArgs — the tool would be called with nothing.`,
+        iri: row.s,
+      });
+      continue;
+    }
+    // The template must survive {{substitution}} and still be JSON, or
+    // the run fails before the tool is ever called.
+    const stripped = row.args.replace(/\{\{[^}]*\}\}/g, "0");
+    try {
+      JSON.parse(stripped);
+    } catch (err) {
+      errors.push({
+        severity: "error",
+        code: "STEP_ARGS_NOT_JSON",
+        message:
+          `${shortIri(row.s)} step:invokeArgs is not JSON once placeholders are ` +
+          `filled: ${err instanceof Error ? err.message : String(err)}`,
+        iri: row.s,
+      });
+    }
+  }
+
   // ── Pass 3e: An action's relations use the upper vocabulary ──
   //
   // erp:actionCreatesOrder duplicates upper:hasOutput. The panel only
