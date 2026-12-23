@@ -34,6 +34,43 @@ const WORKFLOW_NS = "http://tianshu.local/workflow#";
  * that as an undefined reference failed the whole graph load.
  */
 /**
+ * Match a name to a class the way the panel does: namespace, underscores
+ * and a trailing `id` are noise, so erp:Product and productId meet at
+ * "product".
+ */
+function normalizeRefName(raw: string): string {
+  return raw
+    .split(/[#/:]/)
+    .pop()!
+    .toLowerCase()
+    .replace(/_/g, "")
+    .replace(/id$/, "");
+}
+
+/** Field names declared for an array parameter's rows. */
+function itemFieldNames(schema?: string, description?: string): string[] {
+  if (schema) {
+    try {
+      const parsed = JSON.parse(schema);
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0] && typeof parsed[0] === "object") {
+        return Object.keys(parsed[0] as Record<string, unknown>);
+      }
+    } catch {
+      // fall through to the description
+    }
+  }
+  if (!description) return [];
+  const m = description.match(/\{[^{}]*\}/);
+  if (!m) return [];
+  try {
+    const sample = JSON.parse(m[0].replace(/\\"/g, '"'));
+    return Object.keys(sample);
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The type a parameter will carry at substitution time.
  *
  * Only the distinction lint needs is made: a structured value (array or
@@ -495,6 +532,71 @@ export function validate(store: Store): ValidationResult {
         iri: row.s!,
       });
       break; // one report per step is enough
+    }
+  }
+
+  // ── Pass 3d-iv: An item's reference fields name a real business object ──
+  //
+  // A row editor is built from the shape declared on an array parameter,
+  // and a field ending in `Id` is offered as a picker of whichever class
+  // matches its name — productId → Product. If no such class exists the
+  // picker has nothing to offer and the workflow inserts a bare number
+  // into a foreign key. That is worth catching at lint time, where the
+  // fix is cheap.
+  const businessObjects = new Set(
+    rowsOf(
+      store,
+      `PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+       PREFIX owl: <http://www.w3.org/2002/07/owl#>
+       PREFIX upper: <http://tianshu.local/upper#>
+       SELECT ?c WHERE {
+         ?c a owl:Class ;
+            rdfs:subClassOf* upper:BusinessObject .
+         FILTER(!STRSTARTS(STR(?c), "http://tianshu.local/upper#"))
+       }`,
+    )
+      .map((r) => r.c)
+      .filter((c): c is string => typeof c === "string"),
+  );
+  const objectByRefName = new Map<string, string>();
+  for (const c of businessObjects) {
+    objectByRefName.set(normalizeRefName(c), c);
+  }
+
+  // Shapes come from step:paramItemSchema, or from the example object
+  // embedded in the description — the same two sources the panel uses, so
+  // lint and the picker cannot disagree about which fields exist.
+  const itemShapes = rowsOf(
+    store,
+    `PREFIX step: <http://tianshu.local/step#>
+     SELECT ?name ?schema ?desc WHERE {
+       ?pb step:paramName ?name .
+       OPTIONAL { ?pb step:paramItemSchema ?schema }
+       OPTIONAL { ?pb step:paramDescription ?desc }
+     }`,
+  );
+  const reportedRefs = new Set<string>();
+  for (const row of itemShapes) {
+    if (!row.name) continue;
+    const fields = itemFieldNames(row.schema, row.desc);
+    for (const field of fields) {
+      // Only id-shaped fields point at another object; `quantity` does not.
+      if (!/id$/i.test(field)) continue;
+      const refName = normalizeRefName(field);
+      if (!refName) continue;
+      if (objectByRefName.has(refName)) continue;
+      const key = `${row.name}.${field}`;
+      if (reportedRefs.has(key)) continue;
+      reportedRefs.add(key);
+      warnings.push({
+        severity: "warning",
+        code: "ITEM_ID_WITHOUT_OBJECT",
+        message:
+          `${row.name}[] has a field "${field}", but no business object matches ` +
+          `"${refName}". Line items would carry a bare id with nothing behind it. ` +
+          `Add a class such as erp:${refName.charAt(0).toUpperCase() + refName.slice(1)} ` +
+          `under upper:BusinessObject, or rename the field.`,
+      });
     }
   }
 
