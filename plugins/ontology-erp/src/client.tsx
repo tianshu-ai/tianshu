@@ -1104,6 +1104,9 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   };
 
   const [linting, setLinting] = useState(false);
+  /** Transient result shown next to the button. A clean run has nothing
+   *  to put in the error banner, so without this the button looks dead. */
+  const [lintResult, setLintResult] = useState<string | null>(null);
   /**
    * Lint the draft and keep the result on screen. The same call also
    * notifies the main session, so an agent working elsewhere sees the
@@ -1129,9 +1132,14 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
         })),
       ];
       setGraphProblems(problems);
-      setLoadError(data.ok === false && problems.length === 0 ? data.summary : null);
+      setLoadError(null);
+      setLintResult(
+        problems.length === 0
+          ? `Clean — ${data.totalTriples ?? 0} triples`
+          : `${(data.errors ?? []).length} error(s), ${(data.warnings ?? []).length} warning(s)`,
+      );
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
+      setLintResult(err instanceof Error ? err.message : String(err));
     } finally {
       setLinting(false);
     }
@@ -1194,6 +1202,17 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
           >
             {linting ? "Linting…" : "Lint"}
           </button>
+          {lintResult && (
+            <span
+              className={`text-[10px] px-1.5 py-0.5 rounded ${
+                lintResult.startsWith("Clean")
+                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              {lintResult}
+            </span>
+          )}
           <button
             onClick={handlePull}
             disabled={loading}
