@@ -569,15 +569,32 @@ export function validate(store: Store): ValidationResult {
   const itemShapes = rowsOf(
     store,
     `PREFIX step: <http://tianshu.local/step#>
-     SELECT ?name ?schema ?desc WHERE {
+     SELECT ?name ?schema ?desc ?refClass WHERE {
        ?pb step:paramName ?name .
        OPTIONAL { ?pb step:paramItemSchema ?schema }
        OPTIONAL { ?pb step:paramDescription ?desc }
+       OPTIONAL { ?pb step:paramItemRefClass ?refClass }
      }`,
   );
   const reportedRefs = new Set<string>();
   for (const row of itemShapes) {
     if (!row.name) continue;
+    // A declared reference class makes the target explicit; check it is a
+    // real business object, then stop inferring from field names.
+    if (row.refClass) {
+      if (!businessObjects.has(row.refClass) && !META_CLASSES.has(row.refClass)) {
+        errors.push({
+          severity: "error",
+          code: "ITEM_REF_CLASS_UNDEFINED",
+          message:
+            `${row.name} step:paramItemRefClass ${shortIri(row.refClass)} is not a ` +
+            `business object in this graph. Define it under upper:BusinessObject.`,
+          iri: row.refClass,
+        });
+      }
+      continue;
+    }
+
     const fields = itemFieldNames(row.schema, row.desc);
     for (const field of fields) {
       // Only id-shaped fields point at another object; `quantity` does not.

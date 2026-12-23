@@ -575,6 +575,24 @@ function resolveRefClass(
 }
 
 /**
+ * Let an explicit step:paramItemRefClass override the inferred target.
+ *
+ * Name inference maps productId → Product, which fails whenever the id
+ * field and the class disagree (orderId → SalesOrder). Declaring the
+ * class once on the parameter removes the guess for every row field that
+ * ends in `id`.
+ */
+function applyItemRefClass(
+  fields: Array<{ name: string; type: string; refClass?: string }> | null,
+  itemRefClass?: string,
+): Array<{ name: string; type: string; refClass?: string }> | null {
+  if (!fields || !itemRefClass) return fields;
+  return fields.map((f) =>
+    /id$/i.test(f.name) ? { ...f, refClass: itemRefClass } : f,
+  );
+}
+
+/**
  * Work out the shape of a json-array parameter's elements.
  *
  * The description usually carries an example —
@@ -1852,7 +1870,7 @@ const plugin: PluginServerModule = {
         const paramRows = selectAll(`
           PREFIX erp: <http://tianshu.local/erp#>
           PREFIX step: <http://tianshu.local/step#>
-          SELECT ?method ?name ?desc ?required ?sourceType ?paramType ?itemSchema WHERE {
+          SELECT ?method ?name ?desc ?required ?sourceType ?paramType ?itemSchema ?itemRefClass WHERE {
             <${iri}> erp:hasMethod ?method .
             ?method step:hasParamBinding ?pb .
             ?pb step:paramName ?name .
@@ -1861,6 +1879,7 @@ const plugin: PluginServerModule = {
             OPTIONAL { ?pb step:paramSourceType ?sourceType }
             OPTIONAL { ?pb step:paramType ?paramType }
             OPTIONAL { ?pb step:paramItemSchema ?itemSchema }
+            OPTIONAL { ?pb step:paramItemRefClass ?itemRefClass }
           }
         `);
         const params = paramRows
@@ -1884,7 +1903,10 @@ const plugin: PluginServerModule = {
                *  a row editor instead of asking for raw JSON. */
               itemFields:
                 type === "json-array"
-                  ? resolveItemFields(r.desc, r.itemSchema, classIndex)
+                  ? applyItemRefClass(
+                      resolveItemFields(r.desc, r.itemSchema, classIndex),
+                      r.itemRefClass,
+                    )
                   : undefined,
               /** For a field whose name matches a class in the ontology
                *  (productId → erp:Product), the class it refers to. The

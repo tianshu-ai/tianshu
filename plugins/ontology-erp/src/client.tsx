@@ -1586,15 +1586,45 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                   {/* One selector per input class, then Execute */}
                   <div className="space-y-2">
                     {(() => {
-                      const ins: string[] = actionDetail.inputClasses?.length
+                      const declared: string[] = actionDetail.inputClasses?.length
                         ? actionDetail.inputClasses
                         : actionDetail.inputClass
                           ? [actionDetail.inputClass]
                           : [];
-                      if (ins.length === 0) {
+
+                      // An input already reachable through an array
+                      // parameter needs no separate picker. Receive
+                      // Payment takes Customer and SalesOrder, but its
+                      // orders[] rows each carry an orderId — one picker
+                      // would let a user pick one order while the rows
+                      // described several, which is the opposite of what
+                      // the action says it does.
+                      const coveredByArray = new Set<string>();
+                      for (const p of actionDetail.params ?? []) {
+                        if (p.type !== "json-array") continue;
+                        for (const f of p.itemFields ?? []) {
+                          if (!f.refClass) continue;
+                          if (!/id$/i.test(f.name)) continue;
+                          coveredByArray.add(normalizeName(f.refClass));
+                        }
+                      }
+                      const ins = declared.filter(
+                        (c) => !coveredByArray.has(normalizeName(c)),
+                      );
+
+                      if (declared.length === 0) {
                         return (
                           <div className="text-[10px] text-fg-muted italic">
                             This action declares no inputs.
+                          </div>
+                        );
+                      }
+                      if (ins.length === 0) {
+                        // Everything is supplied by the array rows.
+                        return (
+                          <div className="text-[10px] text-fg-muted">
+                            Inputs come from the rows below:{" "}
+                            {declared.map((c) => c.split("#").pop()).join(", ")}
                           </div>
                         );
                       }
