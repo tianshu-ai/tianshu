@@ -23,6 +23,15 @@ import { UPPER_TTL } from "./upper.js";
 import { createOntologyQueryTool } from "./tools/query.js";
 import { createOntologyLintTool } from "./tools/lint.js";
 import { createOntologyInvokeActionTool } from "./tools/invoke-action.js";
+import { createOntologyRunHistoryTool } from "./tools/run-history.js";
+import {
+  ensureRunTable,
+  recordRun,
+  listRuns,
+  countRuns,
+  getRun,
+  type StepRecord,
+} from "./run-store.js";
 import { createOntologySyncTools } from "./tools/sync.js";
 import { createOntologyFetchInstancesTool } from "./tools/fetch-instances.js";
 import { checkLiveBindings, matchReported } from "./live.js";
@@ -1240,6 +1249,61 @@ const plugin: PluginServerModule = {
           res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       },
+      // Execution history. Newest first, because "what just happened" is
+      // the question people actually ask.
+      listRuns: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const actionIri = url.searchParams.get("action") || undefined;
+        const statusParam = url.searchParams.get("status");
+        const status =
+          statusParam === "completed" || statusParam === "failed"
+            ? statusParam
+            : undefined;
+        const limit = Number(url.searchParams.get("limit") ?? 20);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const mine = url.searchParams.get("scope") === "mine";
+        const userId = (req as any).ctx?.userId as string | undefined;
+
+        try {
+          const runs = listRuns(ctx.db, {
+            tenantId,
+            actionIri,
+            userId: mine ? userId : undefined,
+            status,
+            limit: Number.isFinite(limit) ? limit : 20,
+            offset: Number.isFinite(offset) ? offset : 0,
+          });
+          res.json({
+            runs,
+            total: countRuns(ctx.db, {
+              tenantId,
+              actionIri,
+              userId: mine ? userId : undefined,
+              status,
+            }),
+          });
+        } catch (err) {
+          res.status(500).json({
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
+
+      getRun: async (req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const id = url.searchParams.get("id");
+        if (!id) {
+          res.status(400).json({ error: "missing 'id' query parameter" });
+          return;
+        }
+        const run = getRun(ctx.db, tenantId, id);
+        if (!run) {
+          res.status(404).json({ error: "run not found" });
+          return;
+        }
+        res.json(run);
+      },
+
       // Lint the draft and, when asked, push the outcome to the user's
       // notification feed so the agent in the main session sees it.
       runLint: async (req, res) => {
@@ -1989,6 +2053,7 @@ const plugin: PluginServerModule = {
       },
 
       executeAction: async (req, res) => {
+        const userId = (req as any).ctx?.userId as string | undefined;
         if (req.method !== "POST") {
           res.status(405).json({ error: "method not allowed" });
           return;
@@ -2031,10 +2096,50 @@ const plugin: PluginServerModule = {
             inputIri,
             params,
           });
+
+          // Keep the run. A failed trace is the most valuable record —
+          // it is what someone asks about an hour later — so both
+          // outcomes are stored, never just the successes.
+          let runId: string | undefined;
+          try {
+            const stored = recordRun(ctx.db, {
+              tenantId,
+              userId: userId ?? "unknown",
+              actionIri,
+              actionLabel: String(receipt.workflowLabel ?? "") || undefined,
+              workflowIri: receipt.workflow ? String(receipt.workflow) : undefined,
+              workflowLabel: receipt.workflowLabel
+                ? String(receipt.workflowLabel)
+                : undefined,
+              inputs,
+              params,
+              steps: (receipt.steps ?? []) as StepRecord[],
+              status: receipt.status === "completed" ? "completed" : "failed",
+              executed: Number(receipt.executed ?? 0),
+              failed: Number(receipt.failed ?? 0),
+              errorMessage:
+                receipt.status === "completed"
+                  ? undefined
+                  : ((receipt.steps as StepRecord[] | undefined) ?? [])
+                      .filter((st) => st.status === "failed" || st.status === "missing-input")
+                      .map((st) => st.detail)
+                      .filter(Boolean)
+                      .join("; ") || "workflow did not complete",
+            });
+            runId = stored.id;
+          } catch (err) {
+            // Storing history must never fail the action itself.
+            ctx.log.warn(
+              `ontology-erp: could not record action run: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+
           ctx.log.info(
-            `executeAction: ${actionIri} → ${String(receipt.status)}`,
+            `executeAction: ${actionIri} → ${String(receipt.status)}${runId ? ` run=${runId}` : ""}`,
           );
-          res.json(receipt);
+          res.json({ ...receipt, runId });
         } catch (err) {
           res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
@@ -2152,6 +2257,18 @@ const plugin: PluginServerModule = {
       },
     });
 
+    // History table. Created on every activation because a tenant
+    // database may predate this feature; IF NOT EXISTS keeps it cheap.
+    try {
+      ensureRunTable(ctx.db);
+    } catch (err) {
+      ctx.log.warn(
+        `ontology-erp: could not create run history table: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
     ctx.log.info(
       `ontology-erp activated (tenant=${tenantId})`,
     );
@@ -2191,6 +2308,29 @@ const plugin: PluginServerModule = {
       isConfirmed: () => isAgentActionsAllowed(),
     });
 
+    const runHistoryTool = createOntologyRunHistoryTool({
+      list: (opts) => {
+        const actionIri = opts.actionIri;
+        const userId = opts.mineOnly ? opts.userId : undefined;
+        return {
+          runs: listRuns(ctx.db, {
+            tenantId,
+            actionIri,
+            userId,
+            status: opts.status,
+            limit: opts.limit,
+            offset: opts.offset,
+          }),
+          total: countRuns(ctx.db, {
+            tenantId,
+            actionIri,
+            userId,
+            status: opts.status,
+          }),
+        };
+      },
+    });
+
     const lintTool = createOntologyLintTool({
       resolveDraftDir: (userId?: string) =>
         userId
@@ -2205,6 +2345,7 @@ const plugin: PluginServerModule = {
         OntologyQueryTool: queryTool,
         OntologyLintTool: lintTool,
         OntologyInvokeActionTool: invokeActionTool,
+        OntologyRunHistoryTool: runHistoryTool,
         OntologyFetchInstancesTool: fetchInstancesTool,
         OntologyUpdateFromWorkspaceTool: syncTools.ontology_update_from_workspace,
         OntologyResetWorkspaceTool: syncTools.ontology_reset_workspace,
