@@ -617,6 +617,59 @@ export function validate(store: Store): ValidationResult {
     }
   }
 
+  // ── Pass 3d-v: One class, two ways to supply it ──
+  //
+  // Receive Payment takes Customer and SalesOrder as inputs, and its
+  // orders[] rows each carry an orderId pointing at SalesOrder. The panel
+  // then offers a SalesOrder picker AND a row editor for the same class:
+  // pick one order above, describe several below, and nothing says which
+  // wins. The array is the richer statement, so the single input is the
+  // one to drop.
+  const actionInputs = rowsOf(
+    store,
+    `PREFIX erp: <${ERP_NS}>
+     PREFIX step: <http://tianshu.local/step#>
+     PREFIX upper: <http://tianshu.local/upper#>
+     SELECT ?action ?inputClass ?paramName ?refClass WHERE {
+       ?action erp:hasMethod ?method .
+       ?method step:hasParamBinding ?pb .
+       ?pb step:paramName ?paramName .
+       ?action upper:hasInput ?inputClass .
+       OPTIONAL { ?pb step:paramItemRefClass ?refClass }
+     }`,
+  );
+  const duplicateInput = new Set<string>();
+  for (const row of actionInputs) {
+    if (!row.action || !row.inputClass || !row.paramName) continue;
+    // Either the parameter declares the class outright, or its rows name
+    // id fields the class would match.
+    const candidates = new Set<string>();
+    if (row.refClass) candidates.add(row.refClass);
+    const shape = itemShapes.filter((r) => r.name === row.paramName);
+    for (const sh of shape) {
+      if (sh.refClass) candidates.add(sh.refClass);
+      for (const field of itemFieldNames(sh.schema, sh.desc)) {
+        if (!/id$/i.test(field)) continue;
+        const hit = objectByRefName.get(normalizeRefName(field));
+        if (hit) candidates.add(hit);
+      }
+    }
+    if (!candidates.has(row.inputClass)) continue;
+    const key = `${row.action}|${row.inputClass}`;
+    if (duplicateInput.has(key)) continue;
+    duplicateInput.add(key);
+    warnings.push({
+      severity: "warning",
+      code: "INPUT_AND_ARRAY_BOTH_SUPPLY",
+      message:
+        `${shortIri(row.action)} declares ${shortIri(row.inputClass)} as upper:hasInput, ` +
+        `and its "${row.paramName}" array already references the same class. ` +
+        `The panel shows both a picker and rows for one thing — drop the ` +
+        `upper:hasInput entry and let the rows carry it.`,
+      iri: row.action,
+    });
+  }
+
   // ── Pass 3e: An action's relations use the upper vocabulary ──
   //
   // erp:actionCreatesOrder duplicates upper:hasOutput. The panel only
