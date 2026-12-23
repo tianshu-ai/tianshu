@@ -218,8 +218,8 @@
         "key": "allowAgentActions",
         "label": "Allow agent to run business actions",
         "description": "When on, ontology_invoke_action may execute a business action's workflow, which writes business data. Off by default; the panel's Execute button is unaffected.",
-        "type": "boolean",
-        "default": false
+        "default": false,
+        "kind": "boolean"
       }
     ]
   },
