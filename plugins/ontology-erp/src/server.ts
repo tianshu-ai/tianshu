@@ -992,8 +992,13 @@ const plugin: PluginServerModule = {
           PREFIX owl: <http://www.w3.org/2002/07/owl#>
           PREFIX upper: <http://tianshu.local/upper#>
           SELECT DISTINCT ?op ?label ?comment ?input ?output WHERE {
-            { ?op a erp:Operation } UNION { ?op a owl:Class ; rdfs:subClassOf* upper:BusinessAction }
+            { ?op a erp:Operation }
+            UNION { ?op a owl:Class ; rdfs:subClassOf* upper:BusinessAction }
             ?op rdfs:label ?label .
+            # upper:BusinessAction matches its own closure (zero-length
+            # path), so it came back as an operation and was drawn as a
+            # domain node. Same guard as the classes query.
+            FILTER(!STRSTARTS(STR(?op), "http://tianshu.local/upper#"))
             OPTIONAL { ?op rdfs:comment ?comment }
             OPTIONAL {
               { ?op erp:operatesOn ?input } UNION { ?op upper:hasInput ?input }
