@@ -25,6 +25,22 @@ const BINDING_NS = "http://tianshu.local/wf#";
  *  prefix in a user's TTL binds here, while condition bindings use
  *  BINDING_NS above. Both exist and both are load-bearing. */
 const WORKFLOW_NS = "http://tianshu.local/workflow#";
+
+/**
+ * Classes that stand for "any class" rather than naming one.
+ *
+ * A property may declare `rdfs:range owl:Class` — erp:operatesOn and
+ * erp:produces both do, meaning "this points at some class". Treating
+ * that as an undefined reference failed the whole graph load.
+ */
+const META_CLASSES = new Set([
+  "http://www.w3.org/2002/07/owl#Class",
+  "http://www.w3.org/1999/02/22-rdf-syntax-ns#Class",
+  "http://www.w3.org/2000/01/rdf-schema#Class",
+  "http://www.w3.org/2002/07/owl#Thing",
+  "http://www.w3.org/2000/01/rdf-schema#Resource",
+  "http://www.w3.org/2000/01/rdf-schema#Literal",
+]);
 const ERP_NS = "http://tianshu.local/erp#";
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label";
@@ -338,6 +354,10 @@ export function validate(store: Store): ValidationResult {
     for (const [slot, iri] of [["domain", row.d], ["range", row.r]] as const) {
       // Datatype ranges (xsd:*) are not classes.
       if (!iri || iri.startsWith("http://www.w3.org/2001/XMLSchema#")) continue;
+      // owl:Class / rdfs:Class used as a range is a deliberate
+      // meta-statement: "any class". erp:operatesOn rdfs:range owl:Class
+      // says the property points at some class, not at a specific one.
+      if (META_CLASSES.has(iri)) continue;
       if (!definedClasses.has(iri)) {
         errors.push({
           severity: "error",
@@ -361,6 +381,7 @@ export function validate(store: Store): ValidationResult {
      }`,
   )) {
     if (!row.target || !row.a) continue;
+    if (META_CLASSES.has(row.target)) continue;
     if (!definedClasses.has(row.target)) {
       errors.push({
         severity: "error",
@@ -442,6 +463,7 @@ export function validate(store: Store): ValidationResult {
      }`,
   )) {
     if (!row.c || !row.s) continue;
+    if (META_CLASSES.has(row.c)) continue;
     if (!definedClasses.has(row.c)) {
       errors.push({
         severity: "error",
