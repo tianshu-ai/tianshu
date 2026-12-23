@@ -392,6 +392,119 @@ function validateParamValue(type: string, value: string, required?: boolean): st
   }
 }
 
+/**
+ * Editor for an array parameter whose element fields are known.
+ *
+ * Serialises to the raw JSON the action expects, so nothing downstream
+ * changes — the difference is that the user adds rows instead of
+ * typing brackets and quoting keys.
+ */
+function RowEditor({
+  fields,
+  value,
+  onChange,
+}: {
+  fields: Array<{ name: string; type: string }>;
+  value: string;
+  onChange: (v: string) => void;
+}): React.ReactNode {
+  // Parse defensively: the value may be empty, or hand-edited JSON from
+  // before this editor existed.
+  let rows: Array<Record<string, string>> = [];
+  if (value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        rows = parsed.map((r) => {
+          const out: Record<string, string> = {};
+          for (const f of fields) {
+            out[f.name] = r?.[f.name] === undefined ? "" : String(r[f.name]);
+          }
+          return out;
+        });
+      }
+    } catch { /* start empty; the user will fill it in */ }
+  }
+
+  const commit = (next: Array<Record<string, string>>) => {
+    const clean = next.filter((r) => fields.some((f) => (r[f.name] ?? "").trim()));
+    const payload = clean.map((r) => {
+      const obj: Record<string, unknown> = {};
+      for (const f of fields) {
+        const raw = (r[f.name] ?? "").trim();
+        if (raw === "") continue;
+        obj[f.name] =
+          f.type === "integer"
+            ? parseInt(raw, 10)
+            : f.type === "decimal"
+              ? parseFloat(raw)
+              : f.type === "boolean"
+                ? raw === "true"
+                : raw;
+      }
+      return obj;
+    });
+    onChange(clean.length === 0 ? "" : JSON.stringify(payload));
+  };
+
+  return (
+    <div className="space-y-1">
+      <div className="rounded border border-border-default overflow-hidden">
+        <div className="flex items-center gap-1 px-2 py-1 bg-bg-surface text-[9px] uppercase tracking-wide text-fg-fainter">
+          {fields.map((f) => (
+            <span key={f.name} className="flex-1">
+              {f.name}
+            </span>
+          ))}
+          <span className="w-6" />
+        </div>
+        {rows.length === 0 && (
+          <div className="px-2 py-2 text-[10px] text-fg-muted italic">
+            No rows yet
+          </div>
+        )}
+        {rows.map((row, i) => (
+          <div key={i} className="flex items-center gap-1 px-2 py-1 border-t border-border-default/50">
+            {fields.map((f) => (
+              <input
+                key={f.name}
+                type={f.type === "integer" || f.type === "decimal" ? "number" : "text"}
+                step={f.type === "decimal" ? "any" : undefined}
+                value={row[f.name] ?? ""}
+                onChange={(e) => {
+                  const next = rows.map((r, j) =>
+                    j === i ? { ...r, [f.name]: e.target.value } : r,
+                  );
+                  commit(next);
+                }}
+                placeholder={f.name}
+                className="flex-1 min-w-0 text-[10px] px-1.5 py-1 rounded border border-border-default bg-bg-surface text-fg-default"
+              />
+            ))}
+            <button
+              onClick={() => commit(rows.filter((_, j) => j !== i))}
+              className="w-6 text-[11px] text-fg-muted hover:text-red-500"
+              title="Remove row"
+            >
+              ✕
+            </button>
+          </div>
+        ))}
+      </div>
+      <button
+        onClick={() => {
+          const blank: Record<string, string> = {};
+          for (const f of fields) blank[f.name] = "";
+          commit([...rows, blank]);
+        }}
+        className="text-[10px] px-2 py-1 rounded border border-border-default text-fg-muted hover:text-fg-default hover:border-fg-muted"
+      >
+        + Add row
+      </button>
+    </div>
+  );
+}
+
 /** The control a parameter type deserves. */
 function renderParamControl({
   param,
@@ -400,7 +513,11 @@ function renderParamControl({
   inputClass,
   onChange,
 }: {
-  param: { name: string; description?: string };
+  param: {
+    name: string;
+    description?: string;
+    itemFields?: Array<{ name: string; type: string }>;
+  };
   type: string;
   value: string;
   inputClass: string;
@@ -453,6 +570,18 @@ function renderParamControl({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         className={inputClass}
+      />
+    );
+  }
+
+  // arrays with a known element shape get a row editor; the raw JSON
+  // textarea is a last resort, not the default.
+  if (type === "json-array" && param.itemFields && param.itemFields.length > 0) {
+    return (
+      <RowEditor
+        fields={param.itemFields}
+        value={value}
+        onChange={(v) => onChange(v)}
       />
     );
   }
@@ -590,6 +719,8 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
        *  json-array — decides the control and the validation. */
       type?: string;
       typeInferred?: boolean;
+      /** For json-array: element fields, when known. */
+      itemFields?: Array<{ name: string; type: string }>;
     }>;
     workflow?: string;
   } | null>(null);

@@ -119,6 +119,61 @@ function resolveParamType(name: string, declared?: string): string {
   return "string";
 }
 
+/**
+ * Work out the shape of a json-array parameter's elements.
+ *
+ * The description usually carries an example —
+ * `[{"productId": 1, "quantity": 2}, ...]` — which is enough to build a
+ * row editor. Fields are typed from their example values; anything
+ * unknown falls back to string. An explicit `step:paramItemSchema`
+ * (JSON) overrides the guess.
+ */
+function resolveItemFields(description?: string, declaredSchema?: string): Array<{
+  name: string;
+  type: string;
+  hint?: string;
+}> | null {
+  if (declaredSchema) {
+    try {
+      const parsed = JSON.parse(declaredSchema);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return Object.entries(parsed[0] as Record<string, unknown>).map(
+          ([name, v]) => ({
+            name,
+            type:
+              typeof v === "number"
+                ? Number.isInteger(v) ? "integer" : "decimal"
+                : typeof v === "boolean"
+                  ? "boolean"
+                  : "string",
+          }),
+        );
+      }
+    } catch { /* fall through to the description */ }
+  }
+
+  if (!description) return null;
+  // First {...} in the description, tolerant of escaped quotes.
+  const m = description.match(/\{[^{}]*\}/);
+  if (!m) return null;
+  try {
+    const sample = JSON.parse(m[0].replace(/\\"/g, '"'));
+    const entries = Object.entries(sample);
+    if (entries.length === 0) return null;
+    return entries.map(([name, v]) => ({
+      name,
+      type:
+        typeof v === "number"
+          ? Number.isInteger(v) ? "integer" : "decimal"
+          : typeof v === "boolean"
+            ? "boolean"
+            : "string",
+    }));
+  } catch {
+    return null;
+  }
+}
+
 async function fetchInstancesForClass(
   selectAll: (sparql: string) => Array<Record<string, string>>,
   classIri: string,
@@ -1209,7 +1264,7 @@ const plugin: PluginServerModule = {
         const paramRows = selectAll(`
           PREFIX erp: <http://tianshu.local/erp#>
           PREFIX step: <http://tianshu.local/step#>
-          SELECT ?method ?name ?desc ?required ?sourceType ?paramType WHERE {
+          SELECT ?method ?name ?desc ?required ?sourceType ?paramType ?itemSchema WHERE {
             <${iri}> erp:hasMethod ?method .
             ?method step:hasParamBinding ?pb .
             ?pb step:paramName ?name .
@@ -1217,6 +1272,7 @@ const plugin: PluginServerModule = {
             OPTIONAL { ?pb step:paramRequired ?required }
             OPTIONAL { ?pb step:paramSourceType ?sourceType }
             OPTIONAL { ?pb step:paramType ?paramType }
+            OPTIONAL { ?pb step:paramItemSchema ?itemSchema }
           }
         `);
         const params = paramRows
@@ -1235,6 +1291,13 @@ const plugin: PluginServerModule = {
               /** True when the type was inferred rather than declared, so
                *  the panel can hint at adding step:paramType. */
               typeInferred: !r.paramType,
+              /** For arrays: the element's fields, when the description or
+               *  step:paramItemSchema describes them. Lets the panel build
+               *  a row editor instead of asking for raw JSON. */
+              itemFields:
+                type === "json-array"
+                  ? resolveItemFields(r.desc, r.itemSchema)
+                  : undefined,
             };
           });
 
