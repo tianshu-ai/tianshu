@@ -427,7 +427,18 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
   const [instanceMessage, setInstanceMessage] = useState<string | null>(null);
   const [selectedInstance, setSelectedInstance] = useState<unknown>(null);
   const [entityParams, setEntityParams] = useState<Record<string, string>>({});
-  const [actionDetail, setActionDetail] = useState<{ iri: string; label?: string; comment?: string; inputClass?: string; outputClass?: string; workflow?: string } | null>(null);
+  const [actionDetail, setActionDetail] = useState<{
+    iri: string;
+    label?: string;
+    comment?: string;
+    inputClass?: string;
+    outputClass?: string;
+    /** Every declared input, when the action names more than one. */
+    inputClasses?: string[];
+    /** Every declared output. */
+    outputClasses?: string[];
+    workflow?: string;
+  } | null>(null);
   const [selectedInputInstance, setSelectedInputInstance] = useState<unknown>(null);
   const [inputInstances, setInputInstances] = useState<unknown[]>([]);
   const [executionResult, setExecutionResult] = useState<{ ok: boolean; message?: string; error?: string } | null>(null);
@@ -915,19 +926,69 @@ function OntologyGraphPanel(_props: PanelProps): React.ReactElement | null {
                   {/* Input → Output flow */}
                   <div className="p-3 rounded bg-bg-surface space-y-2">
                     <div className="text-[10px] text-fg-muted font-medium">Execution Flow</div>
-                    <div className="flex items-center gap-2 text-xs">
-                      <div className="px-2 py-1 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30">
-                        {actionDetail.inputClass ? actionDetail.inputClass.split("#").pop() : "?"}
-                      </div>
-                      <span className="text-fg-muted">→</span>
-                      <div className="px-2 py-1 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                        ⚙ {actionDetail.label?.split("#").pop() || "Action"}
-                      </div>
-                      <span className="text-fg-muted">→</span>
-                      <div className="px-2 py-1 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/30">
-                        {actionDetail.outputClass ? actionDetail.outputClass.split("#").pop() : "?"}
-                      </div>
-                    </div>
+                    {/* An action can take several inputs and produce several
+                        outputs. Lay them out in rows: inputs, the action, then
+                        outputs, each wrapping rather than forcing one chip. */}
+                    {(() => {
+                      const shortName = (iri: string) => iri.split("#").pop() || iri;
+                      const ins = actionDetail.inputClasses?.length
+                        ? actionDetail.inputClasses
+                        : actionDetail.inputClass
+                          ? [actionDetail.inputClass]
+                          : [];
+                      const outs = actionDetail.outputClasses?.length
+                        ? actionDetail.outputClasses
+                        : actionDetail.outputClass
+                          ? [actionDetail.outputClass]
+                          : [];
+                      const Chip = ({
+                        label,
+                        tone,
+                      }: {
+                        label: string;
+                        tone: "in" | "out";
+                      }) => (
+                        <span
+                          className={`px-2 py-1 rounded border text-xs ${
+                            tone === "in"
+                              ? "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30"
+                              : "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30"
+                          }`}
+                        >
+                          {label}
+                        </span>
+                      );
+                      return (
+                        <div className="space-y-1.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[9px] uppercase tracking-wide text-fg-fainter w-8">
+                              in
+                            </span>
+                            {ins.length > 0 ? (
+                              ins.map((i) => <Chip key={i} label={shortName(i)} tone="in" />)
+                            ) : (
+                              <span className="text-fg-fainter">—</span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[9px] uppercase tracking-wide text-fg-fainter w-8" />
+                            <span className="px-2 py-1 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                              ⚙ {actionDetail.label || "Action"}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[9px] uppercase tracking-wide text-fg-fainter w-8">
+                              out
+                            </span>
+                            {outs.length > 0 ? (
+                              outs.map((o) => <Chip key={o} label={shortName(o)} tone="out" />)
+                            ) : (
+                              <span className="text-fg-fainter">—</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {actionDetail.workflow && (
                       <div className="text-[10px] text-fg-muted">
                         Workflow: <span className="font-mono">{actionDetail.workflow}</span>

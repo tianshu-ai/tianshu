@@ -980,16 +980,27 @@ const plugin: PluginServerModule = {
           }
         `, version, userId);
 
-        // Operations: business-level state transitions
+        // Operations: business-level state transitions.
+        //
+        // Matches both spellings of "this is an action" — an instance of
+        // erp:Operation, or a class under upper:BusinessAction — because
+        // a model may declare either. Inputs and outputs likewise accept
+        // erp:operatesOn/produces and upper:hasInput/hasOutput.
         const operations = selectAll(`
           PREFIX erp: <http://tianshu.local/erp#>
           PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-          SELECT ?op ?label ?comment ?input ?output WHERE {
-            ?op a erp:Operation ;
-                rdfs:label ?label .
+          PREFIX owl: <http://www.w3.org/2002/07/owl#>
+          PREFIX upper: <http://tianshu.local/upper#>
+          SELECT DISTINCT ?op ?label ?comment ?input ?output WHERE {
+            { ?op a erp:Operation } UNION { ?op a owl:Class ; rdfs:subClassOf* upper:BusinessAction }
+            ?op rdfs:label ?label .
             OPTIONAL { ?op rdfs:comment ?comment }
-            OPTIONAL { ?op erp:operatesOn ?input }
-            OPTIONAL { ?op erp:produces ?output }
+            OPTIONAL {
+              { ?op erp:operatesOn ?input } UNION { ?op upper:hasInput ?input }
+            }
+            OPTIONAL {
+              { ?op erp:produces ?output } UNION { ?op upper:hasOutput ?output }
+            }
           }
         `, version, userId);
 
@@ -1155,8 +1166,17 @@ const plugin: PluginServerModule = {
                        rdfs:subClassOf* upper:BusinessAction .
             }
             OPTIONAL { <${iri}> rdfs:comment ?comment }
-            OPTIONAL { <${iri}> erp:operatesOn ?input }
-            OPTIONAL { <${iri}> erp:produces ?output }
+            # Two vocabularies for the same relation: the older
+            # erp:operatesOn / erp:produces pair, and the upper-model
+            # upper:hasInput / upper:hasOutput. An operation may name
+            # several of each, so the callers below collect them into
+            # arrays instead of reading one row.
+            OPTIONAL {
+              { <${iri}> erp:operatesOn ?input } UNION { <${iri}> upper:hasInput ?input }
+            }
+            OPTIONAL {
+              { <${iri}> erp:produces ?output } UNION { <${iri}> upper:hasOutput ?output }
+            }
           }
         `);
 
@@ -1175,12 +1195,21 @@ const plugin: PluginServerModule = {
         const op = opRows[0] || {};
         const binding = bindingRows[0] || {};
 
+        // One row per (input, output) combination, so collapse to
+        // distinct lists. An action with three inputs and two outputs
+        // otherwise came back as a single input and a single output.
+        const inputs = [...new Set(opRows.map((r) => r.input).filter(Boolean))];
+        const outputs = [...new Set(opRows.map((r) => r.output).filter(Boolean))];
+
         res.json({
           iri,
           label: op.label,
           comment: op.comment,
-          inputClass: op.input,
-          outputClass: op.output,
+          // Keep the singular fields for older clients.
+          inputClass: inputs[0],
+          outputClass: outputs[0],
+          inputClasses: inputs,
+          outputClasses: outputs,
           binding: binding.binding,
           workflow: binding.workflow,
         });
