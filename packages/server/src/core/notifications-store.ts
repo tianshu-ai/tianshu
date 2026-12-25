@@ -6,6 +6,7 @@
 
 import { randomUUID } from "node:crypto";
 import { getDefaultPool } from "./db-pool.js";
+import { broadcastToUser } from "../chat/active-harnesses.js";
 
 export type NotificationKind =
   | "task_done"
@@ -122,6 +123,30 @@ export function createNotification(input: CreateNotificationInput): string | nul
       // pick a meaningful icon for rows written by older call sites.
       input.source ?? inferSource(input.kind),
     );
+
+    // Push it to every open client for this user so a phone can raise a
+    // system notification immediately instead of waiting for its next poll.
+    // Best-effort: a closed socket must never fail the write.
+    try {
+      broadcastToUser(input.tenantId, input.userId, {
+        type: "notification_added",
+        notification: {
+          id,
+          kind: input.kind,
+          title: input.title,
+          body: input.body ?? null,
+          targetTab: input.targetTab ?? "chat",
+          source: input.source ?? inferSource(input.kind),
+          refId: input.refId ?? null,
+          sessionId: input.sessionId ?? null,
+          createdAt: Date.now(),
+          readAt: null,
+        },
+      } as any);
+    } catch {
+      /* no live sockets */
+    }
+
     return id;
   } catch {
     return null;

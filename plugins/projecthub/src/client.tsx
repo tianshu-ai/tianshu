@@ -9,7 +9,7 @@ import {
   List, CalendarDays, ChevronLeft, ChevronRight, Calendar,
 } from "lucide-react";
 import type { PanelProps, PluginClientExports } from "@tianshu-ai/plugin-sdk/client";
-import { subscribeToWsEvent } from "@tianshu-ai/plugin-sdk/client";
+import { subscribeToWsEvent, useUiPrimitives } from "@tianshu-ai/plugin-sdk/client";
 import { t, getDateLocale, useLocaleRefresh } from "./i18n.js";
 
 const API = "/api/p/projecthub";
@@ -1546,6 +1546,9 @@ function IssueDetailDrawer({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"notes" | "history">("notes");
+  // Tracker text is Markdown in practice; render it with the same component
+  // the chat bubble uses instead of a whitespace-pre-wrap text wall.
+  const { MarkdownBlock } = useUiPrimitives();
 
   useEffect(() => {
     let alive = true;
@@ -1687,8 +1690,10 @@ function IssueDetailDrawer({
               <div className="text-[10.5px] font-medium uppercase tracking-wide text-fg-faint">
                 描述
               </div>
-              <div className="mt-1 whitespace-pre-wrap text-[12px] leading-[1.7] text-fg-default">
-                {detail.description?.trim() || (
+              <div className="mt-1 text-[12px] leading-[1.7] text-fg-default">
+                {detail.description?.trim() ? (
+                  <MarkdownBlock noProse>{detail.description}</MarkdownBlock>
+                ) : (
                   <span className="italic text-fg-fainter">无</span>
                 )}
               </div>
@@ -1750,8 +1755,8 @@ function IssueDetailDrawer({
                           <span className="font-medium text-fg-muted">{j.user}</span>
                           <span>更新于 {fmtTime(j.createdAt)}</span>
                         </div>
-                        <div className="mt-1 whitespace-pre-wrap rounded-sm bg-bg-raised/40 px-2.5 py-1.5 text-[12px] leading-[1.7] text-fg-default">
-                          {j.notes}
+                        <div className="mt-1 rounded-sm bg-bg-raised/40 px-2.5 py-1.5 text-[12px] leading-[1.7] text-fg-default">
+                          <MarkdownBlock noProse>{j.notes}</MarkdownBlock>
                         </div>
                       </div>
                     ))}
