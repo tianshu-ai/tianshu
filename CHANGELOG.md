@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.164.0](https://github.com/tianshu-ai/tianshu/compare/v0.163.1...v0.164.0) (2026-12-25)
+
+
+### Features
+
+* **projecthub,notifications:** markdown in issue detail, push notifications over WS ([6047eb0](https://github.com/tianshu-ai/tianshu/commit/6047eb0f5dfe4fa7cb41b01db4224128efbd68b0))
+
 ## [0.163.1](https://github.com/tianshu-ai/tianshu/compare/v0.163.0...v0.163.1) (2026-12-23)
 
 
