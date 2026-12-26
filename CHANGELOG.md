@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.165.0](https://github.com/tianshu-ai/tianshu/compare/v0.164.0...v0.165.0) (2026-12-26)
+
+
+### Features
+
+* **board:** pin boards to the top of the switcher ([#825](https://github.com/tianshu-ai/tianshu/issues/825)) ([215fb84](https://github.com/tianshu-ai/tianshu/commit/215fb84be4d84a4aaea4c58cc31327c3178d9d1a))
+
 ## [0.164.0](https://github.com/tianshu-ai/tianshu/compare/v0.163.1...v0.164.0) (2026-12-25)
 
 
