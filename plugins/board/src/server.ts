@@ -119,6 +119,9 @@ function listGroups(userHomeDir: string): string[] {
 }
 
 /** List boards with metadata (title extracted from HTML <title>). */
+/** Pinned board refs ("name" or "group/name"), stored per user. */
+const STARRED_KEY = "board.starredBoards";
+
 function listBoardsWithMeta(userHomeDir: string): BoardEntry[] {
   return listBoardEntries(userHomeDir);
 }
@@ -640,7 +643,47 @@ function buildRoutes(ctx: PluginContext): Record<string, PluginRouteHandler> {
       }
     } catch { /* no shares */ }
 
-    res.json({ boards, boardsMeta: entries, groups, sharedBoards: sharedEntries });
+    // Pinned boards live in user_preferences so the pin follows the person
+    // across web and mobile, and two users sharing a tenant keep their own
+    // order. Returned with the list so the client needs one request.
+    let starred: string[] = [];
+    try {
+      const row = ctx.db.prepare<[string, string], { value: string }>(
+        "SELECT value FROM user_preferences WHERE user_id = ? AND key = ?"
+      ).get(userId, STARRED_KEY);
+      if (row?.value) {
+        const parsed = JSON.parse(row.value);
+        if (Array.isArray(parsed)) starred = parsed.filter((x): x is string => typeof x === "string");
+      }
+    } catch { /* no pins yet */ }
+
+    res.json({ boards, boardsMeta: entries, groups, sharedBoards: sharedEntries, starred });
+  };
+
+  // Replace the whole pinned list. POST rather than per-item add/remove: the
+  // client holds the complete set after a toggle, so one call is enough and
+  // there is no way for the two sides to drift.
+  const setStarred: PluginRouteHandler = (req: Request, res: Response) => {
+    const userId = userIdFromReq(req);
+    if (!userId) {
+      res.status(401).json({ error: "no user context" });
+      return;
+    }
+    const raw = (req.body as { starred?: unknown })?.starred;
+    if (!Array.isArray(raw)) {
+      res.status(400).json({ error: "starred must be an array" });
+      return;
+    }
+    // Cap the list: a pin list of thousands is a symptom, not a feature.
+    const list = raw.filter((x): x is string => typeof x === "string").slice(0, 200);
+    try {
+      ctx.db.prepare(
+        "INSERT OR REPLACE INTO user_preferences (user_id, key, value) VALUES (?, ?, ?)"
+      ).run(userId, STARRED_KEY, JSON.stringify(list));
+      res.json({ ok: true, starred: list });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   };
 
   const serveBoard: PluginRouteHandler = (req: Request, res: Response) => {
@@ -858,7 +901,7 @@ function buildRoutes(ctx: PluginContext): Record<string, PluginRouteHandler> {
   };
 
   return {
-    listBoards, serveBoard, serveBoardAsset, serveBoardGrouped, serveBoardAssetGrouped,
+    listBoards, setStarred, serveBoard, serveBoardAsset, serveBoardGrouped, serveBoardAssetGrouped,
     shareBoard, unshareBoard, listSharedBoards, listBoardShares,
     serveSharedBoard, serveSharedBoardAsset, listTenantUsers,
   };

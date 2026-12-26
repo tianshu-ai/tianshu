@@ -4,10 +4,10 @@
 // selected one in a sandboxed iframe. Supports sharing boards with
 // other users in the same tenant.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Globe, ChevronDown, RefreshCw, Maximize2, Minimize2, Pin,
-  FolderOpen, Share2, X, UserPlus, Users, Check,
+  FolderOpen, Share2, X, UserPlus, Users, Check, Star,
 } from "lucide-react";
 import type { PanelProps, PluginClientExports } from "@tianshu-ai/plugin-sdk/client";
 import { subscribeToWsEvent, sendWsMessage, usePluginT } from "@tianshu-ai/plugin-sdk/client";
@@ -237,15 +237,44 @@ function BoardPanel(_props: PanelProps) {
 
   const boardRef = useCallback((b: BoardMeta) => b.group ? `${b.group}/${b.name}` : b.name, []);
 
-  const visibleBoards = allBoards.filter((b) => {
-    if (selectedGroup === UNGROUPED) return b.group === null;
-    return b.group === selectedGroup;
-  });
+  // Pinned board refs. Optimistic: a toggle repaints immediately and the PUT
+  // is fire-and-forget, because waiting on a round trip to move a star feels
+  // broken. On failure the next list fetch restores the server's truth.
+  const [starred, setStarred] = useState<string[]>([]);
+
+  const toggleStar = useCallback((ref: string) => {
+    setStarred((cur) => {
+      const next = cur.includes(ref) ? cur.filter((x) => x !== ref) : [...cur, ref];
+      fetch(`${API_BASE}/boards/starred`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ starred: next }),
+      }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  // Pinned boards come from the server so the same person sees the same
+  // order on web and mobile. Sorted here rather than on the server: the
+  // grouping is a view concern and the list is tiny.
+  const visibleBoards = useMemo(() => {
+    const inGroup = allBoards.filter((b) => {
+      if (selectedGroup === UNGROUPED) return b.group === null;
+      return b.group === selectedGroup;
+    });
+    return inGroup.slice().sort((a, b) => {
+      const sa = starred.includes(boardRef(a)) ? 0 : 1;
+      const sb = starred.includes(boardRef(b)) ? 0 : 1;
+      return sa - sb;
+    });
+  }, [allBoards, selectedGroup, starred, boardRef]);
 
   const fetchBoards = useCallback(() => {
     fetch(`${API_BASE}/boards`, { credentials: "include" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((res: { boards: string[]; boardsMeta?: BoardMeta[]; groups?: string[]; sharedBoards?: SharedBoard[] }) => {
+      .then((res: { boards: string[]; boardsMeta?: BoardMeta[]; groups?: string[]; sharedBoards?: SharedBoard[]; starred?: string[] }) => {
+        setStarred(res.starred ?? []);
         const entries: BoardMeta[] = res.boardsMeta ?? res.boards.map((b: string) => ({ name: b, group: null, title: null }));
         const grps: string[] = res.groups ?? [];
         setAllBoards(entries);
@@ -493,6 +522,7 @@ function BoardPanel(_props: PanelProps) {
           )
         ) : (
           visibleBoards.length > 0 ? (
+            <>
             <div className="relative">
               <select
                 value={selected ?? ""}
@@ -507,7 +537,7 @@ function BoardPanel(_props: PanelProps) {
                   const ref = b.group ? `${b.group}/${b.name}` : b.name;
                   return (
                     <option key={ref} value={ref}>
-                      {b.title || b.name}
+                      {starred.includes(ref) ? "\u2605 " : ""}{b.title || b.name}
                     </option>
                   );
                 })}
@@ -517,6 +547,19 @@ function BoardPanel(_props: PanelProps) {
                 className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-fg-faint"
               />
             </div>
+            {selected && (
+              <button
+                onClick={() => toggleStar(selected)}
+                title={starred.includes(selected) ? "取消置顶" : "置顶这个看板"}
+                aria-label={starred.includes(selected) ? "取消置顶" : "置顶这个看板"}
+                className={`ml-1 rounded-md p-1 transition-colors hover:bg-bg-hover ${
+                  starred.includes(selected) ? "text-amber-500" : "text-fg-faint"
+                }`}
+              >
+                <Star size={13} fill={starred.includes(selected) ? "currentColor" : "none"} />
+              </button>
+            )}
+            </>
           ) : (
             <span className="text-sm text-fg-faint">{t("panel.noBoards")}</span>
           )
