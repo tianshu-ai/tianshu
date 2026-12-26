@@ -68,6 +68,11 @@
         "handler": "listBoards"
       },
       {
+        "method": "PUT",
+        "path": "/boards/starred",
+        "handler": "setStarred"
+      },
+      {
         "method": "GET",
         "path": "/boards/:name/index.html",
         "handler": "serveBoard"
