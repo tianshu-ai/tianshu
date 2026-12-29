@@ -6,6 +6,13 @@ See [Conventional Commits](https://www.conventionalcommits.org) and
 [release-please](https://github.com/googleapis/release-please) for how
 this file is automatically maintained.
 
+## [0.166.0](https://github.com/tianshu-ai/tianshu/compare/v0.165.0...v0.166.0) (2026-12-29)
+
+
+### Features
+
+* **mention:** add ProjectHub provider to the @ mention popup ([#834](https://github.com/tianshu-ai/tianshu/issues/834)) ([772c88a](https://github.com/tianshu-ai/tianshu/commit/772c88a0b53c49c3c0a825ff8f8c20b4bc91bc53))
+
 ## [0.165.0](https://github.com/tianshu-ai/tianshu/compare/v0.164.0...v0.165.0) (2026-12-26)
 
 
