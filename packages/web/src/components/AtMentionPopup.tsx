@@ -9,7 +9,7 @@
  * Extensible: register new providers via the `providers` array.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, CheckCircle2, ChevronLeft, ChevronRight, Cylinder, FileText, Folder, Globe, ListTodo, Pin, Search, Users } from "lucide-react";
+import { Bot, CheckCircle2, ChevronLeft, ChevronRight, Cylinder, FileText, Folder, FolderKanban, Globe, ListTodo, Pin, Search, Users } from "lucide-react";
 import { useComposerStore, type PinnedContext } from "../stores/composer-store";
 
 function relativeTime(epochMs: number): string {
@@ -289,7 +289,63 @@ const fileProvider: MentionProvider = {
   fetchItems: () => fetchDirItems("/"),
 };
 
-const defaultProviders: MentionProvider[] = [taskProvider, workerProvider, contactProvider, boardProvider, datasourceProvider, fileProvider];
+// ─── Built-in: ProjectHub provider (project → issues drill-down) ───
+//
+// Pinning a project or a specific issue lets the user point the agent at
+// "this project" or "this issue" without spelling out ids. Projects are the
+// top level (drill into their open issues); an issue has no children and is
+// pinned directly. Same hierarchical shape as the file provider.
+function fetchProjectIssues(projectId: string): Promise<MentionItem[]> {
+  return fetch(
+    `/api/p/projecthub/issues?projectId=${encodeURIComponent(projectId)}&status=open&limit=50`,
+    { credentials: "include" },
+  )
+    .then((r) => (r.ok ? r.json() : { issues: [] }))
+    .then((data: { issues?: Array<{ id: string | number; subject: string; status?: string; priority?: string }> }) =>
+      (data.issues ?? []).map((i): MentionItem => ({
+        id: `issue:${i.id}`,
+        label: `#${i.id} ${i.subject}`,
+        description: [i.status, i.priority].filter(Boolean).join(" · ") || undefined,
+        toPin: () => ({
+          id: `issue:${i.id}`,
+          kind: "task" as const,
+          label: `issue:${i.id}`,
+          summary: `projecthub issue id=${i.id} subject=${JSON.stringify(i.subject)}`,
+        }),
+      })),
+    )
+    .catch(() => []);
+}
+
+const projectProvider: MentionProvider = {
+  id: "project",
+  label: "Project",
+  icon: <FolderKanban size={14} />,
+  fetchItems: async () => {
+    try {
+      const res = await fetch("/api/p/projecthub/projects", { credentials: "include" });
+      if (!res.ok) return [];
+      const data = await res.json();
+      const projects: Array<{ id: string | number; name: string; identifier?: string }> = data.projects ?? [];
+      return projects.map((p) => ({
+        id: `project:${p.id}`,
+        label: p.name,
+        description: p.identifier || undefined,
+        toPin: () => ({
+          id: `project:${p.id}`,
+          kind: "task" as const,
+          label: `project:${p.name}`,
+          summary: `projecthub project id=${p.id} name=${JSON.stringify(p.name)}`,
+        }),
+        drillDown: () => fetchProjectIssues(String(p.id)),
+      }));
+    } catch {
+      return [];
+    }
+  },
+};
+
+const defaultProviders: MentionProvider[] = [taskProvider, workerProvider, contactProvider, boardProvider, datasourceProvider, fileProvider, projectProvider];
 
 // ─── Component ───────────────────────────────────────────────
 export default function AtMentionPopup({
